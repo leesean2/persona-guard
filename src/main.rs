@@ -1,6 +1,42 @@
+use std::time::Duration;
+
 use persona_guard::{api, config::Config, db, retention, AppState};
 use sqlx::postgres::PgPoolOptions;
 use tracing_subscriber::EnvFilter;
+
+/// After a shutdown signal, in-flight requests and workers get this long before the process
+/// exits anyway. Keep it below the orchestrator's kill timeout (`docker stop` waits 10s by
+/// default; docker-compose.yml sets `stop_grace_period` to 30s).
+const DRAIN_TIMEOUT: Duration = Duration::from_secs(25);
+
+/// Resolves on Ctrl+C or, on Unix, SIGTERM — the signal `docker stop` and Kubernetes send.
+/// Without the SIGTERM branch a process running as PID 1 ignores the signal and is SIGKILLed
+/// after the grace period.
+async fn shutdown_signal() {
+    let ctrl_c = async {
+        let _ = tokio::signal::ctrl_c().await;
+    };
+    #[cfg(unix)]
+    let terminate = async {
+        match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
+            Ok(mut sigterm) => {
+                sigterm.recv().await;
+            }
+            Err(e) => {
+                tracing::error!(error = %e, "cannot listen for SIGTERM");
+                std::future::pending::<()>().await;
+            }
+        }
+    };
+    #[cfg(not(unix))]
+    let terminate = std::future::pending::<()>();
+
+    tokio::select! {
+        _ = ctrl_c => {}
+        _ = terminate => {}
+    }
+    tracing::info!("shutdown signal received, draining");
+}
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
@@ -29,20 +65,48 @@ async fn main() -> anyhow::Result<()> {
         queue_wake: Default::default(),
         provisioning: persona_guard::provision::Provisioning::new(
             cfg.auto_provision,
-            std::time::Duration::from_secs(cfg.user_sync_ttl_secs),
+            Duration::from_secs(cfg.user_sync_ttl_secs),
         ),
     };
-    persona_guard::queue::spawn_workers(state.clone(), cfg.eval_workers);
+    let (stop_tx, stop_rx) = tokio::sync::watch::channel(false);
+    let mut workers =
+        persona_guard::queue::spawn_workers(state.clone(), cfg.eval_workers, stop_rx.clone());
     if state.webhook_url.is_some() {
-        persona_guard::notify::spawn_deliverer(state.clone());
+        workers.push(persona_guard::notify::spawn_deliverer(
+            state.clone(),
+            stop_rx.clone(),
+        ));
     }
 
     let listener = tokio::net::TcpListener::bind(&cfg.bind_addr).await?;
     tracing::info!(addr = %cfg.bind_addr, "listening");
-    axum::serve(listener, api::router(state))
-        .with_graceful_shutdown(async {
-            let _ = tokio::signal::ctrl_c().await;
-        })
-        .await?;
+    let server = axum::serve(listener, api::router(state)).with_graceful_shutdown(async move {
+        shutdown_signal().await;
+        // Workers stop claiming new jobs; the one in progress is finished.
+        let _ = stop_tx.send(true);
+    });
+
+    // Requests get a deadline too: one stuck client must not hold the process up forever.
+    let mut stop_seen = stop_rx.clone();
+    let deadline = async move {
+        let _ = stop_seen.wait_for(|stopped| *stopped).await;
+        tokio::time::sleep(DRAIN_TIMEOUT).await;
+    };
+    tokio::select! {
+        result = server => result?,
+        _ = deadline => tracing::warn!("requests still open after {DRAIN_TIMEOUT:?}, exiting anyway"),
+    }
+
+    let drain = async {
+        for worker in workers {
+            let _ = worker.await;
+        }
+    };
+    if tokio::time::timeout(DRAIN_TIMEOUT, drain).await.is_err() {
+        tracing::warn!(
+            "workers still busy after {DRAIN_TIMEOUT:?}; the stale-lease rule recovers their jobs"
+        );
+    }
+    tracing::info!("stopped");
     Ok(())
 }

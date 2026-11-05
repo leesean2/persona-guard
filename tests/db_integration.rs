@@ -152,6 +152,21 @@ async fn job_status(pool: &PgPool, job: Uuid) -> String {
 }
 
 #[sqlx::test(migrations = "./migrations")]
+async fn readiness_is_ok_when_the_database_answers(pool: PgPool) {
+    let (_st, app) = setup(pool).await;
+    let res = app
+        .oneshot(
+            Request::builder()
+                .uri("/ready")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+}
+
+#[sqlx::test(migrations = "./migrations")]
 async fn seeded_rules_match_the_engine(pool: PgPool) {
     db::seed_rules(&pool).await.unwrap();
     db::seed_rules(&pool).await.unwrap(); // idempotent

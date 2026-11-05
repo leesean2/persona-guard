@@ -32,6 +32,8 @@ services:
     ports:
       - "127.0.0.1:${APP_PORT:-8080}:8080"
     restart: unless-stopped
+    # The app drains for up to 25s on SIGTERM (requests, then the job each worker is running).
+    stop_grace_period: 30s
 
 volumes:
   pgdata:

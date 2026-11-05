@@ -239,24 +239,38 @@ pub async fn run_one(st: &AppState) -> Result<bool, sqlx::Error> {
 
 /// Starts `n` workers. They stop with the process; unfinished work is picked up on restart
 /// through the stale-lease rule.
-pub fn spawn_workers(st: AppState, n: usize) {
-    for worker in 0..n {
-        let st = st.clone();
-        tokio::spawn(async move {
-            tracing::info!(worker, "evaluation worker started");
-            loop {
-                match run_one(&st).await {
-                    Ok(true) => continue,
-                    Ok(false) => {}
-                    Err(e) => tracing::error!(error = ?e, "queue poll failed"),
+///
+/// When `shutdown` turns `true` (or its sender is dropped) a worker finishes the job it is
+/// running, claims no further job and exits. Await the returned handles to wait for that. A job
+/// that is cut off anyway (the process is killed) is still recovered by the stale-lease rule.
+pub fn spawn_workers(
+    st: AppState,
+    n: usize,
+    shutdown: tokio::sync::watch::Receiver<bool>,
+) -> Vec<tokio::task::JoinHandle<()>> {
+    (0..n)
+        .map(|worker| {
+            let st = st.clone();
+            let mut shutdown = shutdown.clone();
+            tokio::spawn(async move {
+                tracing::info!(worker, "evaluation worker started");
+                while !*shutdown.borrow() {
+                    match run_one(&st).await {
+                        Ok(true) => continue,
+                        Ok(false) => {}
+                        Err(e) => tracing::error!(error = ?e, "queue poll failed"),
+                    }
+                    tokio::select! {
+                        _ = st.queue_wake.notified() => {}
+                        _ = tokio::time::sleep(IDLE_POLL) => {}
+                        // Err means the sender is gone, which also means "stop".
+                        r = shutdown.changed() => if r.is_err() { break },
+                    }
                 }
-                tokio::select! {
-                    _ = st.queue_wake.notified() => {}
-                    _ = tokio::time::sleep(IDLE_POLL) => {}
-                }
-            }
-        });
-    }
+                tracing::info!(worker, "evaluation worker stopped");
+            })
+        })
+        .collect()
 }
 
 /// Waits until the job reaches `DONE`/`FAILED` or `timeout` passes; returns the last status seen.

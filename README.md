@@ -175,9 +175,9 @@ PUT /api/v1/rules/NET_BRAND_LOOKALIKE
 
 ## 테스트
 ```bash
-cargo test    # 단위 72 + HTTP 스모크 6 + 시퀀스 말뭉치 1 (DB 불필요)
+cargo test    # 단위 72 + HTTP 스모크 7 + 시퀀스 말뭉치 1 (DB 불필요)
 
-# 실제 PostgreSQL이 필요한 통합 테스트 24개 포함 (db_integration 12 + alert_delivery 12) (테스트마다 새 DB를 만들어 격리)
+# 실제 PostgreSQL이 필요한 통합 테스트 28개 포함 (db_integration 13 + alert_delivery 15) (테스트마다 새 DB를 만들어 격리)
 DATABASE_URL=postgres://user:pass@localhost:5432/postgres cargo test --features db-tests
 ```
 통합 테스트(`tests/db_integration.rs`)가 검증하는 것: 신고→큐→평가→감사 로그, 워커 6개 동시 실행 시 중복 평가 없음(`SKIP LOCKED`),
@@ -189,8 +189,19 @@ DATABASE_URL=postgres://user:pass@localhost:5432/postgres cargo test --features 
 export POSTGRES_PASSWORD=<비밀번호> JWT_SECRET=<32자 이상>
 docker compose up --build        # app: 127.0.0.1:8080, db는 호스트에 공개하지 않음
 ```
-CI(`.github/workflows/ci.yml`)는 PostgreSQL 서비스를 띄우고 포맷 검사(`cargo fmt --check`), clippy(`-D warnings`), 전체 테스트, 이미지 빌드를 실행합니다. 셋 중 하나라도 실패하면 CI가 실패하므로, 커밋 전에 `cargo fmt`를 돌리세요.
-포맷만 바꾼 커밋은 `.git-blame-ignore-revs`에 있어 `git blame`에서 건너뜁니다(로컬: `git config blame.ignoreRevsFile .git-blame-ignore-revs`).
+### 상태 확인과 종료
+- `GET /health` — 생존(liveness): 프로세스가 응답하면 200. DB와 무관하므로 DB가 잠깐 끊겼다고 정상 프로세스가 재시작되지 않습니다. 쿠버네티스 liveness probe용.
+- `GET /ready` — 준비(readiness): 2초 안에 DB 질의가 성공하면 200, 아니면 503(본문은 `not ready`뿐, 원인은 노출하지 않음). 로드밸런서·readiness probe, 그리고 이미지의 `HEALTHCHECK`가 사용합니다.
+- **정상 종료**: `SIGTERM`(`docker stop`, 쿠버네티스)과 Ctrl+C를 받으면 새 요청을 받지 않고, 처리 중인 요청을 마치고, 평가·알림 워커는 **하던 작업 하나를 끝낸 뒤** 멈춥니다(최대 25초).
+  이전에는 `SIGTERM`을 무시해서 `docker stop`이 약 11초 걸린 뒤 강제 종료(코드 137)됐고, 평가 중이던 작업은 5분 뒤에야 다른 워커가 이어받았습니다. 지금은 약 1초에 종료 코드 0입니다.
+  compose는 `stop_grace_period: 30s`로 이 시간을 보장합니다. 쿠버네티스라면 `terminationGracePeriodSeconds`를 30 이상으로 두세요.
+
+### CI와 의존성 관리
+- `ci.yml`: PostgreSQL 서비스를 띄우고 포맷 검사(`cargo fmt --check`), clippy(`-D warnings`), 전체 테스트를 실행합니다. 하나라도 실패하면 CI가 실패하므로 커밋 전에 `cargo fmt`를 돌리세요.
+  이어서 이미지를 빌드하고 **정상 종료 스모크 테스트**를 합니다(컨테이너를 띄워 `/ready` 확인 → `docker stop` → 8초 안에 종료 코드 0이어야 통과).
+- `audit.yml`: `cargo audit`로 `Cargo.lock`을 RustSec 취약점 DB와 대조합니다. 의존성이 바뀔 때, 그리고 **매주 월요일**(새 취약점은 커밋 없이도 공개되므로) 실행합니다. 취약점이 있으면 실패하고, 관리 중단·yanked 크레이트는 경고만 합니다.
+- `dependabot.yml`: cargo·GitHub Actions·Docker 베이스 이미지를 매주 점검합니다. 마이너/패치는 묶어서 PR 하나로, 메이저는 따로 올라옵니다.
+- 포맷만 바꾼 커밋은 `.git-blame-ignore-revs`에 있어 `git blame`에서 건너뜁니다(로컬: `git config blame.ignoreRevsFile .git-blame-ignore-revs`).
 
 ## 아직 없는 것 (설계의 Phase 2~)
 이미지 역검색·AI 생성 판별(외부 API 연동 필요), 임베딩 기반 의미 유사도,

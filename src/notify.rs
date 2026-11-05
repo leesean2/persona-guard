@@ -246,18 +246,28 @@ pub async fn deliver_one(st: &AppState) -> Result<bool, sqlx::Error> {
 
 /// Starts the delivery worker. Rows left `RUNNING` by a crash are picked up through the
 /// stale-lease rule.
-pub fn spawn_deliverer(st: AppState) {
+///
+/// Like the evaluation workers it finishes the alert in flight and then stops once `shutdown`
+/// turns `true` (or its sender is dropped).
+pub fn spawn_deliverer(
+    st: AppState,
+    mut shutdown: tokio::sync::watch::Receiver<bool>,
+) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         tracing::info!("alert delivery worker started");
-        loop {
+        while !*shutdown.borrow() {
             match deliver_one(&st).await {
                 Ok(true) => continue,
                 Ok(false) => {}
                 Err(e) => tracing::error!(error = ?e, "alert poll failed"),
             }
-            tokio::time::sleep(IDLE_POLL).await;
+            tokio::select! {
+                _ = tokio::time::sleep(IDLE_POLL) => {}
+                r = shutdown.changed() => if r.is_err() { break },
+            }
         }
-    });
+        tracing::info!("alert delivery worker stopped");
+    })
 }
 
 #[cfg(test)]

@@ -22,6 +22,7 @@ COPY --from=build /app/target/release/persona-guard /usr/local/bin/persona-guard
 USER app
 ENV BIND_ADDR=0.0.0.0:8080 RUST_LOG=info
 EXPOSE 8080
+# /ready checks the database; /health only says the process is up (use it for a liveness probe).
 HEALTHCHECK --interval=30s --timeout=3s --start-period=10s \
-    CMD curl -fsS http://127.0.0.1:8080/health || exit 1
+    CMD curl -fsS http://127.0.0.1:8080/ready || exit 1
 CMD ["persona-guard"]

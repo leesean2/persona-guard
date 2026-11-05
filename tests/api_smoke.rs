@@ -95,6 +95,25 @@ async fn api_requires_a_token() {
 }
 
 #[tokio::test]
+async fn readiness_needs_the_database_but_liveness_does_not() {
+    // The pool points at a closed port, so every query fails.
+    let (status, _) = call(get("/ready", None)).await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    let (status, _) = call(get("/health", None)).await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "a database outage must not make the process look dead"
+    );
+
+    // Unauthenticated, so the body must not explain what failed.
+    let res = app().oneshot(get("/ready", None)).await.unwrap();
+    let bytes = res.into_body().collect().await.unwrap().to_bytes();
+    let text = String::from_utf8_lossy(&bytes).to_string();
+    assert_eq!(text, "not ready");
+}
+
+#[tokio::test]
 async fn members_cannot_use_analyst_or_admin_endpoints() {
     for path in ["/api/v1/cases", "/api/v1/rules", "/api/v1/stats/summary"] {
         let (status, body) = call(get(path, Some(bearer(Role::Member)))).await;

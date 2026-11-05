@@ -558,6 +558,112 @@ async fn a_crash_looping_alert_is_failed_without_another_send(pool: PgPool) {
     assert_eq!(sink.count(), 0);
 }
 
+// ---- shutdown ------------------------------------------------------------------------------
+
+/// Resolves when `handle` has finished, or fails the test after `secs`.
+async fn finishes_within(handle: tokio::task::JoinHandle<()>, secs: u64, what: &str) {
+    tokio::time::timeout(Duration::from_secs(secs), handle)
+        .await
+        .unwrap_or_else(|_| panic!("{what} did not stop within {secs}s"))
+        .unwrap();
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn idle_workers_stop_promptly_when_told_to(pool: PgPool) {
+    let (url, _sink) = spawn_sink(&[]).await;
+    let (st, _app) = setup(pool, Some(url)).await;
+    let (tx, rx) = tokio::sync::watch::channel(false);
+    let mut handles = queue::spawn_workers(st.clone(), 3, rx.clone());
+    handles.push(persona_guard::notify::spawn_deliverer(st.clone(), rx));
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(
+        handles.iter().all(|h| !h.is_finished()),
+        "they keep running while no signal came"
+    );
+
+    tx.send(true).unwrap();
+    for h in handles {
+        // IDLE_POLL is 2s; waking on the signal must not wait for it.
+        finishes_within(h, 1, "an idle worker").await;
+    }
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn workers_stop_when_their_controller_disappears(pool: PgPool) {
+    let (st, _app) = setup(pool, None).await;
+    let (tx, rx) = tokio::sync::watch::channel(false);
+    let handles = queue::spawn_workers(st, 2, rx);
+    drop(tx); // e.g. main() returned early
+    for h in handles {
+        finishes_within(h, 1, "an orphaned worker").await;
+    }
+}
+
+/// A worker that is busy when the signal arrives must finish its job rather than abandon it
+/// (an abandoned job would sit RUNNING until its lease expires, 5 minutes later), and must not
+/// start another one.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_busy_worker_finishes_its_job_before_stopping_and_takes_no_more(pool: PgPool) {
+    let (st, app) = setup(pool.clone(), None).await;
+    let first = file_report(&app, risky_report("@in_flight", "7070000011112222")).await;
+    let second = file_report(&app, risky_report("@never_started", "8080000011112222")).await;
+    let status_of = |id: Uuid| {
+        let pool = pool.clone();
+        async move {
+            sqlx::query_scalar::<_, String>(
+                "SELECT status FROM evaluation_jobs WHERE report_id = $1",
+            )
+            .bind(id)
+            .fetch_one(&pool)
+            .await
+            .unwrap()
+        }
+    };
+
+    // Park the worker right after it claims a job (evaluation reads the rule table next).
+    let mut gate = pool.begin().await.unwrap();
+    sqlx::query("LOCK TABLE detection_rules IN ACCESS EXCLUSIVE MODE")
+        .execute(&mut *gate)
+        .await
+        .unwrap();
+    let (tx, rx) = tokio::sync::watch::channel(false);
+    let mut handles = queue::spawn_workers(st.clone(), 1, rx);
+    wait_until(
+        &pool,
+        "SELECT EXISTS (SELECT 1 FROM evaluation_jobs WHERE status = 'RUNNING')",
+    )
+    .await;
+
+    tx.send(true).unwrap();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let worker = handles.pop().unwrap();
+    assert!(
+        !worker.is_finished(),
+        "it is still working on the job it claimed"
+    );
+
+    gate.commit().await.unwrap();
+    finishes_within(worker, 5, "the busy worker").await;
+
+    let (a, b) = (status_of(first).await, status_of(second).await);
+    let mut seen = [a.as_str(), b.as_str()];
+    seen.sort();
+    assert_eq!(
+        seen,
+        ["DONE", "PENDING"],
+        "one job finished, the other was left untouched"
+    );
+    assert_eq!(
+        count(
+            &pool,
+            "SELECT count(*) FROM evaluation_jobs WHERE status = 'RUNNING'"
+        )
+        .await,
+        0
+    );
+    assert_eq!(count(&pool, "SELECT count(*) FROM assessments").await, 1);
+}
+
 // ---- cleanup -------------------------------------------------------------------------------
 
 #[sqlx::test(migrations = "./migrations")]
