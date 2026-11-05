@@ -120,6 +120,7 @@ JWT는 `{ "sub": <uuid>, "role": "MEMBER|ANALYST|ADMIN", "exp": <unix>, "email"?
 - **최소 한 번(at-least-once) 전달**입니다. 수신 측이 받은 직후 서버가 죽으면 다시 보낼 수 있으므로, 같은 알림은 항상 같은 `Idempotency-Key` 헤더와 `delivery_id` 필드를 가집니다. 수신 측은 이것으로 중복을 거를 수 있습니다.
 - 운영: `GET /alerts?status=FAILED`(ADMIN, 마지막 오류·HTTP 상태), `POST /alerts/:id/retry`(ADMIN, 같은 `delivery_id`로 재전송), `GET /stats/queue`의 `alerts_by_status`.
 - webhook URL(경로에 비밀 토큰이 있는 Slack 형식)은 로그와 `last_error`에 남기지 않습니다.
+- 정리: 보관기간 파기 작업(1시간 주기)이 전송된 알림(`DONE`)은 30일, 실패한 알림(`FAILED`)은 90일 뒤 삭제합니다. 대기·전송 중인 행은 건드리지 않습니다.
 
 ## 계정 메타데이터 규칙 (`META_*`)
 - **계정 나이는 최초 접촉 시점(`first_contact_at`) 기준**으로 계산합니다. 가짜 계정은 접촉 직전에 만들어지므로, 평가 시점 기준으로 재면
@@ -159,7 +160,7 @@ JWT는 `{ "sub": <uuid>, "role": "MEMBER|ANALYST|ADMIN", "exp": <unix>, "email"?
 ```bash
 cargo test    # 단위 66 + HTTP 스모크 6 + 시퀀스 말뭉치 1 (DB 불필요)
 
-# 실제 PostgreSQL이 필요한 통합 테스트 22개 포함 (db_integration 11 + alert_delivery 11) (테스트마다 새 DB를 만들어 격리)
+# 실제 PostgreSQL이 필요한 통합 테스트 23개 포함 (db_integration 11 + alert_delivery 12) (테스트마다 새 DB를 만들어 격리)
 DATABASE_URL=postgres://user:pass@localhost:5432/postgres cargo test --features db-tests
 ```
 통합 테스트(`tests/db_integration.rs`)가 검증하는 것: 신고→큐→평가→감사 로그, 워커 6개 동시 실행 시 중복 평가 없음(`SKIP LOCKED`),
@@ -175,4 +176,4 @@ CI(`.github/workflows/ci.yml`)는 PostgreSQL 서비스를 띄우고 clippy(`-D w
 
 ## 아직 없는 것 (설계의 Phase 2~)
 이미지 역검색·AI 생성 판별(외부 API 연동 필요), 임베딩 기반 의미 유사도,
-규칙 관리 UI, ML 점수 보정, 보내진 알림 행(`DONE`) 정리 주기.
+규칙 관리 UI, ML 점수 보정.

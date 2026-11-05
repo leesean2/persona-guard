@@ -403,6 +403,54 @@ async fn a_crash_looping_alert_is_failed_without_another_send(pool: PgPool) {
     assert_eq!(sink.count(), 0);
 }
 
+// ---- cleanup -------------------------------------------------------------------------------
+
+#[sqlx::test(migrations = "./migrations")]
+async fn finished_alerts_are_purged_after_their_keep_period_and_open_ones_never(pool: PgPool) {
+    let (url, _sink) = spawn_sink(&[]).await;
+    let (st, app) = setup(pool.clone(), Some(url)).await;
+    for i in 0..7 {
+        file_report(&app, risky_report(&format!("@purge_{i}"), &format!("{:016x}", 0x7000 + i))).await;
+    }
+    while queue::run_one(&st).await.unwrap() {}
+    let ids: Vec<Uuid> = alerts(&pool).await.into_iter().map(|a| a.id).collect();
+    assert_eq!(ids.len(), 7);
+
+    // (status, finished this many days ago or NULL, expected to survive)
+    let cases: [(&str, Option<i32>, bool); 7] = [
+        ("DONE", Some(31), false),   // delivered, past 30 days
+        ("DONE", Some(29), true),    // delivered, still within 30 days
+        ("FAILED", Some(91), false), // failed, past 90 days
+        ("FAILED", Some(60), true),  // failed, admin still has time to resend
+        ("PENDING", None, true),     // waiting for a retry: never purged...
+        ("RUNNING", None, true),     // ...nor one in flight
+        ("PENDING", Some(400), true), // even with a stale finished_at left behind by a resend
+    ];
+    for (id, (status, days, _)) in ids.iter().zip(cases.iter()) {
+        sqlx::query(
+            "UPDATE alert_deliveries SET status = $2,
+                    finished_at = CASE WHEN $3::int IS NULL THEN NULL ELSE now() - make_interval(days => $3::int) END,
+                    locked_at = CASE WHEN $2 = 'RUNNING' THEN now() END
+             WHERE id = $1",
+        )
+        .bind(id)
+        .bind(status)
+        .bind(days)
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
+
+    assert_eq!(persona_guard::retention::purge_finished_alerts(&pool).await.unwrap(), 2);
+    let left: Vec<Uuid> = alerts(&pool).await.into_iter().map(|a| a.id).collect();
+    for (id, (status, days, keep)) in ids.iter().zip(cases.iter()) {
+        assert_eq!(left.contains(id), *keep, "{status} finished {days:?} days ago");
+    }
+    assert_eq!(persona_guard::retention::purge_finished_alerts(&pool).await.unwrap(), 0, "idempotent");
+    // Assessments are untouched by alert cleanup.
+    assert_eq!(count(&pool, "SELECT count(*) FROM assessments").await, 7);
+}
+
 // ---- evaluation lease ----------------------------------------------------------------------
 
 /// Worker 1 claims a job and stalls. Its lease expires and another worker takes the job over
