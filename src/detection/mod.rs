@@ -1,0 +1,513 @@
+//! Rule-based detection engine.
+//!
+//! Every rule is a small struct implementing [`Rule`]. Weights, thresholds and activation come
+//! from [`RuleConfig`] (loaded from the `detection_rules` table), so analysts can tune behaviour
+//! without redeploying. [`RULE_SPECS`] is the single source of truth for defaults and is also
+//! used to seed the database.
+
+mod content;
+mod image;
+mod ioc;
+mod metadata;
+mod request;
+pub mod sequence;
+
+use std::collections::{HashMap, HashSet};
+
+use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use url::Url;
+
+use crate::domain::{RequestType, RiskLevel, SnapshotInput};
+use crate::scoring::{self, Signal};
+
+/// Everything a rule may look at. Rules are pure functions of this context.
+pub struct RuleContext<'a> {
+    pub now: DateTime<Utc>,
+    /// Normalised handle of the reported account.
+    pub handle: &'a str,
+    pub snapshot: &'a SnapshotInput,
+    pub request_types: &'a [RequestType],
+    pub attachments_received: bool,
+    pub urls: &'a [String],
+    pub iocs: &'a IocSet,
+    /// The same profile-image hash was already seen on a *different* reported account.
+    pub image_hash_seen_elsewhere: bool,
+    /// Stored conversation, oldest first. Empty for a fresh report or after retention purged it.
+    pub messages: &'a [ContextMessage],
+    /// How many *other* reported accounts sent a near-identical inbound message template.
+    pub template_reuse_accounts: u32,
+}
+
+/// The part of a stored message that rules may inspect.
+#[derive(Debug, Clone)]
+pub struct ContextMessage {
+    pub inbound: bool,
+    pub body: String,
+}
+
+#[derive(Debug, Default, Clone)]
+pub struct IocSet {
+    pub domains: HashSet<String>,
+    pub handles: HashSet<String>,
+}
+
+impl IocSet {
+    /// Returns the matching IOC domain if `host` equals it or is a subdomain of it.
+    pub fn match_domain(&self, host: &str) -> Option<String> {
+        self.domains
+            .iter()
+            .find(|d| host == d.as_str() || host.ends_with(&format!(".{d}")))
+            .cloned()
+    }
+}
+
+/// Lower-cased host of a url; tolerates a missing scheme.
+pub fn host_of(raw: &str) -> Option<String> {
+    let parsed = Url::parse(raw)
+        .ok()
+        .filter(|u| u.host_str().is_some())
+        .or_else(|| Url::parse(&format!("https://{raw}")).ok())?;
+    parsed.host_str().map(|h| h.to_lowercase())
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RuleConfig {
+    pub weight: f64,
+    pub is_critical: bool,
+    pub params: Value,
+    pub is_active: bool,
+}
+
+impl RuleConfig {
+    pub fn param_i64(&self, key: &str, default: i64) -> i64 {
+        self.params.get(key).and_then(Value::as_i64).unwrap_or(default)
+    }
+}
+
+pub struct Hit {
+    pub explanation: String,
+    pub evidence: Value,
+}
+
+pub trait Rule: Send + Sync {
+    fn code(&self) -> &'static str;
+    fn evaluate(&self, ctx: &RuleContext<'_>, cfg: &RuleConfig) -> Option<Hit>;
+}
+
+pub struct RuleSpec {
+    pub code: &'static str,
+    pub category: &'static str,
+    pub description: &'static str,
+    pub explanation_template: &'static str,
+    pub weight: f64,
+    pub is_critical: bool,
+    pub params_json: &'static str,
+}
+
+impl RuleSpec {
+    pub fn default_config(&self) -> RuleConfig {
+        RuleConfig {
+            weight: self.weight,
+            is_critical: self.is_critical,
+            params: serde_json::from_str(self.params_json).unwrap_or(Value::Null),
+            is_active: true,
+        }
+    }
+}
+
+pub const RULE_SPECS: &[RuleSpec] = &[
+    RuleSpec {
+        code: "META_NEW_ACCOUNT",
+        category: "METADATA",
+        description: "Account was created recently",
+        explanation_template: "계정 생성 후 {days}일 경과 (기준 {limit}일 미만)",
+        weight: 15.0,
+        is_critical: false,
+        params_json: r#"{"days":90}"#,
+    },
+    RuleSpec {
+        code: "META_CLAIM_MISMATCH",
+        category: "METADATA",
+        description: "Brand-new account claiming a senior role",
+        explanation_template: "생성 {days}일 된 계정이 고위 직함('{title}')을 주장",
+        weight: 20.0,
+        is_critical: false,
+        params_json: r#"{"days":180}"#,
+    },
+    RuleSpec {
+        code: "META_LOW_ACTIVITY_HIGH_CLAIM",
+        category: "METADATA",
+        description: "Very little public activity despite professional claims",
+        explanation_template: "게시물 {posts}개·팔로워 {followers}명뿐인데 경력 정보를 내세움",
+        weight: 10.0,
+        is_critical: false,
+        params_json: r#"{"max_posts":3,"max_followers":100}"#,
+    },
+    RuleSpec {
+        code: "REQ_FILE_INSTALL",
+        category: "REQUEST",
+        description: "Asked to install or run a file, or sent an attachment",
+        explanation_template: "설치/실행 파일 요청 또는 첨부 파일 수신",
+        weight: 25.0,
+        is_critical: false,
+        params_json: "{}",
+    },
+    RuleSpec {
+        code: "REQ_CODING_TEST_EXTERNAL",
+        category: "REQUEST",
+        description: "Asked to clone and run external code as a 'coding test'",
+        explanation_template: "외부 저장소를 받아 실행하는 코딩 테스트 요청 포함",
+        weight: 25.0,
+        is_critical: false,
+        params_json: "{}",
+    },
+    RuleSpec {
+        code: "REQ_CHANNEL_MOVE",
+        category: "REQUEST",
+        description: "Pushed the conversation to an unofficial channel",
+        explanation_template: "비공식 메신저로 대화 이동을 유도",
+        weight: 10.0,
+        is_critical: false,
+        params_json: "{}",
+    },
+    RuleSpec {
+        code: "REQ_VIDEO_AVOID",
+        category: "REQUEST",
+        description: "Repeatedly avoids live video calls",
+        explanation_template: "영상 통화를 반복적으로 회피",
+        weight: 15.0,
+        is_critical: false,
+        params_json: "{}",
+    },
+    RuleSpec {
+        code: "IOC_DOMAIN_MATCH",
+        category: "IOC",
+        description: "A link points to a domain on the threat-intelligence list",
+        explanation_template: "링크 도메인 {domains}이(가) 위협 지표와 일치",
+        weight: 100.0,
+        is_critical: true,
+        params_json: "{}",
+    },
+    RuleSpec {
+        code: "IOC_HANDLE_MATCH",
+        category: "IOC",
+        description: "The account handle is on the threat-intelligence list",
+        explanation_template: "계정 핸들 '{handle}'이(가) 위협 지표와 일치",
+        weight: 100.0,
+        is_critical: true,
+        params_json: "{}",
+    },
+    RuleSpec {
+        code: "IMG_HASH_REUSE",
+        category: "IMAGE",
+        description: "Same profile picture seen on another reported account",
+        explanation_template: "동일한 프로필 이미지가 다른 신고 계정에서도 발견됨",
+        weight: 20.0,
+        is_critical: false,
+        params_json: "{}",
+    },
+    RuleSpec {
+        code: "TEXT_TEMPLATE_REUSE",
+        category: "CONTENT",
+        description: "Near-identical message template received via other reported accounts",
+        explanation_template: "동일한 메시지 템플릿이 다른 신고 계정 {n}곳에서도 발견됨",
+        weight: 20.0,
+        is_critical: false,
+        params_json: r#"{"max_distance":8}"#,
+    },
+    RuleSpec {
+        code: "SEQ_GROOMING_TO_PAYLOAD",
+        category: "BEHAVIOR",
+        description: "Conversation follows rapport → channel move → file/link request",
+        explanation_template: "대화 흐름이 단계 순서와 일치: {stages}",
+        weight: 20.0,
+        is_critical: false,
+        params_json: r#"{"min_stages":3}"#,
+    },
+];
+
+pub fn spec_for(code: &str) -> Option<&'static RuleSpec> {
+    RULE_SPECS.iter().find(|s| s.code == code)
+}
+
+fn all_rules() -> Vec<Box<dyn Rule>> {
+    vec![
+        Box::new(metadata::NewAccount),
+        Box::new(metadata::ClaimMismatch),
+        Box::new(metadata::LowActivityHighClaim),
+        Box::new(request::FileInstall),
+        Box::new(request::CodingTestExternal),
+        Box::new(request::ChannelMove),
+        Box::new(request::VideoAvoid),
+        Box::new(ioc::DomainMatch),
+        Box::new(ioc::HandleMatch),
+        Box::new(image::HashReuse),
+        Box::new(content::TemplateReuse),
+        Box::new(sequence::GroomingSequence),
+    ]
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct Evaluation {
+    pub score: f64,
+    pub level: RiskLevel,
+    pub engine_version: String,
+    pub signals: Vec<Signal>,
+}
+
+pub struct Engine {
+    rules: Vec<(Box<dyn Rule>, RuleConfig, &'static RuleSpec)>,
+    version: String,
+}
+
+impl Engine {
+    /// Builds an engine from defaults, overridden per rule code by `overrides` (from the DB).
+    /// Inactive rules are dropped.
+    pub fn new(overrides: &HashMap<String, RuleConfig>) -> Self {
+        let mut rules = Vec::new();
+        for rule in all_rules() {
+            let Some(spec) = spec_for(rule.code()) else { continue };
+            let cfg = overrides
+                .get(rule.code())
+                .cloned()
+                .unwrap_or_else(|| spec.default_config());
+            if cfg.is_active {
+                rules.push((rule, cfg, spec));
+            }
+        }
+        let version = fingerprint(&rules);
+        Self { rules, version }
+    }
+
+    pub fn with_defaults() -> Self {
+        Self::new(&HashMap::new())
+    }
+
+    pub fn version(&self) -> &str {
+        &self.version
+    }
+
+    pub fn evaluate(&self, ctx: &RuleContext<'_>) -> Evaluation {
+        let mut signals: Vec<Signal> = self
+            .rules
+            .iter()
+            .filter_map(|(rule, cfg, spec)| {
+                rule.evaluate(ctx, cfg).map(|hit| Signal {
+                    rule: spec.code.to_string(),
+                    category: spec.category,
+                    contribution: cfg.weight,
+                    explanation: hit.explanation,
+                    evidence: hit.evidence,
+                    critical: cfg.is_critical,
+                })
+            })
+            .collect();
+        signals.sort_by(|a, b| b.contribution.total_cmp(&a.contribution));
+        let (score, level) = scoring::combine(&signals);
+        Evaluation {
+            score,
+            level,
+            engine_version: self.version.clone(),
+            signals,
+        }
+    }
+}
+
+/// Stable 64-bit FNV-1a over the active rule set, so a stored assessment can be tied to the
+/// exact configuration that produced it.
+fn fingerprint(rules: &[(Box<dyn Rule>, RuleConfig, &'static RuleSpec)]) -> String {
+    let mut h: u64 = 0xcbf29ce484222325;
+    let mut feed = |bytes: &[u8]| {
+        for b in bytes {
+            h ^= u64::from(*b);
+            h = h.wrapping_mul(0x100000001b3);
+        }
+    };
+    for (rule, cfg, _) in rules {
+        feed(rule.code().as_bytes());
+        feed(&cfg.weight.to_bits().to_le_bytes());
+        feed(&[u8::from(cfg.is_critical)]);
+        feed(cfg.params.to_string().as_bytes());
+    }
+    format!("{}-{:012x}", env!("CARGO_PKG_VERSION"), h & 0xffff_ffff_ffff)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chrono::Duration;
+
+    struct Fixture {
+        snapshot: SnapshotInput,
+        request_types: Vec<RequestType>,
+        attachments: bool,
+        urls: Vec<String>,
+        iocs: IocSet,
+        image_seen: bool,
+        handle: String,
+        messages: Vec<ContextMessage>,
+        template_reuse: u32,
+    }
+
+    impl Fixture {
+        fn benign() -> Self {
+            Self {
+                snapshot: SnapshotInput {
+                    account_created_at: Some(Utc::now() - Duration::days(365 * 5)),
+                    followers_count: Some(1200),
+                    post_count: Some(300),
+                    claimed_title: Some("Engineer".into()),
+                    ..Default::default()
+                },
+                request_types: vec![RequestType::Collab],
+                attachments: false,
+                urls: vec![],
+                iocs: IocSet::default(),
+                image_seen: false,
+                handle: "someone".into(),
+                messages: vec![],
+                template_reuse: 0,
+            }
+        }
+
+        fn eval(&self, engine: &Engine) -> Evaluation {
+            engine.evaluate(&RuleContext {
+                now: Utc::now(),
+                handle: &self.handle,
+                snapshot: &self.snapshot,
+                request_types: &self.request_types,
+                attachments_received: self.attachments,
+                urls: &self.urls,
+                iocs: &self.iocs,
+                image_hash_seen_elsewhere: self.image_seen,
+                messages: &self.messages,
+                template_reuse_accounts: self.template_reuse,
+            })
+        }
+    }
+
+    fn codes(e: &Evaluation) -> Vec<&str> {
+        e.signals.iter().map(|s| s.rule.as_str()).collect()
+    }
+
+    #[test]
+    fn established_account_with_normal_request_is_low() {
+        let e = Fixture::benign().eval(&Engine::with_defaults());
+        assert!(e.signals.is_empty(), "unexpected: {:?}", codes(&e));
+        assert_eq!(e.level, RiskLevel::Low);
+    }
+
+    #[test]
+    fn new_senior_account_asking_for_coding_test_is_high() {
+        let mut f = Fixture::benign();
+        f.snapshot.account_created_at = Some(Utc::now() - Duration::days(40));
+        f.snapshot.claimed_title = Some("Senior Blockchain Engineer".into());
+        f.request_types = vec![RequestType::JobOffer, RequestType::CodingTest];
+        f.urls = vec!["https://github.com/x/test-task".into()];
+        let e = f.eval(&Engine::with_defaults());
+        let c = codes(&e);
+        assert!(c.contains(&"META_NEW_ACCOUNT"));
+        assert!(c.contains(&"META_CLAIM_MISMATCH"));
+        assert!(c.contains(&"REQ_CODING_TEST_EXTERNAL"));
+        assert_eq!(e.score, 60.0);
+        assert_eq!(e.level, RiskLevel::High);
+        // explanations are rendered with real values
+        assert!(e.signals.iter().any(|s| s.explanation.contains("40일")));
+    }
+
+    #[test]
+    fn ioc_domain_match_is_critical_even_for_subdomains() {
+        let mut f = Fixture::benign();
+        f.iocs.domains.insert("evil.example".into());
+        f.urls = vec!["https://meet.evil.example/room/1".into()];
+        let e = f.eval(&Engine::with_defaults());
+        assert_eq!(e.level, RiskLevel::Critical);
+        assert!(codes(&e).contains(&"IOC_DOMAIN_MATCH"));
+    }
+
+    #[test]
+    fn lookalike_domain_does_not_match_ioc() {
+        let mut f = Fixture::benign();
+        f.iocs.domains.insert("evil.example".into());
+        f.urls = vec!["https://notevil.example/".into()];
+        let e = f.eval(&Engine::with_defaults());
+        assert!(!codes(&e).contains(&"IOC_DOMAIN_MATCH"));
+    }
+
+    #[test]
+    fn inactive_rules_are_skipped_and_weights_overridden() {
+        let mut f = Fixture::benign();
+        f.request_types = vec![RequestType::ChannelMove, RequestType::VideoCallAvoid];
+
+        let mut overrides = HashMap::new();
+        let mut off = spec_for("REQ_CHANNEL_MOVE").unwrap().default_config();
+        off.is_active = false;
+        overrides.insert("REQ_CHANNEL_MOVE".to_string(), off);
+        let mut heavy = spec_for("REQ_VIDEO_AVOID").unwrap().default_config();
+        heavy.weight = 40.0;
+        overrides.insert("REQ_VIDEO_AVOID".to_string(), heavy);
+
+        let engine = Engine::new(&overrides);
+        let e = f.eval(&engine);
+        assert_eq!(codes(&e), vec!["REQ_VIDEO_AVOID"]);
+        assert_eq!(e.score, 40.0);
+        assert_ne!(engine.version(), Engine::with_defaults().version());
+    }
+
+    #[test]
+    fn image_reuse_and_file_install_stack() {
+        let mut f = Fixture::benign();
+        f.image_seen = true;
+        f.attachments = true;
+        let e = f.eval(&Engine::with_defaults());
+        assert_eq!(e.score, 45.0);
+        assert_eq!(e.level, RiskLevel::Medium);
+    }
+
+    #[test]
+    fn template_reuse_and_sequence_fire_and_explain() {
+        let mut f = Fixture::benign();
+        f.template_reuse = 2;
+        f.messages = ["I came across your profile, impressed", "let's continue on telegram", "please git clone the repo"]
+            .iter()
+            .map(|b| ContextMessage { inbound: true, body: b.to_string() })
+            .collect();
+        let e = f.eval(&Engine::with_defaults());
+        assert_eq!(e.score, 40.0, "{:?}", codes(&e));
+        assert!(codes(&e).contains(&"TEXT_TEMPLATE_REUSE"));
+        let seq = e.signals.iter().find(|s| s.rule == "SEQ_GROOMING_TO_PAYLOAD").unwrap();
+        assert!(seq.explanation.contains("친밀감 형성 → 채널 이동 → 파일/링크 요청"));
+        // evidence carries positions, not message text
+        assert!(!seq.evidence.to_string().contains("telegram"));
+    }
+
+    #[test]
+    fn two_stage_chain_needs_a_lowered_min_stages() {
+        let mut f = Fixture::benign();
+        f.messages = ["add me on telegram", "run this installer"]
+            .iter()
+            .map(|b| ContextMessage { inbound: true, body: b.to_string() })
+            .collect();
+        assert!(f.eval(&Engine::with_defaults()).signals.is_empty());
+
+        let mut cfg = spec_for("SEQ_GROOMING_TO_PAYLOAD").unwrap().default_config();
+        cfg.params = serde_json::json!({ "min_stages": 2 });
+        let engine = Engine::new(&HashMap::from([("SEQ_GROOMING_TO_PAYLOAD".to_string(), cfg)]));
+        assert_eq!(codes(&f.eval(&engine)), vec!["SEQ_GROOMING_TO_PAYLOAD"]);
+    }
+
+    #[test]
+    fn host_parsing_tolerates_missing_scheme() {
+        assert_eq!(host_of("https://A.Example/x").as_deref(), Some("a.example"));
+        assert_eq!(host_of("a.example/x").as_deref(), Some("a.example"));
+    }
+
+    #[test]
+    fn every_rule_has_a_spec_and_vice_versa() {
+        let rule_codes: HashSet<_> = all_rules().iter().map(|r| r.code()).collect();
+        let spec_codes: HashSet<_> = RULE_SPECS.iter().map(|s| s.code).collect();
+        assert_eq!(rule_codes, spec_codes);
+    }
+}

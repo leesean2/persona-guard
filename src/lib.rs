@@ -1,0 +1,37 @@
+//! persona-guard: a defensive triage tool.
+//!
+//! Organisation members report external accounts that contacted them. The engine scores each
+//! report with explainable rules and a human analyst makes the final call. There is deliberately
+//! no endpoint for looking up arbitrary accounts that were not reported.
+
+pub mod api;
+pub mod auth;
+pub mod cluster;
+pub mod config;
+pub mod db;
+pub mod detection;
+pub mod domain;
+pub mod error;
+pub mod notify;
+pub mod provision;
+pub mod queue;
+pub mod replay;
+pub mod retention;
+pub mod scoring;
+pub mod text;
+
+use sqlx::PgPool;
+
+#[derive(Clone)]
+pub struct AppState {
+    pub pool: PgPool,
+    pub jwt_secret: String,
+    pub retention_days: i64,
+    /// Slack-compatible incoming webhook for HIGH/CRITICAL alerts; `None` disables alerts.
+    pub webhook_url: Option<String>,
+    pub http: reqwest::Client,
+    /// Wakes idle evaluation workers right after a job is enqueued (they also poll).
+    pub queue_wake: std::sync::Arc<tokio::sync::Notify>,
+    /// Creates/refreshes `users` rows from verified SSO tokens (see `provision`).
+    pub provisioning: provision::Provisioning,
+}

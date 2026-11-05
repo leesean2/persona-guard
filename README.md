@@ -1,0 +1,120 @@
+# persona-guard (Rust)
+
+조직 구성원이 **신고한** 외부 접촉 계정(가짜 페르소나 의심)을 설명 가능한 규칙으로 평가하는 방어용 도구입니다.
+최종 판단은 분석가가 하며, 신고와 연결되지 않은 임의의 계정을 조회하는 API는 의도적으로 없습니다.
+
+## 스택
+Axum 0.7 · sqlx 0.8(PostgreSQL, 런타임 쿼리) · tokio · jsonwebtoken(HS256)
+
+## 구조
+```
+migrations/0001_init.sql   스키마 (enum, 인덱스, 보관기간 컬럼)
+src/detection/             Rule trait + 규칙 10개 (metadata / request / ioc / image), Engine
+src/scoring.rs             점수 합산·등급·권장 조치
+src/domain.rs              enum, 입력 DTO, 검증, URL 추출
+src/db.rs                  모든 SQL (enum은 text로 바인딩 후 SQL에서 캐스팅)
+src/api/                   reports · cases · rules · stats
+src/auth.rs                JWT 추출기 + 역할(MEMBER < ANALYST < ADMIN)
+src/retention.rs           만료된 원문·스냅샷 자동 파기(1시간 주기)
+tests/api_smoke.rs         DB 없이 도는 HTTP 테스트(인증·권한·입력 검증)
+```
+
+## 실행
+```bash
+export DATABASE_URL=postgres://user:pass@localhost:5432/persona_guard
+export JWT_SECRET=<32자 이상>
+export BIND_ADDR=127.0.0.1:8080   # 기본 0.0.0.0:8080
+export RETENTION_DAYS=90          # 기본 90
+export EVAL_WORKERS=2             # 이 프로세스의 평가 워커 수(기본 2, 0이면 큐에 넣기만 함)
+export AUTO_PROVISION_USERS=true  # SSO 토큰으로 users 행 자동 생성(기본 true)
+export USER_SYNC_TTL_SECS=60      # 동기화 결과를 기억하는 시간(기본 60, 계정 비활성화 반영 지연의 상한)
+cargo run --release
+```
+시작 시 마이그레이션을 적용하고 `RULE_SPECS`의 기본 규칙을 `detection_rules`에 시드합니다(이미 있으면 건드리지 않음).
+JWT는 `{ "sub": <uuid>, "role": "MEMBER|ANALYST|ADMIN", "exp": <unix>, "email"?: …, "name"?: … }` 형식이며, 사내 SSO가 발급한다고 가정합니다.
+
+## 사용자 자동 생성 (SSO)
+`users` 행을 미리 만들 필요가 없습니다. 검증된 토큰으로 처음 요청이 오면 `sub`를 id로 하는 행을 만들고(감사 로그 `PROVISION_USER`), 이후에는 토큰을 따라갑니다.
+- `email`/`name` 클레임은 선택입니다. 형식이 틀리면 무시합니다. 이메일이 없거나 **이미 다른 계정이 쓰는 주소**면 `<sub>@sso.invalid`를 넣어 로그인을 막지 않고(경고 로그), 이름이 없으면 이메일 앞부분 또는 `user-xxxxxxxx`를 씁니다.
+- **역할은 토큰이 기준**입니다. 토큰의 역할이 저장된 값과 다르면 즉시 동기화합니다(`SYNC_ROLE`). 승격·강등이 TTL을 기다리지 않습니다.
+- **계정 차단은 `users.is_active=false`로** 합니다. 유효한 토큰이어도 403이 되며, 반영은 최대 `USER_SYNC_TTL_SECS`(기본 60초) 안입니다. 사용자 행을 `DELETE`하지 마세요: 신고가 있으면 FK로 막히고, 없더라도 캐시 TTL 동안 그 사용자의 쓰기 요청이 500이 됩니다(재시작하면 풀림).
+- 성공한 동기화는 메모리에 기억해서 요청마다 DB를 조회하지 않습니다. 인스턴스를 여러 개 띄우면 각자 기억하므로 TTL이 곧 최대 지연입니다.
+- 케이스 담당자는 **한 번이라도 SSO로 접속한** 분석가·관리자만 지정할 수 있습니다(`users`에 행이 있어야 하므로).
+- `AUTO_PROVISION_USERS=false`면 이전 방식(행을 직접 관리)으로 돌아가며, 이때는 `is_active`도 검사하지 않습니다.
+
+## API (`/api/v1`)
+| Method | Path | 권한 |
+|---|---|---|
+| POST | /reports | MEMBER+ (`?wait_ms=N`, 최대 10000. 응답에 `assessment_status`; 기본은 평가를 기다리지 않고 `PENDING`) |
+| GET | /reports, /reports/:id | 본인 / ANALYST+ (비소유자는 404) |
+| POST | /reports/:id/messages | 신고 소유자만 (그 외 404, 분석가 포함). 원문은 신고와 같은 보관기간 |
+| POST | /reports/:id/reassess | ANALYST+ (새 assessment를 추가, 이전 판정은 보존) |
+| POST | /assessments/preview | ANALYST+ (저장 안 함) |
+| GET | /cases | ANALYST+ |
+| GET | /cases/:id | ANALYST+ (타임라인 포함) |
+| PATCH | /cases/:id | ANALYST+ (status: NEW/IN_REVIEW, assigned_to: 분석가 UUID 또는 null) |
+| POST | /cases/:id/comments | ANALYST+ |
+| POST | /cases/:id/verdict | ANALYST+ (케이스를 닫는 유일한 경로) |
+| GET | /rules | ANALYST+ |
+| PUT | /rules/:code | ADMIN (버전 증가) |
+| POST | /rules/simulate | ANALYST+ (저장 없음. 규칙 변경안을 과거 신고에 재적용) |
+| GET, POST | /iocs | ANALYST+ (`?type=`, 값은 정규화 후 upsert) |
+| POST | /iocs/import | ADMIN (전부 성공하거나 전부 실패, 최대 1000건) |
+| GET | /stats/summary | ANALYST+ |
+| GET | /stats/top-signals | ANALYST+ (규칙별 발동 수와 정탐/오탐 수) |
+| GET | /audit-logs | ADMIN (`action`, `actor_id`, `before_id`, `limit`) |
+| GET | /clusters, /clusters/:id | ANALYST+ (멤버·연결 근거. 신고된 계정만 포함) |
+
+## 규칙 시뮬레이션 (`POST /rules/simulate`)
+```json
+{ "overrides": { "REQ_CHANNEL_MOVE": { "weight": 40 }, "REQ_CODING_TEST_EXTERNAL": { "is_active": false } },
+  "limit": 200, "labeled_only": true }
+```
+최근 신고를 현재 규칙과 변경안 두 가지로 다시 평가해 비교합니다. 응답: 등급이 바뀐 건수와 전이(`LOW->HIGH`),
+바뀐 신고 목록(최대 50건), 그리고 분석가 라벨(TRUE/FALSE_POSITIVE)이 있는 신고에 대한 **혼동행렬·정밀도·재현율**(HIGH 이상을 탐지로 간주).
+- "before"는 저장된 옛 평가가 아니라 *지금 규칙을 다시 돌린 값*이라, 두 쪽의 차이는 변경안 때문입니다.
+- 보관기간으로 스냅샷이 파기된 신고는 해당 규칙이 입력을 못 보므로 결과가 치우칩니다. `snapshot_missing`으로 몇 건인지 알려줍니다.
+- 라벨이 적을 때의 정밀도·재현율은 표본이 작아 참고용입니다. 변경은 `PUT /rules/:code`(ADMIN)로 적용합니다.
+
+## Phase 2 기능
+- **템플릿 재사용 (`TEXT_TEMPLATE_REUSE`)**: 수신 메시지의 64비트 simhash(`src/text.rs`)만 `report_messages.simhash`에 저장하고,
+  다른 계정의 수신 메시지와 Hamming 거리로 비교합니다. 기본 `max_distance`=8 (이름·회사·숫자만 바꾼 같은 스크립트는 약 4, 무관한 글은 약 30).
+  도입·맺음말까지 고쳐 쓴 변형(약 14)은 기본값으로는 놓치며, 규칙 파라미터를 올리면 잡힙니다. 12단어 미만 메시지는 지문을 만들지 않습니다.
+- **접촉 시퀀스 (`SEQ_GROOMING_TO_PAYLOAD`)**: 수신 메시지에서 친밀감 형성 → 채널 이동 → 파일/링크 요청의 순서 체인을 찾습니다.
+  `min_stages`(기본 3, 2~3). 근거에는 단계명과 메시지 위치만 남고 원문은 들어가지 않습니다. 키워드 기반이라 한계가 있습니다.
+- **군집 (`src/cluster.rs`)**: 같은 프로필 이미지 / 유사 템플릿 / 같은 회사를 주장하며 24시간 내 생성된 계정을 묶고,
+  서로 이어지면 군집을 병합합니다. 신고·메시지 추가·재평가 때 갱신됩니다.
+- 메시지를 추가해도 평가는 자동으로 다시 돌지 않습니다. 새 규칙 신호는 `POST /reports/:id/reassess` 후 반영됩니다.
+- 메시지 원문이 보관기간 후 파기되면 그 simhash도 함께 사라집니다. 군집 멤버십과 연결 근거는 남습니다.
+
+닫힌 케이스를 PATCH로 다시 열면 기존 verdict는 지워집니다(더 이상 케이스를 설명하지 않는 라벨이므로).
+규칙 엔진이 쓰는 IOC 타입은 현재 DOMAIN과 HANDLE뿐이고, 나머지 타입은 저장만 됩니다.
+
+## 비동기 평가 큐
+`POST /reports`는 신고·케이스·평가 작업(`evaluation_jobs`)을 **한 트랜잭션**으로 저장하고 바로 201을 돌려줍니다. 평가는 프로세스 안의 워커가 처리합니다.
+- 결과 확인: `GET /reports/:id`의 `assessment_status`(`PENDING|RUNNING|DONE|FAILED`)와 `assessment`, 또는 `POST /reports?wait_ms=N`으로 끝날 때까지 기다려 응답에 포함.
+- 워커는 `FOR UPDATE SKIP LOCKED`로 작업을 가져가므로 인스턴스를 여러 개 띄우거나 `EVAL_WORKERS`를 늘려도 같은 신고를 두 번 평가하지 않습니다.
+- 실패하면 5초부터 두 배씩(최대 300초) 늘려 재시도하고, `max_attempts`(5)를 넘으면 `FAILED`가 됩니다. 평가 결과와 `DONE` 표시는 한 트랜잭션이라 실패한 시도는 흔적을 남기지 않습니다.
+- 워커가 죽어 5분 넘게 `RUNNING`인 작업은 다른 워커가 되찾습니다. `locked_at`이 리스 토큰이라, 느렸을 뿐인 원래 워커가 뒤늦게 끝나도 결과가 중복 저장되지 않습니다.
+- 운영: `GET /stats/queue`(ANALYST+, 상태별 건수·가장 오래된 대기 시간), `GET /jobs?status=FAILED`(ADMIN, 오류 메시지 포함), `POST /jobs/:id/retry`(ADMIN).
+- 경고·군집 갱신·알림은 평가가 저장된 **뒤에** 워커가 수행하며, 실패해도 작업을 실패시키지 않습니다. 평가 감사 로그(`ASSESS_REPORT`)의 actor는 `NULL`(시스템)입니다.
+- 신고의 명시적 `urls`와 `snapshot_id`를 이제 저장합니다(이전에는 `reassess`가 `urls`를 잃었습니다).
+- `reassess`와 `/assessments/preview`는 분석가가 결과를 바로 보는 용도라 동기로 유지합니다.
+
+## 알림
+`ALERT_WEBHOOK_URL`을 지정하면 HIGH 이상 신고의 평가가 끝났을 때 Slack 호환 JSON을 POST합니다(5초 타임아웃, 실패해도 평가는 영향 없음).
+페이로드에는 id·등급·점수·규칙 코드만 담고 계정 핸들, 요약, 메시지 원문은 넣지 않습니다.
+
+## 규칙 추가
+1. `src/detection/`에 `Rule`을 구현한 구조체 추가
+2. `all_rules()`와 `RULE_SPECS`에 등록 (둘의 코드가 일치하는지는 테스트가 검증)
+3. 재시작하면 DB에 시드되고, 이후 가중치·임계값은 `PUT /rules/:code`로 조정
+
+## 테스트
+```bash
+cargo test    # 단위 41 + HTTP 스모크 6 (DB 불필요)
+```
+
+## 아직 없는 것 (설계의 Phase 2~)
+이미지 역검색·AI 생성 판별(외부 API 연동 필요), 임베딩 기반 의미 유사도,
+규칙 관리 UI, ML 점수 보정, 알림 webhook 재전송(실패하면 로그만 남김).
