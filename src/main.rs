@@ -31,6 +31,9 @@ async fn main() -> anyhow::Result<()> {
         ),
     };
     persona_guard::queue::spawn_workers(state.clone(), cfg.eval_workers);
+    if state.webhook_url.is_some() {
+        persona_guard::notify::spawn_deliverer(state.clone());
+    }
 
     let listener = tokio::net::TcpListener::bind(&cfg.bind_addr).await?;
     tracing::info!(addr = %cfg.bind_addr, "listening");

@@ -63,6 +63,8 @@ JWT는 `{ "sub": <uuid>, "role": "MEMBER|ANALYST|ADMIN", "exp": <unix>, "email"?
 | GET | /stats/summary | ANALYST+ |
 | GET | /stats/top-signals | ANALYST+ (규칙별 발동 수와 정탐/오탐 수) |
 | GET | /audit-logs | ADMIN (`action`, `actor_id`, `before_id`, `limit`) |
+| GET | /alerts | ADMIN (`status`, `limit`. webhook 전달 내역) |
+| POST | /alerts/:id/retry | ADMIN (`FAILED` 알림을 같은 `delivery_id`로 재전송) |
 | GET | /clusters, /clusters/:id | ANALYST+ (멤버·연결 근거. 신고된 계정만 포함) |
 
 ## 규칙 시뮬레이션 (`POST /rules/simulate`)
@@ -108,8 +110,16 @@ JWT는 `{ "sub": <uuid>, "role": "MEMBER|ANALYST|ADMIN", "exp": <unix>, "email"?
 - `reassess`와 `/assessments/preview`는 분석가가 결과를 바로 보는 용도라 동기로 유지합니다.
 
 ## 알림
-`ALERT_WEBHOOK_URL`을 지정하면 HIGH 이상 신고의 평가가 끝났을 때 Slack 호환 JSON을 POST합니다(5초 타임아웃, 실패해도 평가는 영향 없음).
+`ALERT_WEBHOOK_URL`을 지정하면 HIGH 이상 신고의 평가가 끝났을 때 Slack 호환 JSON을 POST합니다.
 페이로드에는 id·등급·점수·규칙 코드만 담고 계정 핸들, 요약, 메시지 원문은 넣지 않습니다.
+
+알림은 **outbox 테이블(`alert_deliveries`, 마이그레이션 0004)** 을 거쳐 전달합니다. 이전에는 한 번 보내고 실패하면 로그만 남겨서, 수신 측 장애나 재시작 시점에 알림이 사라졌습니다.
+- 알림 행은 평가 결과와 **같은 트랜잭션**에 들어갑니다. 평가가 저장되면 알림도 반드시 있고, 리스를 잃어 롤백된 평가는 알림도 남기지 않습니다.
+- 전달 워커(`ALERT_WEBHOOK_URL`이 있을 때만 시작)가 `SKIP LOCKED`로 가져가 보냅니다. 네트워크 오류·타임아웃(5초)·408/425/429·5xx는 5초부터 두 배씩(최대 300초) 늘려 재시도하고,
+  `max_attempts`(10회, 대기 합계 약 20분) 후 `FAILED`가 됩니다. 그보다 긴 장애 뒤에는 `POST /alerts/:id/retry`로 다시 보냅니다. 그 밖의 4xx와 3xx(리다이렉트는 따라가지 않음)는 설정 오류로 보고 즉시 `FAILED`입니다.
+- **최소 한 번(at-least-once) 전달**입니다. 수신 측이 받은 직후 서버가 죽으면 다시 보낼 수 있으므로, 같은 알림은 항상 같은 `Idempotency-Key` 헤더와 `delivery_id` 필드를 가집니다. 수신 측은 이것으로 중복을 거를 수 있습니다.
+- 운영: `GET /alerts?status=FAILED`(ADMIN, 마지막 오류·HTTP 상태), `POST /alerts/:id/retry`(ADMIN, 같은 `delivery_id`로 재전송), `GET /stats/queue`의 `alerts_by_status`.
+- webhook URL(경로에 비밀 토큰이 있는 Slack 형식)은 로그와 `last_error`에 남기지 않습니다.
 
 ## 계정 메타데이터 규칙 (`META_*`)
 - **계정 나이는 최초 접촉 시점(`first_contact_at`) 기준**으로 계산합니다. 가짜 계정은 접촉 직전에 만들어지므로, 평가 시점 기준으로 재면
@@ -147,9 +157,9 @@ JWT는 `{ "sub": <uuid>, "role": "MEMBER|ANALYST|ADMIN", "exp": <unix>, "email"?
 
 ## 테스트
 ```bash
-cargo test    # 단위 64 + HTTP 스모크 6 + 시퀀스 말뭉치 1 (DB 불필요)
+cargo test    # 단위 66 + HTTP 스모크 6 + 시퀀스 말뭉치 1 (DB 불필요)
 
-# 실제 PostgreSQL이 필요한 통합 테스트 11개 포함 (테스트마다 새 DB를 만들어 격리)
+# 실제 PostgreSQL이 필요한 통합 테스트 22개 포함 (db_integration 11 + alert_delivery 11) (테스트마다 새 DB를 만들어 격리)
 DATABASE_URL=postgres://user:pass@localhost:5432/postgres cargo test --features db-tests
 ```
 통합 테스트(`tests/db_integration.rs`)가 검증하는 것: 신고→큐→평가→감사 로그, 워커 6개 동시 실행 시 중복 평가 없음(`SKIP LOCKED`),
@@ -165,4 +175,4 @@ CI(`.github/workflows/ci.yml`)는 PostgreSQL 서비스를 띄우고 clippy(`-D w
 
 ## 아직 없는 것 (설계의 Phase 2~)
 이미지 역검색·AI 생성 판별(외부 API 연동 필요), 임베딩 기반 의미 유사도,
-규칙 관리 UI, ML 점수 보정, 알림 webhook 재전송(실패하면 로그만 남김).
+규칙 관리 UI, ML 점수 보정, 보내진 알림 행(`DONE`) 정리 주기.

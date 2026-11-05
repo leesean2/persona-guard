@@ -35,10 +35,22 @@ pub async fn stats(
     )
     .fetch_one(&st.pool)
     .await?;
+    let alert_counts =
+        sqlx::query("SELECT status AS k, count(*)::bigint AS n FROM alert_deliveries GROUP BY status")
+            .fetch_all(&st.pool)
+            .await?;
+    let mut alerts = Map::new();
+    for s in ["PENDING", "RUNNING", "DONE", "FAILED"] {
+        alerts.insert(s.to_string(), json!(0));
+    }
+    for r in &alert_counts {
+        alerts.insert(r.try_get::<String, _>("k")?, json!(r.try_get::<i64, _>("n")?));
+    }
     Ok(Json(json!({
         "by_status": by_status,
         "oldest_pending_seconds": row.try_get::<Option<f64>, _>("oldest")?,
         "retrying": row.try_get::<i64, _>("retrying")?,
+        "alerts_by_status": alerts,
     })))
 }
 

@@ -168,7 +168,24 @@ async fn process(st: &AppState, job: &Claimed) -> anyhow::Result<()> {
         tracing::warn!(job = %job.id, "evaluation lease lost, discarding result");
         return Ok(());
     }
+    // The alert is part of the result: queued in the same transaction, so it exists exactly when
+    // the assessment does (see `notify`). Without a webhook there is nothing to queue.
+    let alert = notify::should_alert(eval.level);
+    if alert && st.webhook_url.is_some() {
+        let case_id: Option<Uuid> = sqlx::query_scalar("SELECT id FROM cases WHERE report_id = $1")
+            .bind(job.report_id)
+            .fetch_optional(&mut *tx)
+            .await?;
+        if let Some(case_id) = case_id {
+            let rules: Vec<String> = eval.signals.iter().map(|s| s.rule.clone()).collect();
+            let body = notify::payload(job.report_id, case_id, eval.level, eval.score, &rules);
+            notify::enqueue(&mut *tx, job.report_id, &body).await?;
+        }
+    }
     tx.commit().await?;
+    if alert {
+        tracing::warn!(report_id = %job.report_id, level = eval.level.as_str(), "high-risk report filed");
+    }
 
     // Side effects happen only after the result is durable, and never fail the job.
     cluster::refresh_logged(&st.pool, inputs.stored.account_id).await;
@@ -181,22 +198,6 @@ async fn process(st: &AppState, job: &Claimed) -> anyhow::Result<()> {
         json!({ "level": eval.level.as_str(), "score": eval.score, "job_id": job.id, "attempt": job.attempts }),
     )
     .await;
-    match sqlx::query_scalar::<_, Uuid>("SELECT id FROM cases WHERE report_id = $1")
-        .bind(job.report_id)
-        .fetch_optional(&st.pool)
-        .await
-    {
-        Ok(Some(case_id)) => notify::high_risk(
-            st,
-            job.report_id,
-            case_id,
-            eval.level,
-            eval.score,
-            eval.signals.iter().map(|s| s.rule.clone()).collect(),
-        ),
-        Ok(None) => {}
-        Err(e) => tracing::error!(error = ?e, "could not load case for alert"),
-    }
     Ok(())
 }
 

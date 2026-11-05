@@ -5,6 +5,7 @@ use axum::{
 
 use crate::AppState;
 
+mod alerts;
 mod audit;
 mod cases;
 mod clusters;
@@ -34,6 +35,8 @@ pub fn router(state: AppState) -> Router {
         .route("/iocs/import", post(iocs::import))
         .route("/jobs", get(jobs::list))
         .route("/jobs/:id/retry", post(jobs::retry))
+        .route("/alerts", get(alerts::list))
+        .route("/alerts/:id/retry", post(alerts::retry))
         .route("/stats/queue", get(jobs::stats))
         .route("/stats/summary", get(stats::summary))
         .route("/stats/top-signals", get(stats::top_signals))

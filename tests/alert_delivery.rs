@@ -1,0 +1,515 @@
+//! Webhook alert delivery and evaluation-lease behaviour, against a real PostgreSQL and a local
+//! HTTP server standing in for the webhook receiver.
+//!
+//! Run with: `DATABASE_URL=postgres://... cargo test --features db-tests --test alert_delivery`
+#![cfg(feature = "db-tests")]
+
+use std::{
+    collections::VecDeque,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
+
+use axum::{
+    body::Body,
+    extract::State,
+    http::{header, HeaderMap, Method, Request, StatusCode},
+    routing::post,
+    Json, Router,
+};
+use http_body_util::BodyExt;
+use jsonwebtoken::{encode, EncodingKey, Header};
+use persona_guard::{api, auth::Claims, db, domain::Role, queue, AppState};
+use serde_json::{json, Value};
+use sqlx::PgPool;
+use tower::ServiceExt;
+use uuid::Uuid;
+
+const SECRET: &str = "0123456789abcdef0123456789abcdef";
+
+// ---- a fake webhook receiver ---------------------------------------------------------------
+
+#[derive(Clone, Default)]
+struct Sink {
+    hits: Arc<Mutex<Vec<Received>>>,
+    /// Status codes to answer with, in order; once empty the sink answers 200.
+    script: Arc<Mutex<VecDeque<u16>>>,
+    /// Holds each response this long (after recording the request).
+    delay: Arc<Mutex<Duration>>,
+}
+
+#[derive(Clone, Debug)]
+struct Received {
+    idempotency_key: Option<String>,
+    body: Value,
+}
+
+impl Sink {
+    fn count(&self) -> usize {
+        self.hits.lock().unwrap().len()
+    }
+    fn hits(&self) -> Vec<Received> {
+        self.hits.lock().unwrap().clone()
+    }
+}
+
+async fn receive(State(s): State<Sink>, headers: HeaderMap, Json(body): Json<Value>) -> StatusCode {
+    s.hits.lock().unwrap().push(Received {
+        idempotency_key: headers.get("idempotency-key").and_then(|v| v.to_str().ok()).map(str::to_string),
+        body,
+    });
+    let code = s.script.lock().unwrap().pop_front().unwrap_or(200);
+    let delay = *s.delay.lock().unwrap();
+    tokio::time::sleep(delay).await;
+    StatusCode::from_u16(code).unwrap()
+}
+
+/// Starts the receiver on a free local port and returns its url.
+async fn spawn_sink(script: &[u16]) -> (String, Sink) {
+    let sink = Sink { script: Arc::new(Mutex::new(script.iter().copied().collect())), ..Default::default() };
+    let app = Router::new().route("/hook", post(receive)).with_state(sink.clone());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
+    (format!("http://{addr}/hook"), sink)
+}
+
+// ---- app helpers ---------------------------------------------------------------------------
+
+fn state(pool: PgPool, webhook: Option<String>) -> AppState {
+    AppState {
+        pool,
+        jwt_secret: SECRET.into(),
+        retention_days: 90,
+        webhook_url: webhook,
+        http: persona_guard::notify::http_client(),
+        queue_wake: Default::default(),
+        provisioning: persona_guard::provision::Provisioning::new(true, Duration::ZERO),
+    }
+}
+
+async fn setup(pool: PgPool, webhook: Option<String>) -> (AppState, Router) {
+    db::seed_rules(&pool).await.expect("seed rules");
+    let st = state(pool, webhook);
+    let app = api::router(st.clone());
+    (st, app)
+}
+
+fn bearer(sub: Uuid, role: Role) -> String {
+    let claims = Claims {
+        sub,
+        role,
+        exp: (chrono::Utc::now().timestamp() + 3600) as usize,
+        email: Some(format!("{sub}@example.com")),
+        name: Some("tester".into()),
+    };
+    let t = encode(&Header::default(), &claims, &EncodingKey::from_secret(SECRET.as_bytes())).unwrap();
+    format!("Bearer {t}")
+}
+
+async fn call(app: &Router, method: Method, path: &str, auth: &str, body: Option<Value>) -> (StatusCode, Value) {
+    let b = Request::builder().method(method).uri(format!("/api/v1{path}")).header(header::AUTHORIZATION, auth);
+    let req = match body {
+        Some(v) => b.header(header::CONTENT_TYPE, "application/json").body(Body::from(v.to_string())).unwrap(),
+        None => b.body(Body::empty()).unwrap(),
+    };
+    let res = app.clone().oneshot(req).await.unwrap();
+    let status = res.status();
+    let bytes = res.into_body().collect().await.unwrap().to_bytes();
+    (status, serde_json::from_slice(&bytes).unwrap_or(Value::Null))
+}
+
+/// A report that scores CRITICAL (many request-type signals on a brand-new, senior-claiming account).
+fn risky_report(handle: &str, image_hash: &str) -> Value {
+    json!({
+        "platform": "LINKEDIN", "handle": handle, "channel": "TELEGRAM",
+        "summary": "recruiter asked for an external coding test",
+        "request_types": ["CODING_TEST", "CHANNEL_MOVE", "FILE_INSTALL", "VIDEO_CALL_AVOID"],
+        "attachments_received": true,
+        "snapshot": {
+            "account_created_at": (chrono::Utc::now() - chrono::Duration::days(5)).to_rfc3339(),
+            "followers_count": 12, "post_count": 1,
+            "claimed_company": "BigCorp", "claimed_title": "Senior Director",
+            "profile_image_hash": image_hash
+        }
+    })
+}
+
+/// A report that stays LOW.
+fn calm_report(handle: &str) -> Value {
+    json!({
+        "platform": "LINKEDIN", "handle": handle, "channel": "LINKEDIN",
+        "summary": "colleague asked about a conference talk",
+        "request_types": ["COLLAB"], "attachments_received": false,
+        "snapshot": { "account_created_at": (chrono::Utc::now() - chrono::Duration::days(2000)).to_rfc3339(),
+                      "followers_count": 5000, "post_count": 800 }
+    })
+}
+
+async fn file_report(app: &Router, body: Value) -> Uuid {
+    let (code, r) = call(app, Method::POST, "/reports", &bearer(Uuid::new_v4(), Role::Member), Some(body)).await;
+    assert_eq!(code, StatusCode::CREATED, "{r}");
+    r["report_id"].as_str().unwrap().parse().unwrap()
+}
+
+#[derive(Debug)]
+struct AlertRow {
+    id: Uuid,
+    status: String,
+    attempts: i32,
+    last_error: Option<String>,
+    last_status: Option<i32>,
+    due_in_secs: f64,
+}
+
+/// id, status, attempts, last_error, last_status, seconds until due
+type AlertTuple = (Uuid, String, i32, Option<String>, Option<i32>, f64);
+
+async fn alerts(pool: &PgPool) -> Vec<AlertRow> {
+    let rows: Vec<AlertTuple> = sqlx::query_as(
+        "SELECT id, status, attempts, last_error, last_status,
+                extract(epoch FROM (run_after - now()))::float8
+         FROM alert_deliveries ORDER BY created_at",
+    )
+    .fetch_all(pool)
+    .await
+    .unwrap();
+    rows.into_iter()
+        .map(|(id, status, attempts, last_error, last_status, due_in_secs)| AlertRow {
+            id, status, attempts, last_error, last_status, due_in_secs,
+        })
+        .collect()
+}
+
+async fn only_alert(pool: &PgPool) -> AlertRow {
+    let mut all = alerts(pool).await;
+    assert_eq!(all.len(), 1, "{all:?}");
+    all.remove(0)
+}
+
+/// Skips the backoff wait.
+async fn make_due(pool: &PgPool) {
+    sqlx::query("UPDATE alert_deliveries SET run_after = now() WHERE status = 'PENDING'")
+        .execute(pool)
+        .await
+        .unwrap();
+}
+
+async fn count(pool: &PgPool, sql: &str) -> i64 {
+    sqlx::query_scalar(sql).fetch_one(pool).await.unwrap()
+}
+
+/// Polls until `sql` returns true (or fails the test after 10 seconds).
+async fn wait_until(pool: &PgPool, sql: &str) {
+    for _ in 0..500 {
+        if sqlx::query_scalar::<_, bool>(sql).fetch_one(pool).await.unwrap() {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    panic!("condition never became true: {sql}");
+}
+
+// ---- delivery ------------------------------------------------------------------------------
+
+#[sqlx::test(migrations = "./migrations")]
+async fn high_risk_alert_is_queued_with_the_assessment_and_delivered_once(pool: PgPool) {
+    let (url, sink) = spawn_sink(&[]).await;
+    let (st, app) = setup(pool, Some(url)).await;
+    let report_id = file_report(&app, risky_report("@deliver", "aaaa000011112222")).await;
+
+    assert!(alerts(&st.pool).await.is_empty(), "nothing is queued before the evaluation");
+    assert!(queue::run_one(&st).await.unwrap());
+    let queued = only_alert(&st.pool).await;
+    assert_eq!(queued.status, "PENDING");
+    assert_eq!(sink.count(), 0, "evaluation no longer sends inline");
+
+    assert!(persona_guard::notify::deliver_one(&st).await.unwrap());
+    let done = only_alert(&st.pool).await;
+    assert_eq!((done.status.as_str(), done.attempts, done.last_status), ("DONE", 1, Some(200)));
+    assert!(!persona_guard::notify::deliver_one(&st).await.unwrap(), "nothing left to send");
+
+    let hits = sink.hits();
+    assert_eq!(hits.len(), 1);
+    let id = queued.id.to_string();
+    assert_eq!(hits[0].idempotency_key.as_deref(), Some(id.as_str()));
+    assert_eq!(hits[0].body["delivery_id"], id);
+    assert_eq!(hits[0].body["report_id"], report_id.to_string());
+    assert_eq!(hits[0].body["level"], "CRITICAL");
+    for personal in ["handle", "summary", "bio_text", "body"] {
+        assert!(hits[0].body.get(personal).is_none(), "payload must not carry {personal}");
+    }
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn transient_failures_are_retried_with_backoff_until_delivered(pool: PgPool) {
+    let (url, sink) = spawn_sink(&[500, 503, 429]).await;
+    let (st, app) = setup(pool, Some(url)).await;
+    file_report(&app, risky_report("@flaky_hook", "bbbb000011112222")).await;
+    queue::run_one(&st).await.unwrap();
+
+    for (attempt, status) in [(1, 500), (2, 503), (3, 429)] {
+        assert!(persona_guard::notify::deliver_one(&st).await.unwrap());
+        let a = only_alert(&st.pool).await;
+        assert_eq!((a.status.as_str(), a.attempts, a.last_status), ("PENDING", attempt, Some(status)));
+        assert!(a.last_error.as_deref().unwrap().contains(&status.to_string()));
+        assert!(a.due_in_secs > 0.0, "retry waits for backoff");
+        assert!(!persona_guard::notify::deliver_one(&st).await.unwrap(), "not due yet");
+        make_due(&st.pool).await;
+    }
+    assert!(persona_guard::notify::deliver_one(&st).await.unwrap());
+    let a = only_alert(&st.pool).await;
+    assert_eq!((a.status.as_str(), a.attempts, a.last_status), ("DONE", 4, Some(200)));
+    assert!(a.last_error.is_none());
+
+    let keys: Vec<_> = sink.hits().into_iter().map(|h| h.idempotency_key).collect();
+    assert_eq!(keys.len(), 4);
+    assert!(keys.iter().all(|k| *k == keys[0]), "every attempt reuses one idempotency key");
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn retries_are_bounded(pool: PgPool) {
+    let (url, sink) = spawn_sink(&[500; 20]).await;
+    let (st, app) = setup(pool, Some(url)).await;
+    file_report(&app, risky_report("@always_down", "cccc000011112222")).await;
+    queue::run_one(&st).await.unwrap();
+    sqlx::query("UPDATE alert_deliveries SET max_attempts = 3").execute(&st.pool).await.unwrap();
+
+    for _ in 0..3 {
+        make_due(&st.pool).await;
+        assert!(persona_guard::notify::deliver_one(&st).await.unwrap());
+    }
+    let a = only_alert(&st.pool).await;
+    assert_eq!((a.status.as_str(), a.attempts), ("FAILED", 3));
+    make_due(&st.pool).await;
+    assert!(!persona_guard::notify::deliver_one(&st).await.unwrap(), "FAILED is final");
+    assert_eq!(sink.count(), 3);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn configuration_errors_fail_at_once_and_an_admin_can_resend(pool: PgPool) {
+    let (url, sink) = spawn_sink(&[404]).await;
+    let (st, app) = setup(pool, Some(url)).await;
+    file_report(&app, risky_report("@wrong_url", "dddd000011112222")).await;
+    queue::run_one(&st).await.unwrap();
+
+    assert!(persona_guard::notify::deliver_one(&st).await.unwrap());
+    let a = only_alert(&st.pool).await;
+    assert_eq!((a.status.as_str(), a.attempts, a.last_status), ("FAILED", 1, Some(404)), "404 is not retried");
+
+    // Operators can see it...
+    let (code, list) = call(&app, Method::GET, "/alerts?status=FAILED", &bearer(Uuid::new_v4(), Role::Admin), None).await;
+    assert_eq!(code, StatusCode::OK);
+    assert_eq!(list["items"][0]["id"], a.id.to_string());
+    let (code, _) = call(&app, Method::GET, "/alerts", &bearer(Uuid::new_v4(), Role::Analyst), None).await;
+    assert_eq!(code, StatusCode::FORBIDDEN);
+
+    // ...and, once the receiver is fixed, resend it. Only admins may.
+    let path = format!("/alerts/{}/retry", a.id);
+    let (code, _) = call(&app, Method::POST, &path, &bearer(Uuid::new_v4(), Role::Analyst), None).await;
+    assert_eq!(code, StatusCode::FORBIDDEN);
+    let (code, _) = call(&app, Method::POST, &path, &bearer(Uuid::new_v4(), Role::Admin), None).await;
+    assert_eq!(code, StatusCode::OK);
+    let (code, _) = call(&app, Method::POST, &path, &bearer(Uuid::new_v4(), Role::Admin), None).await;
+    assert_eq!(code, StatusCode::NOT_FOUND, "only FAILED deliveries can be resent");
+
+    assert!(persona_guard::notify::deliver_one(&st).await.unwrap());
+    let a2 = only_alert(&st.pool).await;
+    assert_eq!((a2.id, a2.status.as_str(), a2.attempts), (a.id, "DONE", 1));
+    let hits = sink.hits();
+    assert_eq!(hits.len(), 2);
+    assert_eq!(hits[0].idempotency_key, hits[1].idempotency_key, "a resend is the same alert");
+
+    let (_, stats) = call(&app, Method::GET, "/stats/queue", &bearer(Uuid::new_v4(), Role::Analyst), None).await;
+    assert_eq!(stats["alerts_by_status"]["DONE"], 1);
+    assert_eq!(count(&st.pool, "SELECT count(*) FROM audit_logs WHERE action = 'RETRY_ALERT'").await, 1);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn an_unreachable_webhook_is_retried_and_its_secret_url_never_logged(pool: PgPool) {
+    // Port 1 refuses connections. The path mimics a Slack webhook, whose secret lives in the url.
+    let url = "http://127.0.0.1:1/services/T000/B000/SECRETTOKEN123".to_string();
+    let (st, app) = setup(pool, Some(url)).await;
+    let report_id = file_report(&app, risky_report("@no_route", "eeee000011112222")).await;
+    queue::run_one(&st).await.unwrap();
+
+    let job: String = sqlx::query_scalar("SELECT status FROM evaluation_jobs WHERE report_id = $1")
+        .bind(report_id).fetch_one(&st.pool).await.unwrap();
+    assert_eq!(job, "DONE", "a broken webhook never fails the evaluation");
+
+    assert!(persona_guard::notify::deliver_one(&st).await.unwrap());
+    let a = only_alert(&st.pool).await;
+    assert_eq!((a.status.as_str(), a.last_status), ("PENDING", None));
+    let err = a.last_error.unwrap();
+    assert!(err.starts_with("request failed"), "{err}");
+    assert!(!err.contains("SECRETTOKEN123") && !err.contains("/services/"), "url leaked: {err}");
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn low_risk_reports_and_missing_webhooks_queue_nothing(pool: PgPool) {
+    let (url, sink) = spawn_sink(&[]).await;
+    let (st, app) = setup(pool.clone(), Some(url)).await;
+    file_report(&app, calm_report("@calm")).await;
+    queue::run_one(&st).await.unwrap();
+    assert!(alerts(&st.pool).await.is_empty(), "LOW does not alert");
+
+    let (st2, app2) = setup(pool, None).await;
+    file_report(&app2, risky_report("@no_hook", "ffff000011112222")).await;
+    queue::run_one(&st2).await.unwrap();
+    assert!(alerts(&st2.pool).await.is_empty(), "no webhook configured, nothing to queue");
+    assert!(!persona_guard::notify::deliver_one(&st2).await.unwrap());
+    assert_eq!(sink.count(), 0);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_dead_deliverers_alert_is_reclaimed_but_a_live_one_is_left_alone(pool: PgPool) {
+    let (url, sink) = spawn_sink(&[]).await;
+    let (st, app) = setup(pool, Some(url)).await;
+    file_report(&app, risky_report("@stale_a", "1010000011112222")).await;
+    file_report(&app, risky_report("@stale_b", "2020000011112222")).await;
+    while queue::run_one(&st).await.unwrap() {}
+    let rows = alerts(&st.pool).await;
+    let (dead, live) = (rows[0].id, rows[1].id);
+    sqlx::query("UPDATE alert_deliveries SET status='RUNNING', attempts=1, locked_at = now() - interval '10 minutes' WHERE id = $1")
+        .bind(dead).execute(&st.pool).await.unwrap();
+    sqlx::query("UPDATE alert_deliveries SET status='RUNNING', attempts=1, locked_at = now() - interval '5 seconds' WHERE id = $1")
+        .bind(live).execute(&st.pool).await.unwrap();
+
+    assert!(persona_guard::notify::deliver_one(&st).await.unwrap());
+    assert!(!persona_guard::notify::deliver_one(&st).await.unwrap(), "a live lease is not stolen");
+    let rows = alerts(&st.pool).await;
+    let by_id = |id| rows.iter().find(|r| r.id == id).unwrap();
+    assert_eq!((by_id(dead).status.as_str(), by_id(dead).attempts), ("DONE", 2));
+    assert_eq!(by_id(live).status, "RUNNING");
+    assert_eq!(sink.count(), 1);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_crash_looping_alert_is_failed_without_another_send(pool: PgPool) {
+    let (url, sink) = spawn_sink(&[]).await;
+    let (st, app) = setup(pool, Some(url)).await;
+    file_report(&app, risky_report("@crashy", "3030000011112222")).await;
+    queue::run_one(&st).await.unwrap();
+    // Every earlier attempt died mid-flight without recording anything.
+    sqlx::query("UPDATE alert_deliveries SET status='RUNNING', attempts = max_attempts, locked_at = now() - interval '10 minutes'")
+        .execute(&st.pool).await.unwrap();
+
+    assert!(persona_guard::notify::deliver_one(&st).await.unwrap());
+    let a = only_alert(&st.pool).await;
+    assert_eq!(a.status, "FAILED");
+    assert_eq!(a.last_error.as_deref(), Some("exceeded max attempts"));
+    assert_eq!(sink.count(), 0);
+}
+
+// ---- evaluation lease ----------------------------------------------------------------------
+
+/// Worker 1 claims a job and stalls. Its lease expires and another worker takes the job over
+/// (simulated with the exact update a claim performs, so that worker is guaranteed to still be
+/// "busy"). Worker 1 then finishes *first*. It must not record its result: no assessment, no
+/// alert, no audit entry, and the job must stay with its new owner.
+///
+/// The ordering matters. If both workers simply raced, `status = 'RUNNING'` alone would already
+/// stop a second DONE, and a broken fencing check would go unnoticed (it did, in a first version
+/// of this test, verified by deleting the check).
+#[sqlx::test(migrations = "./migrations")]
+async fn an_evaluation_that_lost_its_lease_discards_its_result_and_its_alert(pool: PgPool) {
+    let (url, sink) = spawn_sink(&[]).await;
+    let (st, app) = setup(pool.clone(), Some(url)).await;
+    let report_id = file_report(&app, risky_report("@contested", "4040000011112222")).await;
+    let job_is = |cond: &str| {
+        format!("SELECT EXISTS (SELECT 1 FROM evaluation_jobs WHERE report_id = '{report_id}' AND {cond})")
+    };
+    let q = |table: &str| format!("SELECT count(*) FROM {table} WHERE report_id = '{report_id}'");
+    let audits = format!("SELECT count(*) FROM audit_logs WHERE action = 'ASSESS_REPORT' AND target_id = '{report_id}'");
+
+    // Evaluation reads the rule table right after claiming; an exclusive lock on it parks the
+    // worker at exactly that point.
+    let mut gate = pool.begin().await.unwrap();
+    sqlx::query("LOCK TABLE detection_rules IN ACCESS EXCLUSIVE MODE").execute(&mut *gate).await.unwrap();
+    let st1 = st.clone();
+    let worker1 = tokio::spawn(async move { queue::run_one(&st1).await });
+    wait_until(&pool, &job_is("status = 'RUNNING' AND attempts = 1")).await;
+
+    // Another worker claims the job (same columns `claim` sets) and is still working on it.
+    sqlx::query("UPDATE evaluation_jobs SET locked_at = now(), attempts = attempts + 1 WHERE report_id = $1")
+        .bind(report_id).execute(&pool).await.unwrap();
+
+    gate.commit().await.unwrap(); // only worker 1 is waiting; it runs to completion now
+    assert!(worker1.await.unwrap().unwrap());
+
+    assert_eq!(count(&pool, &q("assessments")).await, 0, "the stale worker's assessment was rolled back");
+    assert_eq!(count(&pool, &q("alert_deliveries")).await, 0, "it queued no alert");
+    assert_eq!(count(&pool, &audits).await, 0, "and logged no assessment");
+    assert!(
+        count(&pool, &format!("SELECT count(*) FROM evaluation_jobs WHERE report_id = '{report_id}' AND status = 'RUNNING' AND attempts = 2")).await == 1,
+        "the job still belongs to its new owner"
+    );
+
+    // The new owner dies too; the next worker reclaims and finishes. Exactly one of everything.
+    sqlx::query("UPDATE evaluation_jobs SET locked_at = now() - interval '10 minutes' WHERE report_id = $1")
+        .bind(report_id).execute(&pool).await.unwrap();
+    assert!(queue::run_one(&st).await.unwrap());
+    wait_until(&pool, &job_is("status = 'DONE' AND attempts = 3")).await;
+    assert_eq!(count(&pool, &q("assessments")).await, 1);
+    assert_eq!(count(&pool, &q("alert_deliveries")).await, 1);
+    assert_eq!(count(&pool, &audits).await, 1);
+    assert_eq!(sink.count(), 0, "nothing is sent until the deliverer runs");
+}
+
+/// A deliverer whose lease is taken over while its request is in flight must not mark the row:
+/// the new owner decides. This is the at-least-once case, so the receiver may see the alert twice
+/// (with the same idempotency key).
+#[sqlx::test(migrations = "./migrations")]
+async fn a_deliverer_that_lost_its_lease_leaves_the_row_to_its_new_owner(pool: PgPool) {
+    let (url, sink) = spawn_sink(&[]).await;
+    *sink.delay.lock().unwrap() = Duration::from_millis(800);
+    let (st, app) = setup(pool.clone(), Some(url)).await;
+    file_report(&app, risky_report("@slow_receiver", "6060000011112222")).await;
+    queue::run_one(&st).await.unwrap();
+
+    let st1 = st.clone();
+    let deliverer1 = tokio::spawn(async move { persona_guard::notify::deliver_one(&st1).await });
+    for _ in 0..200 {
+        if sink.count() == 1 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(sink.count(), 1, "the request reached the receiver, which is still answering");
+
+    // Another deliverer takes the row over while the first request is in flight.
+    sqlx::query("UPDATE alert_deliveries SET locked_at = now(), attempts = attempts + 1")
+        .execute(&pool).await.unwrap();
+    assert!(deliverer1.await.unwrap().unwrap());
+
+    let a = only_alert(&pool).await;
+    assert_eq!((a.status.as_str(), a.attempts), ("RUNNING", 2), "the stale deliverer did not mark it DONE");
+    assert_eq!(a.last_status, None);
+
+    // Its owner dies; the row is reclaimed and sent again with the same key.
+    *sink.delay.lock().unwrap() = Duration::ZERO;
+    sqlx::query("UPDATE alert_deliveries SET locked_at = now() - interval '10 minutes'")
+        .execute(&pool).await.unwrap();
+    assert!(persona_guard::notify::deliver_one(&st).await.unwrap());
+    assert_eq!(only_alert(&pool).await.status, "DONE");
+    let hits = sink.hits();
+    assert_eq!(hits.len(), 2, "at least once: the receiver saw it twice");
+    assert_eq!(hits[0].idempotency_key, hits[1].idempotency_key, "and can de-duplicate on the key");
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_crash_looping_evaluation_is_failed_instead_of_retried_forever(pool: PgPool) {
+    let (st, app) = setup(pool, None).await;
+    let report_id = file_report(&app, risky_report("@crash_eval", "5050000011112222")).await;
+    sqlx::query("UPDATE evaluation_jobs SET status='RUNNING', attempts = max_attempts, locked_at = now() - interval '10 minutes'")
+        .execute(&st.pool).await.unwrap();
+
+    assert!(queue::run_one(&st).await.unwrap());
+    let (status, err): (String, Option<String>) =
+        sqlx::query_as("SELECT status, last_error FROM evaluation_jobs WHERE report_id = $1")
+            .bind(report_id).fetch_one(&st.pool).await.unwrap();
+    assert_eq!((status.as_str(), err.as_deref()), ("FAILED", Some("exceeded max attempts")));
+    assert_eq!(count(&st.pool, "SELECT count(*) FROM assessments").await, 0);
+}
