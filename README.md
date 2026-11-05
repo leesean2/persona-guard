@@ -9,7 +9,7 @@ Axum 0.7 · sqlx 0.8(PostgreSQL, 런타임 쿼리) · tokio · jsonwebtoken(HS25
 ## 구조
 ```
 migrations/0001_init.sql   스키마 (enum, 인덱스, 보관기간 컬럼)
-src/detection/             Rule trait + 규칙 14개 (metadata / request / ioc / image / content / sequence), Engine
+src/detection/             Rule trait + 규칙 15개 (metadata / request / ioc / brand / image / content / sequence), Engine
 src/scoring.rs             점수 합산·등급·권장 조치
 src/domain.rs              enum, 입력 DTO, 검증, URL 추출
 src/db.rs                  모든 SQL (enum은 text로 바인딩 후 SQL에서 캐스팅)
@@ -149,7 +149,24 @@ JWT는 `{ "sub": <uuid>, "role": "MEMBER|ANALYST|ADMIN", "exp": <unix>, "email"?
   오탐 방지: 이름이 6자 미만이면 편집 거리 비교를 하지 않고(`min_len`), 이름이 같은 TLD 변경과 단어 덧붙임은 5자 이상만 봅니다.
   GitHub·Microsoft·LinkedIn 등 잘 알려진 사이트와 채용/화상회의 도메인(`TRUSTED_HOSTS`)은 비교에서 제외합니다
   (IOC가 그 사이트의 오타 도메인일 때 진짜 사이트를 가짜로 보지 않기 위해). 규칙 파라미터 `allow_domains`로 더 추가할 수 있습니다.
-- 한계: 공개 접미사 목록(PSL) 대신 `co.kr`·`com.au` 형태만 아는 간이 분리를 씁니다. **IOC에 등록된 도메인의 모방만** 봅니다 — 목록에 없는 브랜드를 사칭하는 도메인은 잡지 못합니다.
+- 한계: 공개 접미사 목록(PSL) 대신 `co.kr`·`com.au` 형태만 아는 간이 분리를 씁니다. **IOC에 등록된 도메인의 모방만** 봅니다. 회사 도메인 사칭은 아래 `NET_BRAND_LOOKALIKE`가 담당합니다.
+
+## 보호 대상 도메인 사칭 (`NET_BRAND_LOOKALIKE`)
+IOC가 "알려진 악성" 도메인이라면, 이 규칙은 **지켜야 할 정상 도메인**(회사 채용 사이트, SSO, 파트너 등)을 흉내 낸 링크를 찾습니다. 판정 방식과 유형은 `IOC_DOMAIN_LOOKALIKE`와 같고(가중치 35, 치명 아님, 근거에 `host`·`protected`·`kind`), 진짜 도메인과 그 하위 도메인은 탐지하지 않습니다.
+
+목록은 규칙 파라미터 `protected_domains`로 관리합니다. **기본값은 빈 목록이라 설정하기 전에는 아무것도 탐지하지 않습니다.**
+```bash
+# 1) 적용 전에 과거 신고 기준으로 영향 미리보기 (ANALYST+, 저장 안 함)
+POST /api/v1/rules/simulate
+{ "overrides": { "NET_BRAND_LOOKALIKE": { "params": { "protected_domains": ["acme-corp.com", "acme.co.kr"] } } } }
+# 2) 적용 (ADMIN, 규칙 버전 증가·감사 로그 UPDATE_RULE)
+PUT /api/v1/rules/NET_BRAND_LOOKALIKE
+{ "params": { "protected_domains": ["acme-corp.com", "acme.co.kr"], "max_distance": 1, "min_len": 6, "allow_domains": [] } }
+```
+- 별도 테이블 대신 규칙 파라미터를 쓴 이유: 재배포 없이 바꿀 수 있고, **적용 전에 시뮬레이션**할 수 있으며, 목록이 엔진 버전 지문에 포함되어 각 평가가 어떤 목록으로 계산됐는지 추적됩니다.
+- `PUT`은 `params`를 **통째로 교체**합니다. 도메인 하나를 더할 때도 전체 목록과 다른 파라미터를 함께 보내세요. 동시에 고치면 나중 요청이 이깁니다.
+- 도메인 목록 파라미터(`protected_domains`, `allow_domains`, 모든 규칙 공통)는 저장·시뮬레이션 때 검증합니다. 점이 없는 값(`acmecom`), 공백, 문자열이 아닌 값, 200개 초과는 400입니다. `https://Acme.com/`처럼 URL로 써도 됩니다.
+- 수백 개 이상이 되거나 항목별 담당자·만료일이 필요해지면 IOC처럼 별도 테이블로 옮기는 것이 맞습니다.
 
 ## 규칙 추가
 1. `src/detection/`에 `Rule`을 구현한 구조체 추가
@@ -158,9 +175,9 @@ JWT는 `{ "sub": <uuid>, "role": "MEMBER|ANALYST|ADMIN", "exp": <unix>, "email"?
 
 ## 테스트
 ```bash
-cargo test    # 단위 66 + HTTP 스모크 6 + 시퀀스 말뭉치 1 (DB 불필요)
+cargo test    # 단위 72 + HTTP 스모크 6 + 시퀀스 말뭉치 1 (DB 불필요)
 
-# 실제 PostgreSQL이 필요한 통합 테스트 23개 포함 (db_integration 11 + alert_delivery 12) (테스트마다 새 DB를 만들어 격리)
+# 실제 PostgreSQL이 필요한 통합 테스트 24개 포함 (db_integration 12 + alert_delivery 12) (테스트마다 새 DB를 만들어 격리)
 DATABASE_URL=postgres://user:pass@localhost:5432/postgres cargo test --features db-tests
 ```
 통합 테스트(`tests/db_integration.rs`)가 검증하는 것: 신고→큐→평가→감사 로그, 워커 6개 동시 실행 시 중복 평가 없음(`SKIP LOCKED`),

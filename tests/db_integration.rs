@@ -591,6 +591,146 @@ async fn ioc_evasions_are_caught_end_to_end(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = "./migrations")]
+async fn protected_brand_domains_are_validated_previewed_and_then_applied(pool: PgPool) {
+    let (st, app) = setup(pool).await;
+    let admin = bearer(Uuid::new_v4(), Role::Admin);
+    let analyst = bearer(Uuid::new_v4(), Role::Analyst);
+
+    // Two otherwise quiet reports: one links an imitation of the company domain, one the real site.
+    let quiet_with_url = |handle: &str, url: &str| {
+        json!({
+            "platform": "LINKEDIN", "handle": handle, "channel": "LINKEDIN",
+            "summary": "asked me to look at a page", "request_types": ["COLLAB"],
+            "attachments_received": false, "snapshot": {}, "urls": [url],
+        })
+    };
+    let reporter = Uuid::new_v4();
+    let (fake, _) = create_report_with(
+        &app,
+        &st,
+        reporter,
+        quiet_with_url("@fake_hr", "https://acme-c0rp.com/login"),
+    )
+    .await;
+    let (real, _) = create_report_with(
+        &app,
+        &st,
+        reporter,
+        quiet_with_url("@real_hr", "https://jobs.acme-corp.com/apply"),
+    )
+    .await;
+    while queue::run_one(&st).await.unwrap() {}
+
+    let reassess = |id: Uuid| {
+        let (app, analyst) = (app.clone(), analyst.clone());
+        async move {
+            let (code, r) = call(
+                &app,
+                Method::POST,
+                &format!("/reports/{id}/reassess"),
+                &analyst,
+                None,
+            )
+            .await;
+            assert!(code.is_success(), "{code} {r}");
+            let rules: Vec<String> = r["signals"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|s| s["rule"].as_str().unwrap().to_string())
+                .collect();
+            (r["level"].as_str().unwrap().to_string(), rules)
+        }
+    };
+    let brand = "NET_BRAND_LOOKALIKE".to_string();
+
+    // Out of the box the list is empty, so nothing is flagged.
+    assert_eq!(reassess(fake).await, ("LOW".to_string(), vec![]));
+
+    // A typo is rejected instead of silently protecting nothing, for both write paths.
+    let typo = json!({ "params": { "protected_domains": ["acmecorp"] } });
+    let (code, body) = call(
+        &app,
+        Method::PUT,
+        "/rules/NET_BRAND_LOOKALIKE",
+        &admin,
+        Some(typo.clone()),
+    )
+    .await;
+    assert_eq!(code, StatusCode::BAD_REQUEST, "{body}");
+    let (code, _) = call(
+        &app,
+        Method::POST,
+        "/rules/simulate",
+        &analyst,
+        Some(json!({ "overrides": { "NET_BRAND_LOOKALIKE": typo } })),
+    )
+    .await;
+    assert_eq!(code, StatusCode::BAD_REQUEST);
+
+    // Preview against past reports before applying.
+    let proposal = json!({ "params": { "protected_domains": ["acme-corp.com"] } });
+    let (code, sim) = call(
+        &app,
+        Method::POST,
+        "/rules/simulate",
+        &analyst,
+        Some(json!({ "overrides": { "NET_BRAND_LOOKALIKE": proposal } })),
+    )
+    .await;
+    assert_eq!(code, StatusCode::OK, "{sim}");
+    assert_eq!(sim["level_changed"], 1, "{sim}");
+    assert_eq!(sim["transitions"]["LOW->MEDIUM"], 1);
+    assert_eq!(sim["changed_reports"][0]["report_id"], fake.to_string());
+    assert_ne!(
+        sim["engine_version"]["before"],
+        sim["engine_version"]["after"]
+    );
+    assert_eq!(
+        reassess(fake).await.1,
+        Vec::<String>::new(),
+        "a simulation applies nothing"
+    );
+
+    // Apply it. Admin only; the rule version moves and the change is audited.
+    let (code, _) = call(
+        &app,
+        Method::PUT,
+        "/rules/NET_BRAND_LOOKALIKE",
+        &analyst,
+        Some(proposal.clone()),
+    )
+    .await;
+    assert_eq!(code, StatusCode::FORBIDDEN);
+    let (code, put) = call(
+        &app,
+        Method::PUT,
+        "/rules/NET_BRAND_LOOKALIKE",
+        &admin,
+        Some(proposal),
+    )
+    .await;
+    assert_eq!(code, StatusCode::OK, "{put}");
+    assert_eq!(put["version"], 2);
+
+    assert_eq!(
+        reassess(fake).await,
+        ("MEDIUM".to_string(), vec![brand.clone()])
+    );
+    assert_eq!(
+        reassess(real).await,
+        ("LOW".to_string(), vec![]),
+        "the real site is never an imitation"
+    );
+    let audited: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM audit_logs WHERE action = 'UPDATE_RULE'")
+            .fetch_one(&st.pool)
+            .await
+            .unwrap();
+    assert_eq!(audited, 1);
+}
+
+#[sqlx::test(migrations = "./migrations")]
 async fn deactivated_users_are_blocked_and_role_follows_the_token(pool: PgPool) {
     let (_st, app) = setup(pool.clone()).await;
     let user = Uuid::new_v4();

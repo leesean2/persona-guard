@@ -30,9 +30,19 @@ const WELL_KNOWN: &[&str] = &[
 ];
 
 /// At most this many resemblances are listed in the evidence.
-const MAX_REPORTED: usize = 5;
+pub(super) const MAX_REPORTED: usize = 5;
 
-fn is_allowed(host: &str, extra: &[String]) -> bool {
+/// `max_distance` / `min_len` as configured on a look-alike rule.
+pub(super) fn lookalike_params(cfg: &RuleConfig) -> Params {
+    Params {
+        max_distance: cfg.param_i64("max_distance", 1).clamp(0, 2) as usize,
+        min_len: cfg.param_i64("min_len", 6).clamp(4, 32) as usize,
+    }
+}
+
+/// Genuine sites that are never reported as imitations: well-known platforms, trusted hiring and
+/// meeting hosts, and the rule's own `allow_domains`. `host` is a display host.
+pub(super) fn is_allowed(host: &str, extra: &[String]) -> bool {
     let under = |d: &str| host == d || host.ends_with(&format!(".{d}"));
     WELL_KNOWN
         .iter()
@@ -77,11 +87,8 @@ impl Rule for DomainLookalike {
         if ctx.iocs.domains.is_empty() {
             return None;
         }
-        let params = Params {
-            max_distance: cfg.param_i64("max_distance", 1).clamp(0, 2) as usize,
-            min_len: cfg.param_i64("min_len", 6).clamp(4, 32) as usize,
-        };
-        let allow = cfg.param_strings("allow_domains");
+        let params = lookalike_params(cfg);
+        let allow = cfg.param_domains("allow_domains");
 
         // Sorted so the reported pairing never depends on hash-set iteration order.
         let mut iocs: Vec<String> = ctx.iocs.domains.iter().map(|d| display_host(d)).collect();

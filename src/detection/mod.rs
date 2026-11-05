@@ -5,6 +5,7 @@
 //! without redeploying. [`RULE_SPECS`] is the single source of truth for defaults and is also
 //! used to seed the database.
 
+mod brand;
 mod content;
 mod image;
 mod ioc;
@@ -95,6 +96,45 @@ pub fn host_of(raw: &str) -> Option<String> {
         .filter(|h| !h.is_empty())
 }
 
+/// Rule parameters that hold a list of domains. They are validated on write so that a typo
+/// (`acmecom`) is rejected instead of silently protecting or allowing nothing.
+const DOMAIN_LIST_PARAMS: &[&str] = &["protected_domains", "allow_domains"];
+const MAX_DOMAIN_LIST: usize = 200;
+
+/// A domain as written by an admin (`Acme.com`, `https://acme.com/`, `acme.com.`) in the form
+/// rules compare against: lower-case host, punycode decoded, no root dot.
+pub fn normalize_domain(raw: &str) -> Option<String> {
+    let raw = raw.trim();
+    if raw.is_empty() || raw.chars().any(char::is_whitespace) {
+        return None;
+    }
+    let host = lookalike::display_host(&host_of(raw)?);
+    (host.contains('.') && !host.starts_with('.')).then_some(host)
+}
+
+/// Checks the domain-list parameters of any rule. Used by `PUT /rules/:code` and
+/// `POST /rules/simulate`; other parameters are not inspected.
+pub fn validate_params(params: &Value) -> Result<(), String> {
+    for key in DOMAIN_LIST_PARAMS {
+        let Some(v) = params.get(*key) else { continue };
+        let list = v
+            .as_array()
+            .ok_or_else(|| format!("{key} must be an array of domains"))?;
+        if list.len() > MAX_DOMAIN_LIST {
+            return Err(format!("{key} may hold at most {MAX_DOMAIN_LIST} domains"));
+        }
+        for item in list {
+            let s = item
+                .as_str()
+                .ok_or_else(|| format!("{key} must contain strings only"))?;
+            if normalize_domain(s).is_none() {
+                return Err(format!("{key}: '{s}' is not a domain"));
+            }
+        }
+    }
+    Ok(())
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RuleConfig {
     pub weight: f64,
@@ -109,6 +149,19 @@ impl RuleConfig {
             .get(key)
             .and_then(Value::as_i64)
             .unwrap_or(default)
+    }
+
+    /// A domain-list parameter, normalised with [`normalize_domain`]; invalid entries are skipped
+    /// (they cannot be stored through the API, see [`validate_params`]).
+    pub fn param_domains(&self, key: &str) -> Vec<String> {
+        let mut v: Vec<String> = self
+            .param_strings(key)
+            .iter()
+            .filter_map(|s| normalize_domain(s))
+            .collect();
+        v.sort();
+        v.dedup();
+        v
     }
 
     /// A JSON array of strings, trimmed and lower-cased; empty when missing or the wrong type.
@@ -251,6 +304,16 @@ pub const RULE_SPECS: &[RuleSpec] = &[
         params_json: r#"{"max_distance":1,"min_len":6,"allow_domains":[]}"#,
     },
     RuleSpec {
+        code: "NET_BRAND_LOOKALIKE",
+        category: "NETWORK",
+        description: "A link's domain imitates one of the organisation's protected domains",
+        explanation_template:
+            "링크 도메인 {host}이(가) 보호 대상 도메인 {protected}을(를) 사칭 ({kind})",
+        weight: 35.0,
+        is_critical: false,
+        params_json: r#"{"protected_domains":[],"max_distance":1,"min_len":6,"allow_domains":[]}"#,
+    },
+    RuleSpec {
         code: "IOC_HANDLE_MATCH",
         category: "IOC",
         description: "The account handle is on the threat-intelligence list",
@@ -304,6 +367,7 @@ fn all_rules() -> Vec<Box<dyn Rule>> {
         Box::new(request::VideoAvoid),
         Box::new(ioc::DomainMatch),
         Box::new(ioc::DomainLookalike),
+        Box::new(brand::BrandLookalike),
         Box::new(ioc::HandleMatch),
         Box::new(image::HashReuse),
         Box::new(content::TemplateReuse),
@@ -743,6 +807,111 @@ mod tests {
         cfg.params = serde_json::json!({ "allow_domains": ["Verifyid-Login.example"] });
         let engine = Engine::new(&HashMap::from([("IOC_DOMAIN_LOOKALIKE".to_string(), cfg)]));
         assert!(!codes(&f.eval(&engine)).contains(&"IOC_DOMAIN_LOOKALIKE"));
+    }
+
+    fn brand_engine(params: serde_json::Value) -> Engine {
+        let mut cfg = spec_for("NET_BRAND_LOOKALIKE").unwrap().default_config();
+        cfg.params = params;
+        Engine::new(&HashMap::from([("NET_BRAND_LOOKALIKE".to_string(), cfg)]))
+    }
+
+    fn brand_hit(engine: &Engine, url: &str) -> Option<Signal> {
+        let mut f = Fixture::benign();
+        f.urls = vec![url.into()];
+        f.eval(engine)
+            .signals
+            .into_iter()
+            .find(|s| s.rule == "NET_BRAND_LOOKALIKE")
+    }
+
+    #[test]
+    fn brand_rule_is_inert_until_domains_are_configured() {
+        let e = Engine::with_defaults();
+        assert!(brand_hit(&e, "https://acme-c0rp.com/login").is_none());
+    }
+
+    #[test]
+    fn imitations_of_a_protected_domain_are_flagged_and_the_real_one_is_not() {
+        let e = brand_engine(serde_json::json!({ "protected_domains": ["acme-corp.com"] }));
+        for genuine in [
+            "https://acme-corp.com/careers",
+            "https://jobs.acme-corp.com/apply",
+            "https://ACME-CORP.com./x",
+        ] {
+            assert!(
+                brand_hit(&e, genuine).is_none(),
+                "{genuine} is the real site"
+            );
+        }
+        for (fake, kind) in [
+            ("https://acme-c0rp.com/login", "CONFUSABLE"),
+            ("https://acmecorp.com/login", "CONFUSABLE"), // hyphen dropped
+            ("https://\u{0430}cme-corp.com/sso", "CONFUSABLE"), // Cyrillic а (IDN)
+            ("https://acme-corp.net/hr", "TLD_SWAP"),
+            ("https://acme-corp-careers.net/apply", "EMBEDDED_LABEL"),
+            (
+                "https://acme-corp.com.hr-portal.net/x",
+                "EMBEDDED_SUBDOMAIN",
+            ),
+        ] {
+            let s = brand_hit(&e, fake).unwrap_or_else(|| panic!("{fake} should be flagged"));
+            assert_eq!(s.evidence["matches"][0]["kind"], kind, "{fake}");
+            assert_eq!(s.evidence["matches"][0]["protected"], "acme-corp.com");
+            assert_eq!(s.contribution, 35.0);
+            assert!(!s.critical);
+        }
+        assert!(brand_hit(&e, "https://weather.example/today").is_none());
+    }
+
+    #[test]
+    fn protected_domains_may_be_written_as_urls_or_with_odd_casing() {
+        let e = brand_engine(
+            serde_json::json!({ "protected_domains": [" https://Acme-Corp.com/ ", "acme-corp.com."] }),
+        );
+        assert!(brand_hit(&e, "https://acme-c0rp.com/").is_some());
+        assert!(brand_hit(&e, "https://acme-corp.com/").is_none());
+    }
+
+    #[test]
+    fn brand_rule_honours_allow_domains_and_well_known_sites() {
+        let e = brand_engine(serde_json::json!({
+            "protected_domains": ["acme-corp.com"],
+            "allow_domains": ["acme-corp-careers.net"],
+        }));
+        assert!(brand_hit(&e, "https://acme-corp-careers.net/").is_none());
+        // Protecting a name close to a well-known platform never flags the platform itself.
+        let e = brand_engine(serde_json::json!({ "protected_domains": ["githubs.com"] }));
+        assert!(brand_hit(&e, "https://github.com/acme").is_none());
+    }
+
+    #[test]
+    fn domain_list_parameters_are_validated() {
+        let ok = serde_json::json!({ "protected_domains": ["acme.com", "https://acme.co.kr/"], "min_len": 6 });
+        assert!(validate_params(&ok).is_ok());
+        assert!(validate_params(&serde_json::json!({ "weight_hint": "anything" })).is_ok());
+        for bad in [
+            serde_json::json!({ "protected_domains": ["acmecom"] }),
+            serde_json::json!({ "protected_domains": ["acme .com"] }),
+            serde_json::json!({ "protected_domains": [""] }),
+            serde_json::json!({ "protected_domains": [42] }),
+            serde_json::json!({ "protected_domains": "acme.com" }),
+            serde_json::json!({ "allow_domains": ["localhost"] }),
+        ] {
+            assert!(validate_params(&bad).is_err(), "{bad} should be rejected");
+        }
+        let too_many: Vec<String> = (0..201).map(|i| format!("d{i}.example")).collect();
+        assert!(validate_params(&serde_json::json!({ "protected_domains": too_many })).is_err());
+        // An IDN entry ends up decoded, whichever way the admin typed it.
+        let punycode = host_of("https://\u{0430}cme-corp.com/").unwrap();
+        assert!(punycode.starts_with("xn--"), "{punycode}");
+        assert_eq!(
+            normalize_domain(&punycode).as_deref(),
+            Some("\u{0430}cme-corp.com")
+        );
+        assert_eq!(
+            normalize_domain("https://\u{0430}cme-corp.com/").as_deref(),
+            Some("\u{0430}cme-corp.com")
+        );
     }
 
     #[test]

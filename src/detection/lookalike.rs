@@ -169,7 +169,12 @@ pub fn classify(host: &str, ioc: &str, p: &Params) -> Option<Kind> {
     if alen >= p.min_len && blen >= p.min_len && edit_distance(a, b) <= p.max_distance {
         return Some(Kind::EditDistance);
     }
-    if blen >= MIN_EXACT_NAME_LEN && a.split('-').any(|t| t == b) {
+    // `b` as a whole hyphen-delimited part of `a`. Comparing against `a.split('-')` would miss
+    // names that contain a hyphen themselves (`acme-corp` inside `acme-corp-careers`).
+    let embedded = a.starts_with(&format!("{b}-"))
+        || a.ends_with(&format!("-{b}"))
+        || a.contains(&format!("-{b}-"));
+    if blen >= MIN_EXACT_NAME_LEN && embedded {
         return Some(Kind::EmbeddedLabel);
     }
     None
@@ -232,6 +237,28 @@ mod tests {
         assert_eq!(kind("banks.example", "bank.example"), None);
         assert_eq!(kind("shop.example", "stop.example"), None);
         assert_eq!(kind("abcde.example", "abcdf.example"), None); // 5 < min_len 6
+    }
+
+    #[test]
+    fn hyphenated_names_can_be_embedded_too() {
+        assert_eq!(
+            kind("acme-corp-careers.net", "acme-corp.com"),
+            Some(Kind::EmbeddedLabel)
+        );
+        assert_eq!(
+            kind("hr-acme-corp.net", "acme-corp.com"),
+            Some(Kind::EmbeddedLabel)
+        );
+        assert_eq!(
+            kind("hr-acme-corp-sso.net", "acme-corp.com"),
+            Some(Kind::EmbeddedLabel)
+        );
+        assert_eq!(
+            kind("secure-login-portal.net", "secure-login.com"),
+            Some(Kind::EmbeddedLabel)
+        );
+        // only whole parts: `xacme-corp` is not `acme-corp` with a word added
+        assert_eq!(kind("xacme-corp-hr.net", "acme-corp.com"), None);
     }
 
     #[test]

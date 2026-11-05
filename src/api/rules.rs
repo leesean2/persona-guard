@@ -12,7 +12,7 @@ use uuid::Uuid;
 use crate::{
     auth::Auth,
     db,
-    detection::{spec_for, Engine},
+    detection::{spec_for, validate_params, Engine},
     domain::Role,
     error::AppError,
     replay, AppState,
@@ -84,6 +84,9 @@ pub async fn simulate(
         }
         if o.params.as_ref().is_some_and(|p| !p.is_object()) {
             return Err(AppError::bad_request("params must be a JSON object"));
+        }
+        if let Some(p) = &o.params {
+            validate_params(p).map_err(|e| AppError::bad_request(format!("{code}: {e}")))?;
         }
     }
 
@@ -223,6 +226,9 @@ pub async fn update(
     }
     if body.params.as_ref().is_some_and(|p| !p.is_object()) {
         return Err(AppError::bad_request("params must be a JSON object"));
+    }
+    if let Some(p) = &body.params {
+        validate_params(p).map_err(AppError::bad_request)?;
     }
 
     let version: Option<i32> = sqlx::query_scalar(
