@@ -9,6 +9,7 @@ mod content;
 mod image;
 mod ioc;
 mod metadata;
+mod normalize;
 mod request;
 pub mod sequence;
 

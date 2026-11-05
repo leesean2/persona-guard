@@ -6,31 +6,91 @@
 
 use serde_json::json;
 
-use super::{ContextMessage, Hit, Rule, RuleConfig, RuleContext};
+use super::normalize::{contains_any, fold};
+use super::{host_of, ContextMessage, Hit, Rule, RuleConfig, RuleContext};
 
 pub const STAGE_NAMES: [&str; 3] = ["RAPPORT", "CHANNEL_MOVE", "PAYLOAD_REQUEST"];
 
+// All lists are matched against `normalize::fold`ed text (lowercase, look-alikes and invisible
+// characters removed) with word boundaries on ASCII edges. Keep entries lowercase.
+
 const RAPPORT: &[&str] = &[
     "came across your", "impressed", "your background", "your experience", "great profile",
-    "love your work", "reaching out", "great opportunity", "프로필을 보고", "인상 깊", "인상깊",
-    "연락드", "제안드", "좋은 기회", "스카우트", "스카웃", "경력을 보고",
+    "love your work", "reaching out", "great opportunity", "job opportunity", "open position",
+    "recruiter", "headhunter", "hiring manager", "we are hiring", "remote role",
+    "프로필을 보고", "인상 깊", "인상깊", "연락드", "제안드", "좋은 기회", "스카우트", "스카웃",
+    "경력을 보고", "채용", "리크루터", "헤드헌터", "이직", "포지션",
 ];
+
+/// Named messengers and deep links to them. Generic phrases such as "move to" or "switch to" are
+/// not listed: on their own they are ordinary office talk.
 const CHANNEL: &[&str] = &[
-    "telegram", "whatsapp", "signal app", "discord", "wechat", "skype", "move to", "continue on",
-    "switch to", "카톡", "카카오톡", "텔레그램", "디스코드", "메신저", "옮겨",
+    "telegram", "whatsapp", "whats app", "discord", "wechat", "skype", "viber", "wickr", "threema",
+    "signal app", "on signal", "via signal", "to signal", "kakaotalk", "line app", "line id",
+    "t.me/", "wa.me/", "discord.gg/", "signal.me/", "join.skype.com",
+    "카톡", "카카오톡", "텔레그램", "디스코드", "위챗", "메신저", "오픈채팅", "오픈 채팅",
 ];
-const PAYLOAD: &[&str] = &[
-    "git clone", "clone the", "clone this", "github.com", "gitlab.com", "bitbucket.org",
-    "npm install", "pip install", "download", "install", "run the", "run this", "execute",
-    ".zip", ".exe", ".msi", ".dmg", "docker", "코딩 테스트", "코딩테스트", "과제", "설치",
-    "다운로드", "실행해", "압축",
+
+/// Requests that are dangerous by themselves: running fetched code, executables, scripts,
+/// archives, code-hosting links, or pasting commands into a shell.
+const PAYLOAD_STRONG: &[&str] = &[
+    "git clone", "clone the repo", "clone this repo", "clone the repository",
+    "clone this repository", "clone my repo", "clone my repository", "build script",
+    "run the attached", "open the attached", "install the attached", "npm install", "npm i", "npm start",
+    "npm run", "yarn install", "yarn start", "pnpm install", "pip install", "cargo run", "go run",
+    "docker run", "docker compose", "docker-compose", "package.json", "powershell", "chmod +x",
+    "curl ", "| sh", "| bash", "paste this", "paste the command", "your terminal",
+    "open a terminal", "open terminal", "command prompt", "installer", "setup file",
+    ".zip", ".rar", ".7z", ".exe", ".msi", ".dmg", ".bat", ".cmd", ".ps1", ".vbs", ".lnk", ".scr",
+    ".iso", ".jar", ".apk",
+    "github.com", "gitlab.com", "bitbucket.org", "codeberg.org",
+    "압축", "터미널", "명령어를 붙여", "명령어 붙여", "실행 파일", "실행파일", "깃 클론",
 ];
+
+/// Everyday words that only count as a payload request when the same message carries a link to an
+/// unfamiliar host (see [`has_untrusted_link`]).
+const PAYLOAD_WEAK: &[&str] = &[
+    "download", "downloading", "install", "installing", "execute", "run the", "run this",
+    "run it", "coding test", "take-home", "assessment", "코딩 테스트", "코딩테스트", "과제",
+    "설치", "다운로드", "실행해",
+];
+
+/// Hosts whose links are routine in genuine hiring and scheduling conversations.
+const TRUSTED_HOSTS: &[&str] = &[
+    "linkedin.com", "lnkd.in", "indeed.com", "glassdoor.com", "greenhouse.io", "lever.co",
+    "workable.com", "ashbyhq.com", "wanted.co.kr", "saramin.co.kr", "jobkorea.co.kr",
+    "zoom.us", "teams.microsoft.com", "meet.google.com", "calendly.com", "hackerrank.com",
+    "codility.com", "codesignal.com", "coderpad.io", "leetcode.com", "programmers.co.kr",
+];
+
+const SHORTENERS: &[&str] =
+    &["bit.ly/", "tinyurl.com/", "t.co/", "rb.gy/", "cutt.ly/", "is.gd/", "goo.gl/", "ow.ly/"];
+
+fn host_is_trusted(host: &str) -> bool {
+    TRUSTED_HOSTS.iter().any(|t| host == *t || host.ends_with(&format!(".{t}")))
+}
+
+/// True if the (folded) text links to a host that is not on the trusted list, or uses a URL
+/// shortener that hides the destination.
+fn has_untrusted_link(folded: &str) -> bool {
+    folded.split_whitespace().any(|raw| {
+        let tok = raw.trim_matches(|c: char| matches!(c, '(' | ')' | '[' | ']' | '<' | '>' | '"' | '\'' | ',' | ';' | '.' | '!' | '?'));
+        if SHORTENERS.iter().any(|s| tok.starts_with(s) || tok.contains(&format!("//{s}")) || tok.contains(&format!(".{s}"))) {
+            return true;
+        }
+        (tok.contains("://") || tok.starts_with("www."))
+            && host_of(tok).is_some_and(|h| !host_is_trusted(&h))
+    })
+}
+
+fn is_payload(folded: &str) -> bool {
+    contains_any(folded, PAYLOAD_STRONG) || (contains_any(folded, PAYLOAD_WEAK) && has_untrusted_link(folded))
+}
 
 /// Which stages (index 0..3) a message body touches.
 pub fn stages_of(body: &str) -> [bool; 3] {
-    let b = body.to_lowercase();
-    let hit = |words: &[&str]| words.iter().any(|w| b.contains(w));
-    [hit(RAPPORT), hit(CHANNEL), hit(PAYLOAD)]
+    let t = fold(body);
+    [contains_any(&t, RAPPORT), contains_any(&t, CHANNEL), is_payload(&t)]
 }
 
 /// Longest chain of strictly increasing stages (1..=3) over the inbound messages, ending at each
