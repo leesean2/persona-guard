@@ -1,0 +1,47 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: pg
+          POSTGRES_PASSWORD: pgpass
+          POSTGRES_DB: persona_guard
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U pg -d persona_guard"
+          --health-interval 5s --health-timeout 3s --health-retries 10
+    env:
+      DATABASE_URL: postgres://pg:pgpass@localhost:5432/persona_guard
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+      - uses: Swatinem/rust-cache@v2
+      - name: Format
+        run: cargo fmt --all -- --check
+        continue-on-error: true # the code base is not rustfmt-formatted yet
+      - name: Clippy
+        run: cargo clippy --all-targets --features db-tests -- -D warnings
+      - name: Tests (unit, HTTP smoke, PostgreSQL integration)
+        run: cargo test --features db-tests
+
+  docker:
+    runs-on: ubuntu-latest
+    needs: test
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build image
+        run: docker build -t persona-guard:ci .

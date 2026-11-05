@@ -113,7 +113,20 @@ JWT는 `{ "sub": <uuid>, "role": "MEMBER|ANALYST|ADMIN", "exp": <unix>, "email"?
 ## 테스트
 ```bash
 cargo test    # 단위 41 + HTTP 스모크 6 (DB 불필요)
+
+# 실제 PostgreSQL이 필요한 통합 테스트 9개 포함 (테스트마다 새 DB를 만들어 격리)
+DATABASE_URL=postgres://user:pass@localhost:5432/postgres cargo test --features db-tests
 ```
+통합 테스트(`tests/db_integration.rs`)가 검증하는 것: 신고→큐→평가→감사 로그, 워커 6개 동시 실행 시 중복 평가 없음(`SKIP LOCKED`),
+실패 시 백오프→`FAILED`→관리자 재시도, 죽은 워커의 오래된 `RUNNING` 작업 회수(살아있는 리스는 건드리지 않음),
+보관기간 파기(평가 이력은 유지), 프로필 이미지 공유 계정의 군집화, SSO 역할 동기화·`is_active` 차단, IOC 일치 시 CRITICAL.
+
+## Docker
+```bash
+export POSTGRES_PASSWORD=<비밀번호> JWT_SECRET=<32자 이상>
+docker compose up --build        # app: 127.0.0.1:8080, db는 호스트에 공개하지 않음
+```
+CI(`.github/workflows/ci.yml`)는 PostgreSQL 서비스를 띄우고 clippy(`-D warnings`)와 전체 테스트, 이미지 빌드를 실행합니다.
 
 ## 아직 없는 것 (설계의 Phase 2~)
 이미지 역검색·AI 생성 판별(외부 API 연동 필요), 임베딩 기반 의미 유사도,

@@ -1,0 +1,37 @@
+# Local development stack. Secrets come from your shell or a .env file (git-ignored):
+#   JWT_SECRET=<32+ random chars> POSTGRES_PASSWORD=<password> docker compose up --build
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: persona
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}
+      POSTGRES_DB: persona_guard
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U persona -d persona_guard"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    # Not published to the host by default; uncomment for local psql access.
+    # ports: ["127.0.0.1:5432:5432"]
+
+  app:
+    build: .
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgres://persona:${POSTGRES_PASSWORD}@db:5432/persona_guard
+      JWT_SECRET: ${JWT_SECRET:?set JWT_SECRET (32+ chars)}
+      RETENTION_DAYS: ${RETENTION_DAYS:-90}
+      EVAL_WORKERS: ${EVAL_WORKERS:-2}
+      AUTO_PROVISION_USERS: ${AUTO_PROVISION_USERS:-true}
+      ALERT_WEBHOOK_URL: ${ALERT_WEBHOOK_URL:-}
+    ports:
+      - "127.0.0.1:${APP_PORT:-8080}:8080"
+    restart: unless-stopped
+
+volumes:
+  pgdata:

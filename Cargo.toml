@@ -12,6 +12,10 @@ path = "src/lib.rs"
 name = "persona-guard"
 path = "src/main.rs"
 
+[features]
+# Integration tests that need a real PostgreSQL (DATABASE_URL). Run: cargo test --features db-tests
+db-tests = []
+
 [dependencies]
 anyhow = "1"
 axum = "0.7"
