@@ -32,7 +32,6 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Format
         run: cargo fmt --all -- --check
-        continue-on-error: true # the code base is not rustfmt-formatted yet
       - name: Clippy
         run: cargo clippy --all-targets --features db-tests -- -D warnings
       - name: Tests (unit, HTTP smoke, PostgreSQL integration)

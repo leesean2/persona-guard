@@ -172,7 +172,8 @@ DATABASE_URL=postgres://user:pass@localhost:5432/postgres cargo test --features 
 export POSTGRES_PASSWORD=<비밀번호> JWT_SECRET=<32자 이상>
 docker compose up --build        # app: 127.0.0.1:8080, db는 호스트에 공개하지 않음
 ```
-CI(`.github/workflows/ci.yml`)는 PostgreSQL 서비스를 띄우고 clippy(`-D warnings`)와 전체 테스트, 이미지 빌드를 실행합니다.
+CI(`.github/workflows/ci.yml`)는 PostgreSQL 서비스를 띄우고 포맷 검사(`cargo fmt --check`), clippy(`-D warnings`), 전체 테스트, 이미지 빌드를 실행합니다. 셋 중 하나라도 실패하면 CI가 실패하므로, 커밋 전에 `cargo fmt`를 돌리세요.
+포맷만 바꾼 커밋은 `.git-blame-ignore-revs`에 있어 `git blame`에서 건너뜁니다(로컬: `git config blame.ignoreRevsFile .git-blame-ignore-revs`).
 
 ## 아직 없는 것 (설계의 Phase 2~)
 이미지 역검색·AI 생성 판별(외부 API 연동 필요), 임베딩 기반 의미 유사도,
