@@ -20,7 +20,7 @@ fn is_invisible(c: char) -> bool {
 }
 
 /// Common Cyrillic and Greek letters that look like Latin ones (input is already lowercased).
-fn latin_lookalike(c: char) -> char {
+pub(super) fn latin_lookalike(c: char) -> char {
     match c {
         'а' | 'α' => 'a',
         'в' => 'b',

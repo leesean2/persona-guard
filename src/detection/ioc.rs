@@ -1,6 +1,26 @@
 use serde_json::json;
 
+use super::lookalike::{classify, display_host, Kind, Params};
+use super::sequence::TRUSTED_HOSTS;
 use super::{host_of, Hit, Rule, RuleConfig, RuleContext};
+
+/// Domains that are never treated as an imitation, even when a threat-intel entry resembles them.
+/// The usual case is an IOC that is itself a typosquat of one of these: the genuine site must not
+/// be flagged just because the attacker copied its name. Analysts can add more through the rule's
+/// `allow_domains` parameter.
+const WELL_KNOWN: &[&str] = &[
+    "github.com", "gitlab.com", "bitbucket.org", "google.com", "microsoft.com", "apple.com",
+    "amazon.com", "slack.com", "notion.so", "dropbox.com", "docker.com", "npmjs.com",
+    "linkedin.com", "x.com", "twitter.com", "facebook.com", "kakao.com", "naver.com",
+];
+
+/// At most this many resemblances are listed in the evidence.
+const MAX_REPORTED: usize = 5;
+
+fn is_allowed(host: &str, extra: &[String]) -> bool {
+    let under = |d: &str| host == d || host.ends_with(&format!(".{d}"));
+    WELL_KNOWN.iter().chain(TRUSTED_HOSTS.iter()).any(|d| under(d)) || extra.iter().any(|d| under(d))
+}
 
 pub struct DomainMatch;
 
@@ -21,6 +41,64 @@ impl Rule for DomainMatch {
         (!matched.is_empty()).then(|| Hit {
             explanation: format!("링크 도메인 {}이(가) 위협 지표와 일치", matched.join(", ")),
             evidence: json!({ "matched_domains": matched }),
+        })
+    }
+}
+
+/// A link whose domain *imitates* a threat-intel domain without matching it exactly.
+/// Fuzzy by nature, so it carries a moderate weight and is not critical: an analyst decides.
+pub struct DomainLookalike;
+
+impl Rule for DomainLookalike {
+    fn code(&self) -> &'static str {
+        "IOC_DOMAIN_LOOKALIKE"
+    }
+
+    fn evaluate(&self, ctx: &RuleContext<'_>, cfg: &RuleConfig) -> Option<Hit> {
+        if ctx.iocs.domains.is_empty() {
+            return None;
+        }
+        let params = Params {
+            max_distance: cfg.param_i64("max_distance", 1).clamp(0, 2) as usize,
+            min_len: cfg.param_i64("min_len", 6).clamp(4, 32) as usize,
+        };
+        let allow = cfg.param_strings("allow_domains");
+
+        // Sorted so the reported pairing never depends on hash-set iteration order.
+        let mut iocs: Vec<String> = ctx.iocs.domains.iter().map(|d| display_host(d)).collect();
+        iocs.sort();
+        let mut hosts: Vec<(String, String)> = ctx
+            .urls
+            .iter()
+            .filter_map(|u| host_of(u))
+            // An exact IOC match is the other rule's (critical) finding.
+            .filter(|h| ctx.iocs.match_domain(h).is_none())
+            .map(|h| (display_host(&h), h))
+            .collect();
+        hosts.sort();
+        hosts.dedup();
+
+        let mut found: Vec<(String, String, Kind)> = Vec::new();
+        for (shown, _) in hosts.iter().filter(|(shown, _)| !is_allowed(shown, &allow)) {
+            if let Some((ioc, kind)) =
+                iocs.iter().find_map(|ioc| classify(shown, ioc, &params).map(|k| (ioc, k)))
+            {
+                found.push((shown.clone(), ioc.clone(), kind));
+            }
+        }
+        let (host, ioc, kind) = found.first()?;
+        Some(Hit {
+            explanation: format!(
+                "링크 도메인 {host}이(가) 위협 지표 {ioc}와 유사 ({})",
+                kind.describe()
+            ),
+            evidence: json!({
+                "matches": found
+                    .iter()
+                    .take(MAX_REPORTED)
+                    .map(|(h, i, k)| json!({ "host": h, "ioc": i, "kind": k.as_str() }))
+                    .collect::<Vec<_>>(),
+            }),
         })
     }
 }

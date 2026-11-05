@@ -331,6 +331,58 @@ async fn queued_evaluation_measures_account_age_at_the_reported_first_contact(po
 }
 
 #[sqlx::test(migrations = "./migrations")]
+async fn ioc_evasions_are_caught_end_to_end(pool: PgPool) {
+    let (st, app) = setup(pool).await;
+    let reporter = Uuid::new_v4();
+    let analyst = Uuid::new_v4();
+    let (code, b) = call(&app, Method::POST, "/iocs", &bearer(analyst, Role::Analyst),
+        Some(json!({"type": "DOMAIN", "value": "verifyid.example", "source": "it", "confidence": 90}))).await;
+    assert!(code.is_success(), "{code} {b}");
+
+    // A report is a bare minimum one: no metadata signals, only the link varies.
+    let report_with_url = |handle: &str, url: &str| {
+        let mut b = report_body(handle, &format!("{:016x}", handle.len() as u64 * 7919));
+        b["snapshot"] = json!({});
+        b["request_types"] = json!(["COLLAB"]);
+        b["attachments_received"] = json!(false);
+        b["urls"] = json!([url]);
+        b
+    };
+    let dotted = create_report_with(&app, &st, reporter, report_with_url("@dot", "https://verifyid.example./x")).await.0;
+    let homograph = create_report_with(&app, &st, reporter, report_with_url("@idn", "https://v\u{0435}rifyid.example/x")).await.0;
+    let combo = create_report_with(&app, &st, reporter, report_with_url("@combo", "https://verifyid-login.example/x")).await.0;
+    let clean = create_report_with(&app, &st, reporter, report_with_url("@clean", "https://weather.example/x")).await.0;
+    while queue::run_one(&st).await.unwrap() {}
+
+    let assessment = |id: Uuid| {
+        let app = app.clone();
+        async move {
+            let (code, r) = call(&app, Method::GET, &format!("/reports/{id}"), &bearer(reporter, Role::Member), None).await;
+            assert_eq!(code, StatusCode::OK, "{r}");
+            let rules: Vec<String> = r["assessment"]["signals"].as_array().unwrap().iter()
+                .map(|s| s["rule"].as_str().unwrap().to_string()).collect();
+            (r["assessment"]["level"].as_str().unwrap().to_string(), rules)
+        }
+    };
+
+    let (level, rules) = assessment(dotted).await;
+    assert_eq!(level, "CRITICAL", "a trailing dot must not dodge the exact IOC match: {rules:?}");
+    assert!(rules.contains(&"IOC_DOMAIN_MATCH".to_string()));
+
+    let (level, rules) = assessment(homograph).await;
+    assert_eq!(rules, vec!["IOC_DOMAIN_LOOKALIKE"], "IDN homograph is an imitation, not an exact match");
+    assert_eq!(level, "MEDIUM");
+
+    let (level, rules) = assessment(combo).await;
+    assert_eq!(rules, vec!["IOC_DOMAIN_LOOKALIKE"]);
+    assert_eq!(level, "MEDIUM");
+
+    let (level, rules) = assessment(clean).await;
+    assert!(rules.is_empty(), "{rules:?}");
+    assert_eq!(level, "LOW");
+}
+
+#[sqlx::test(migrations = "./migrations")]
 async fn deactivated_users_are_blocked_and_role_follows_the_token(pool: PgPool) {
     let (_st, app) = setup(pool.clone()).await;
     let user = Uuid::new_v4();

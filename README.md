@@ -9,7 +9,7 @@ Axum 0.7 · sqlx 0.8(PostgreSQL, 런타임 쿼리) · tokio · jsonwebtoken(HS25
 ## 구조
 ```
 migrations/0001_init.sql   스키마 (enum, 인덱스, 보관기간 컬럼)
-src/detection/             Rule trait + 규칙 13개 (metadata / request / ioc / image / content / sequence), Engine
+src/detection/             Rule trait + 규칙 14개 (metadata / request / ioc / image / content / sequence), Engine
 src/scoring.rs             점수 합산·등급·권장 조치
 src/domain.rs              enum, 입력 DTO, 검증, URL 추출
 src/db.rs                  모든 SQL (enum은 text로 바인딩 후 SQL에서 캐스팅)
@@ -121,6 +121,25 @@ JWT는 `{ "sub": <uuid>, "role": "MEMBER|ANALYST|ADMIN", "exp": <unix>, "email"?
 - **`META_FOLLOW_IMBALANCE` (새 규칙, 가중치 10)**: 팔로잉 500명 이상이면서 팔로워의 10배 이상인 계정. 2년 넘은 계정은 제외합니다
   (`min_following`·`ratio`·`max_age_days`는 `PUT /rules/:code`로 조정). 기존 DB에는 재시작 시 이 규칙만 추가되고, 이미 조정한 다른 규칙의 가중치는 바뀌지 않습니다.
 
+## IOC 도메인 규칙
+- **`IOC_DOMAIN_MATCH`(치명)**: 신고의 링크 호스트가 IOC 도메인과 같거나 그 하위 도메인이면 발동합니다. 호스트 끝의 점(`evil.example.`, `evil.example%2e`)은
+  같은 서버를 가리키므로 제거한 뒤 비교합니다(이전에는 점 하나로 이 규칙을 피할 수 있었습니다).
+- **`IOC_DOMAIN_LOOKALIKE`(가중치 35, 치명 아님)**: IOC와 *일치하지는 않지만 흉내 낸* 도메인입니다. 퍼지 매칭이라 단독으로는 MEDIUM에 머물고, 판단은 분석가가 합니다.
+  근거(`evidence.matches[]`)에 호스트·대응 IOC·유형이 남습니다.
+
+  | 유형(`kind`) | 예 (IOC가 `microsoft.com` / `verifyid.example`) |
+  |---|---|
+  | `CONFUSABLE` 혼동 문자 | `micros0ft.com`, `rnicrosoft.com`, 키릴 `е`를 쓴 IDN(punycode를 풀어서 비교) |
+  | `EDIT_DISTANCE` 한두 글자 차이 | `mircosoft.com`(철자 교환), `microsof.com` |
+  | `TLD_SWAP` 최상위 도메인만 변경 | `secure-login.net` ↔ `secure-login.com` |
+  | `EMBEDDED_LABEL` 단어 덧붙임 | `verifyid-login.net` |
+  | `EMBEDDED_SUBDOMAIN` IOC를 앞에 붙임 | `verifyid.example.attacker.net` |
+
+  오탐 방지: 이름이 6자 미만이면 편집 거리 비교를 하지 않고(`min_len`), 이름이 같은 TLD 변경과 단어 덧붙임은 5자 이상만 봅니다.
+  GitHub·Microsoft·LinkedIn 등 잘 알려진 사이트와 채용/화상회의 도메인(`TRUSTED_HOSTS`)은 비교에서 제외합니다
+  (IOC가 그 사이트의 오타 도메인일 때 진짜 사이트를 가짜로 보지 않기 위해). 규칙 파라미터 `allow_domains`로 더 추가할 수 있습니다.
+- 한계: 공개 접미사 목록(PSL) 대신 `co.kr`·`com.au` 형태만 아는 간이 분리를 씁니다. **IOC에 등록된 도메인의 모방만** 봅니다 — 목록에 없는 브랜드를 사칭하는 도메인은 잡지 못합니다.
+
 ## 규칙 추가
 1. `src/detection/`에 `Rule`을 구현한 구조체 추가
 2. `all_rules()`와 `RULE_SPECS`에 등록 (둘의 코드가 일치하는지는 테스트가 검증)
@@ -128,9 +147,9 @@ JWT는 `{ "sub": <uuid>, "role": "MEMBER|ANALYST|ADMIN", "exp": <unix>, "email"?
 
 ## 테스트
 ```bash
-cargo test    # 단위 50 + HTTP 스모크 6 + 시퀀스 말뭉치 1 (DB 불필요)
+cargo test    # 단위 64 + HTTP 스모크 6 + 시퀀스 말뭉치 1 (DB 불필요)
 
-# 실제 PostgreSQL이 필요한 통합 테스트 10개 포함 (테스트마다 새 DB를 만들어 격리)
+# 실제 PostgreSQL이 필요한 통합 테스트 11개 포함 (테스트마다 새 DB를 만들어 격리)
 DATABASE_URL=postgres://user:pass@localhost:5432/postgres cargo test --features db-tests
 ```
 통합 테스트(`tests/db_integration.rs`)가 검증하는 것: 신고→큐→평가→감사 로그, 워커 6개 동시 실행 시 중복 평가 없음(`SKIP LOCKED`),

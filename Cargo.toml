@@ -20,6 +20,7 @@ db-tests = []
 anyhow = "1"
 axum = "0.7"
 chrono = { version = "0.4", features = ["serde"] }
+idna = "1"
 jsonwebtoken = "9"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
 serde = { version = "1", features = ["derive"] }

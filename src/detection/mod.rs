@@ -8,6 +8,7 @@
 mod content;
 mod image;
 mod ioc;
+mod lookalike;
 mod metadata;
 mod normalize;
 mod request;
@@ -78,12 +79,18 @@ impl IocSet {
 }
 
 /// Lower-cased host of a url; tolerates a missing scheme.
+///
+/// The root-label dot is dropped: `evil.example.` and `evil.example%2e` reach the same server as
+/// `evil.example`, so keeping the dot would let a trailing `.` slip past every host comparison.
 pub fn host_of(raw: &str) -> Option<String> {
     let parsed = Url::parse(raw)
         .ok()
         .filter(|u| u.host_str().is_some())
         .or_else(|| Url::parse(&format!("https://{raw}")).ok())?;
-    parsed.host_str().map(|h| h.to_lowercase())
+    parsed
+        .host_str()
+        .map(|h| h.trim_end_matches('.').to_lowercase())
+        .filter(|h| !h.is_empty())
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -97,6 +104,21 @@ pub struct RuleConfig {
 impl RuleConfig {
     pub fn param_i64(&self, key: &str, default: i64) -> i64 {
         self.params.get(key).and_then(Value::as_i64).unwrap_or(default)
+    }
+
+    /// A JSON array of strings, trimmed and lower-cased; empty when missing or the wrong type.
+    pub fn param_strings(&self, key: &str) -> Vec<String> {
+        self.params
+            .get(key)
+            .and_then(Value::as_array)
+            .map(|a| {
+                a.iter()
+                    .filter_map(Value::as_str)
+                    .map(|s| s.trim().to_lowercase())
+                    .filter(|s| !s.is_empty())
+                    .collect()
+            })
+            .unwrap_or_default()
     }
 }
 
@@ -214,6 +236,15 @@ pub const RULE_SPECS: &[RuleSpec] = &[
         params_json: "{}",
     },
     RuleSpec {
+        code: "IOC_DOMAIN_LOOKALIKE",
+        category: "IOC",
+        description: "A link's domain imitates a domain on the threat-intelligence list",
+        explanation_template: "링크 도메인 {host}이(가) 위협 지표 {ioc}와 유사 ({kind})",
+        weight: 35.0,
+        is_critical: false,
+        params_json: r#"{"max_distance":1,"min_len":6,"allow_domains":[]}"#,
+    },
+    RuleSpec {
         code: "IOC_HANDLE_MATCH",
         category: "IOC",
         description: "The account handle is on the threat-intelligence list",
@@ -266,6 +297,7 @@ fn all_rules() -> Vec<Box<dyn Rule>> {
         Box::new(request::ChannelMove),
         Box::new(request::VideoAvoid),
         Box::new(ioc::DomainMatch),
+        Box::new(ioc::DomainLookalike),
         Box::new(ioc::HandleMatch),
         Box::new(image::HashReuse),
         Box::new(content::TemplateReuse),
@@ -585,6 +617,82 @@ mod tests {
     fn host_parsing_tolerates_missing_scheme() {
         assert_eq!(host_of("https://A.Example/x").as_deref(), Some("a.example"));
         assert_eq!(host_of("a.example/x").as_deref(), Some("a.example"));
+    }
+
+    #[test]
+    fn a_trailing_dot_does_not_hide_an_ioc_domain() {
+        assert_eq!(host_of("https://A.Example./x").as_deref(), Some("a.example"));
+        assert_eq!(host_of("https://a.example%2e/x").as_deref(), Some("a.example"));
+        let mut f = Fixture::benign();
+        f.iocs.domains.insert("evil.example".into());
+        f.urls = vec!["https://evil.example./payload".into()];
+        let e = f.eval(&Engine::with_defaults());
+        assert!(codes(&e).contains(&"IOC_DOMAIN_MATCH"), "{:?}", codes(&e));
+        assert_eq!(e.level, RiskLevel::Critical);
+    }
+
+    fn lookalike_eval(ioc: &str, url: &str) -> Evaluation {
+        let mut f = Fixture::benign();
+        f.iocs.domains.insert(ioc.into());
+        f.urls = vec![url.into()];
+        f.eval(&Engine::with_defaults())
+    }
+
+    #[test]
+    fn lookalike_domain_is_a_moderate_non_critical_signal() {
+        let e = lookalike_eval("verifyid.example", "https://verifyid-login.example/x");
+        assert_eq!(codes(&e), vec!["IOC_DOMAIN_LOOKALIKE"]);
+        assert_eq!(e.score, 35.0);
+        assert_eq!(e.level, RiskLevel::Medium, "fuzzy match must not be critical on its own");
+        let s = &e.signals[0];
+        assert_eq!(s.evidence["matches"][0]["kind"], "EMBEDDED_LABEL");
+        assert_eq!(s.evidence["matches"][0]["ioc"], "verifyid.example");
+        assert!(s.explanation.contains("verifyid-login.example"));
+    }
+
+    #[test]
+    fn idn_homograph_of_an_ioc_domain_is_caught() {
+        // Cyrillic "е" in the first letter: the URL parser turns it into punycode, which is not
+        // equal to the IOC, so the exact rule misses it.
+        let e = lookalike_eval("evil.example", "https://\u{0435}vil.example/login");
+        assert_eq!(codes(&e), vec!["IOC_DOMAIN_LOOKALIKE"]);
+        assert_eq!(e.signals[0].evidence["matches"][0]["kind"], "CONFUSABLE");
+    }
+
+    #[test]
+    fn exact_match_is_not_also_reported_as_a_lookalike() {
+        let e = lookalike_eval("evil.example", "https://cdn.evil.example/a");
+        assert_eq!(codes(&e), vec!["IOC_DOMAIN_MATCH"]);
+    }
+
+    #[test]
+    fn genuine_well_known_sites_are_never_flagged_as_imitations() {
+        // The IOC is an attacker's typosquat of LinkedIn; the real site in a report is innocent.
+        let e = lookalike_eval("linkedln.com", "https://www.linkedin.com/in/someone");
+        assert!(!codes(&e).contains(&"IOC_DOMAIN_LOOKALIKE"), "{:?}", codes(&e));
+        // ...while the typosquat itself, spelled with a different suffix, is.
+        let e = lookalike_eval("linkedln.com", "https://linkedln-jobs.com/apply");
+        assert!(codes(&e).contains(&"IOC_DOMAIN_LOOKALIKE"));
+    }
+
+    #[test]
+    fn analysts_can_allow_a_domain_through_rule_params() {
+        let mut f = Fixture::benign();
+        f.iocs.domains.insert("verifyid.example".into());
+        f.urls = vec!["https://verifyid-login.example/x".into()];
+        assert!(codes(&f.eval(&Engine::with_defaults())).contains(&"IOC_DOMAIN_LOOKALIKE"));
+
+        let mut cfg = spec_for("IOC_DOMAIN_LOOKALIKE").unwrap().default_config();
+        cfg.params = serde_json::json!({ "allow_domains": ["Verifyid-Login.example"] });
+        let engine = Engine::new(&HashMap::from([("IOC_DOMAIN_LOOKALIKE".to_string(), cfg)]));
+        assert!(!codes(&f.eval(&engine)).contains(&"IOC_DOMAIN_LOOKALIKE"));
+    }
+
+    #[test]
+    fn no_iocs_means_no_lookalike_work() {
+        let mut f = Fixture::benign();
+        f.urls = vec!["https://verifyid-login.example/x".into()];
+        assert!(f.eval(&Engine::with_defaults()).signals.is_empty());
     }
 
     #[test]

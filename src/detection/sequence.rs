@@ -56,7 +56,7 @@ const PAYLOAD_WEAK: &[&str] = &[
 ];
 
 /// Hosts whose links are routine in genuine hiring and scheduling conversations.
-const TRUSTED_HOSTS: &[&str] = &[
+pub(super) const TRUSTED_HOSTS: &[&str] = &[
     "linkedin.com", "lnkd.in", "indeed.com", "glassdoor.com", "greenhouse.io", "lever.co",
     "workable.com", "ashbyhq.com", "wanted.co.kr", "saramin.co.kr", "jobkorea.co.kr",
     "zoom.us", "teams.microsoft.com", "meet.google.com", "calendly.com", "hackerrank.com",

@@ -1124,6 +1124,7 @@ dependencies = [
  "axum",
  "chrono",
  "http-body-util",
+ "idna",
  "jsonwebtoken",
  "reqwest",
  "serde",
