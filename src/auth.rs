@@ -65,7 +65,13 @@ mod tests {
     fn token(role: Role, exp: usize, secret: &str) -> String {
         encode(
             &Header::default(),
-            &Claims { sub: Uuid::new_v4(), role, exp, email: None, name: None },
+            &Claims {
+                sub: Uuid::new_v4(),
+                role,
+                exp,
+                email: None,
+                name: None,
+            },
             &EncodingKey::from_secret(secret.as_bytes()),
         )
         .unwrap()
@@ -83,7 +89,15 @@ mod tests {
 
     #[test]
     fn wrong_secret_and_expired_tokens_are_rejected() {
-        assert!(verify(&token(Role::Admin, far_future(), "another-secret-another-secret-12345"), SECRET).is_err());
+        assert!(verify(
+            &token(
+                Role::Admin,
+                far_future(),
+                "another-secret-another-secret-12345"
+            ),
+            SECRET
+        )
+        .is_err());
         assert!(verify(&token(Role::Admin, 1, SECRET), SECRET).is_err());
         assert!(verify("not-a-jwt", SECRET).is_err());
     }

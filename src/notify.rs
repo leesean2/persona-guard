@@ -64,12 +64,18 @@ pub fn should_alert(level: RiskLevel) -> bool {
 }
 
 /// Queues an alert. Call it inside the transaction that stores the assessment.
-pub async fn enqueue(e: impl PgExecutor<'_>, report_id: Uuid, payload: &Value) -> Result<Uuid, sqlx::Error> {
-    sqlx::query_scalar("INSERT INTO alert_deliveries (report_id, payload) VALUES ($1, $2) RETURNING id")
-        .bind(report_id)
-        .bind(payload)
-        .fetch_one(e)
-        .await
+pub async fn enqueue(
+    e: impl PgExecutor<'_>,
+    report_id: Uuid,
+    payload: &Value,
+) -> Result<Uuid, sqlx::Error> {
+    sqlx::query_scalar(
+        "INSERT INTO alert_deliveries (report_id, payload) VALUES ($1, $2) RETURNING id",
+    )
+    .bind(report_id)
+    .bind(payload)
+    .fetch_one(e)
+    .await
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -130,14 +136,24 @@ async fn send(st: &AppState, url: &str, c: &Claimed) -> (Outcome, Option<i32>) {
     if let Some(o) = body.as_object_mut() {
         o.insert("delivery_id".into(), json!(c.id));
     }
-    match st.http.post(url).header("Idempotency-Key", c.id.to_string()).json(&body).send().await {
+    match st
+        .http
+        .post(url)
+        .header("Idempotency-Key", c.id.to_string())
+        .json(&body)
+        .send()
+        .await
+    {
         Ok(res) => {
             let status = res.status().as_u16();
             (classify_status(status), Some(i32::from(status)))
         }
         // Timeouts, refused connections, DNS failures. `without_url`: a Slack-style webhook url
         // carries its secret in the path and must not end up in logs or in `last_error`.
-        Err(e) => (Outcome::Retry(format!("request failed: {}", e.without_url())), None),
+        Err(e) => (
+            Outcome::Retry(format!("request failed: {}", e.without_url())),
+            None,
+        ),
     }
 }
 
@@ -192,20 +208,37 @@ async fn finish(
 /// Claims and attempts one alert. `Ok(true)` means one was handled (whatever the outcome);
 /// `Ok(false)` when there is nothing due, or no webhook is configured (rows then wait).
 pub async fn deliver_one(st: &AppState) -> Result<bool, sqlx::Error> {
-    let Some(url) = st.webhook_url.as_deref() else { return Ok(false) };
-    let Some(c) = claim(&st.pool).await? else { return Ok(false) };
+    let Some(url) = st.webhook_url.as_deref() else {
+        return Ok(false);
+    };
+    let Some(c) = claim(&st.pool).await? else {
+        return Ok(false);
+    };
     if c.attempts > c.max_attempts {
         // Only reachable when earlier attempts died without recording a result.
-        finish(&st.pool, &c, &Outcome::Permanent("exceeded max attempts".into()), None).await?;
+        finish(
+            &st.pool,
+            &c,
+            &Outcome::Permanent("exceeded max attempts".into()),
+            None,
+        )
+        .await?;
         return Ok(true);
     }
     let (outcome, http_status) = send(st, url, &c).await;
-    match finish(&st.pool, &c, &outcome, http_status).await?.as_deref() {
-        None => tracing::warn!(alert = %c.id, "alert lease lost while sending; another worker owns it"),
+    match finish(&st.pool, &c, &outcome, http_status)
+        .await?
+        .as_deref()
+    {
+        None => {
+            tracing::warn!(alert = %c.id, "alert lease lost while sending; another worker owns it")
+        }
         Some("FAILED") => {
             tracing::error!(alert = %c.id, attempt = c.attempts, ?outcome, "alert delivery failed permanently")
         }
-        Some("PENDING") => tracing::warn!(alert = %c.id, attempt = c.attempts, ?outcome, "alert delivery will be retried"),
+        Some("PENDING") => {
+            tracing::warn!(alert = %c.id, attempt = c.attempts, ?outcome, "alert delivery will be retried")
+        }
         _ => {}
     }
     Ok(true)
@@ -233,7 +266,13 @@ mod tests {
 
     #[test]
     fn payload_has_no_personal_fields() {
-        let p = payload(Uuid::nil(), Uuid::nil(), RiskLevel::High, 70.0, &["REQ_FILE_INSTALL".into()]);
+        let p = payload(
+            Uuid::nil(),
+            Uuid::nil(),
+            RiskLevel::High,
+            70.0,
+            &["REQ_FILE_INSTALL".into()],
+        );
         let keys: Vec<_> = p.as_object().unwrap().keys().cloned().collect();
         for k in ["handle", "summary", "body", "bio_text"] {
             assert!(!keys.contains(&k.to_string()));

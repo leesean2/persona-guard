@@ -5,19 +5,66 @@ use super::{Hit, Rule, RuleConfig, RuleContext};
 
 /// Titles that imply authority a weeks-old account is unlikely to have earned.
 const SENIORITY_TOKENS: &[&str] = &[
-    "senior", "sr", "lead", "principal", "staff", "head", "director", "chief", "founder",
-    "cofounder", "partner", "executive", "president", "vice", "vp", "svp", "evp", "gm",
-    "ceo", "cto", "cfo", "coo", "cio", "ciso", "cpo",
+    "senior",
+    "sr",
+    "lead",
+    "principal",
+    "staff",
+    "head",
+    "director",
+    "chief",
+    "founder",
+    "cofounder",
+    "partner",
+    "executive",
+    "president",
+    "vice",
+    "vp",
+    "svp",
+    "evp",
+    "gm",
+    "ceo",
+    "cto",
+    "cfo",
+    "coo",
+    "cio",
+    "ciso",
+    "cpo",
 ];
 /// Weaker marker: "Hiring Manager" is a favourite of fake recruiters, but "Assistant Manager" or
 /// "Junior ... Manager" is not a senior claim, so it only counts without a junior marker.
 const WEAK_SENIORITY_TOKENS: &[&str] = &["manager"];
-const JUNIOR_TOKENS: &[&str] = &["assistant", "associate", "junior", "jr", "intern", "trainee", "deputy"];
+const JUNIOR_TOKENS: &[&str] = &[
+    "assistant",
+    "associate",
+    "junior",
+    "jr",
+    "intern",
+    "trainee",
+    "deputy",
+];
 
 /// Longer titles come first: the first hit is reported, and `본부장` contains `부장`.
 const SENIORITY_KOREAN: &[&str] = &[
-    "본부장", "부사장", "센터장", "그룹장", "파트장", "시니어", "리드", "책임", "수석", "이사",
-    "대표", "팀장", "실장", "부장", "차장", "사장", "상무", "전무", "임원",
+    "본부장",
+    "부사장",
+    "센터장",
+    "그룹장",
+    "파트장",
+    "시니어",
+    "리드",
+    "책임",
+    "수석",
+    "이사",
+    "대표",
+    "팀장",
+    "실장",
+    "부장",
+    "차장",
+    "사장",
+    "상무",
+    "전무",
+    "임원",
 ];
 const WEAK_SENIORITY_KOREAN: &[&str] = &["매니저"];
 const JUNIOR_KOREAN: &[&str] = &["주니어", "인턴", "사원", "어시스턴트", "보조"];
@@ -26,7 +73,10 @@ const JUNIOR_KOREAN: &[&str] = &["주니어", "인턴", "사원", "어시스턴�
 /// `Sеnior` (Cyrillic е), `C T O` and zero-width padding do not hide a claim.
 fn seniority_claim(title: &str) -> Option<String> {
     let lower = fold(title);
-    let tokens: Vec<&str> = lower.split(|c: char| !c.is_alphanumeric()).filter(|t| !t.is_empty()).collect();
+    let tokens: Vec<&str> = lower
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|t| !t.is_empty())
+        .collect();
     if let Some(tok) = tokens.iter().find(|t| SENIORITY_TOKENS.contains(t)) {
         return Some(tok.to_string());
     }
@@ -42,7 +92,12 @@ fn seniority_claim(title: &str) -> Option<String> {
         .iter()
         .find(|t| WEAK_SENIORITY_TOKENS.contains(t))
         .map(|t| t.to_string())
-        .or_else(|| WEAK_SENIORITY_KOREAN.iter().find(|k| lower.contains(**k)).map(|k| k.to_string()))
+        .or_else(|| {
+            WEAK_SENIORITY_KOREAN
+                .iter()
+                .find(|k| lower.contains(**k))
+                .map(|k| k.to_string())
+        })
 }
 
 /// Account age in days, measured at the first contact (see [`RuleContext::reference_time`]).
@@ -172,12 +227,27 @@ mod tests {
 
     #[test]
     fn executive_and_management_titles_are_recognised() {
-        assert_eq!(seniority_claim("Vice President, Engineering").as_deref(), Some("vice"));
-        assert_eq!(seniority_claim("Co-Founder & CTO").as_deref(), Some("founder"));
-        assert_eq!(seniority_claim("Hiring Manager").as_deref(), Some("manager"));
-        assert_eq!(seniority_claim("Managing Partner").as_deref(), Some("partner"));
+        assert_eq!(
+            seniority_claim("Vice President, Engineering").as_deref(),
+            Some("vice")
+        );
+        assert_eq!(
+            seniority_claim("Co-Founder & CTO").as_deref(),
+            Some("founder")
+        );
+        assert_eq!(
+            seniority_claim("Hiring Manager").as_deref(),
+            Some("manager")
+        );
+        assert_eq!(
+            seniority_claim("Managing Partner").as_deref(),
+            Some("partner")
+        );
         assert_eq!(seniority_claim("본부장").as_deref(), Some("본부장"));
-        assert_eq!(seniority_claim("프로덕트 매니저").as_deref(), Some("매니저"));
+        assert_eq!(
+            seniority_claim("프로덕트 매니저").as_deref(),
+            Some("매니저")
+        );
     }
 
     #[test]
@@ -186,13 +256,22 @@ mod tests {
         assert_eq!(seniority_claim("Junior Project Manager"), None);
         assert_eq!(seniority_claim("주니어 매니저"), None);
         // A strong marker still wins even next to a junior word.
-        assert_eq!(seniority_claim("Associate Director").as_deref(), Some("director"));
+        assert_eq!(
+            seniority_claim("Associate Director").as_deref(),
+            Some("director")
+        );
     }
 
     #[test]
     fn disguised_titles_are_still_read() {
-        assert_eq!(seniority_claim("S\u{0435}nior Engineer").as_deref(), Some("senior")); // Cyrillic е
+        assert_eq!(
+            seniority_claim("S\u{0435}nior Engineer").as_deref(),
+            Some("senior")
+        ); // Cyrillic е
         assert_eq!(seniority_claim("C T O").as_deref(), Some("cto"));
-        assert_eq!(seniority_claim("Dir\u{200b}ector of Talent").as_deref(), Some("director"));
+        assert_eq!(
+            seniority_claim("Dir\u{200b}ector of Talent").as_deref(),
+            Some("director")
+        );
     }
 }

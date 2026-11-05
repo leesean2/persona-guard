@@ -73,9 +73,11 @@ pub async fn template_reuse_accounts(
     inputs: &Inputs,
     max_distance: i32,
 ) -> Result<u32, sqlx::Error> {
-    Ok(db::similar_template_accounts(pool, inputs.stored.account_id, &inputs.hashes, max_distance)
-        .await?
-        .len() as u32)
+    Ok(
+        db::similar_template_accounts(pool, inputs.stored.account_id, &inputs.hashes, max_distance)
+            .await?
+            .len() as u32,
+    )
 }
 
 pub fn evaluate(
@@ -144,7 +146,15 @@ mod tests {
         c.add(RiskLevel::Medium, true); // FN
         c.add(RiskLevel::Low, false); // TN
         c.add(RiskLevel::High, true); // TP
-        assert_eq!(c, Confusion { true_positive: 2, false_positive: 1, false_negative: 1, true_negative: 1 });
+        assert_eq!(
+            c,
+            Confusion {
+                true_positive: 2,
+                false_positive: 1,
+                false_negative: 1,
+                true_negative: 1
+            }
+        );
         assert!((c.precision().unwrap() - 2.0 / 3.0).abs() < 1e-9);
         assert!((c.recall().unwrap() - 2.0 / 3.0).abs() < 1e-9);
     }
@@ -159,7 +169,9 @@ mod tests {
 
     #[test]
     fn template_distance_reads_and_clamps_the_param() {
-        let mut cfg = crate::detection::spec_for("TEXT_TEMPLATE_REUSE").unwrap().default_config();
+        let mut cfg = crate::detection::spec_for("TEXT_TEMPLATE_REUSE")
+            .unwrap()
+            .default_config();
         let mut m = HashMap::from([("TEXT_TEMPLATE_REUSE".to_string(), cfg.clone())]);
         assert_eq!(template_distance(&m), 8);
         cfg.params = serde_json::json!({ "max_distance": 500 });

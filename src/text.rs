@@ -83,19 +83,30 @@ mod tests {
         Before the interview please clone the repository below, run it locally and send me a screenshot.";
 
     fn fill(name: &str, co: &str, n: &str) -> String {
-        SCRIPT.replace("{NAME}", name).replace("{CO}", co).replace("{N}", n)
+        SCRIPT
+            .replace("{NAME}", name)
+            .replace("{CO}", co)
+            .replace("{N}", n)
     }
 
     #[test]
     fn swapped_details_stay_close() {
         let a = simhash(&fill("Minho", "Acme Labs", "120000")).unwrap();
         let b = simhash(&fill("Sarah", "Globex Corp", "95000")).unwrap();
-        assert!(hamming(a, b) <= DEFAULT_MAX_DISTANCE, "distance {}", hamming(a, b));
+        assert!(
+            hamming(a, b) <= DEFAULT_MAX_DISTANCE,
+            "distance {}",
+            hamming(a, b)
+        );
 
         // A heavier rewrite (new opener + extra sentence) measured 14: missed at the default
         // threshold on purpose (precision first), caught by raising `max_distance`, and still far
         // below the ~30 seen for unrelated text.
-        let c = simhash(&format!("Hello! {} Looking forward to hearing from you.", fill("Jo", "Initech", "80000"))).unwrap();
+        let c = simhash(&format!(
+            "Hello! {} Looking forward to hearing from you.",
+            fill("Jo", "Initech", "80000")
+        ))
+        .unwrap();
         let d = hamming(a, c);
         assert!(d > DEFAULT_MAX_DISTANCE && d <= 20, "distance {d}");
     }
@@ -107,12 +118,19 @@ mod tests {
             to Thursday afternoon so that the design team can join, and I will share the agenda and \
             the latest budget numbers before we start.";
         let b = simhash(other).unwrap();
-        assert!(hamming(a, b) > DEFAULT_MAX_DISTANCE + 8, "distance {}", hamming(a, b));
+        assert!(
+            hamming(a, b) > DEFAULT_MAX_DISTANCE + 8,
+            "distance {}",
+            hamming(a, b)
+        );
     }
 
     #[test]
     fn short_text_has_no_fingerprint_and_urls_are_collapsed() {
         assert!(simhash("hi are you there").is_none());
-        assert_eq!(normalize("see https://a.test/x?id=1 now 42"), vec!["see", "<url>", "now", "#"]);
+        assert_eq!(
+            normalize("see https://a.test/x?id=1 now 42"),
+            vec!["see", "<url>", "now", "#"]
+        );
     }
 }

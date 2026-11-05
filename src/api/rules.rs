@@ -19,10 +19,7 @@ use crate::{
 };
 
 /// `GET /rules` — current rule configuration (analysts+).
-pub async fn list(
-    State(st): State<AppState>,
-    Auth(claims): Auth,
-) -> Result<Json<Value>, AppError> {
+pub async fn list(State(st): State<AppState>, Auth(claims): Auth) -> Result<Json<Value>, AppError> {
     claims.role.require(Role::Analyst)?;
     let rules = db::load_rules(&st.pool).await?;
     let items: Vec<Value> = rules
@@ -80,7 +77,9 @@ pub async fn simulate(
         if spec_for(code).is_none() {
             return Err(AppError::bad_request(format!("unknown rule {code}")));
         }
-        if o.weight.is_some_and(|w| !w.is_finite() || !(0.0..=100.0).contains(&w)) {
+        if o.weight
+            .is_some_and(|w| !w.is_finite() || !(0.0..=100.0).contains(&w))
+        {
             return Err(AppError::bad_request("weight must be between 0 and 100"));
         }
         if o.params.as_ref().is_some_and(|p| !p.is_object()) {
@@ -110,7 +109,10 @@ pub async fn simulate(
         }
     }
     let (before_engine, after_engine) = (Engine::new(&current), Engine::new(&proposed));
-    let (dist_before, dist_after) = (replay::template_distance(&current), replay::template_distance(&proposed));
+    let (dist_before, dist_after) = (
+        replay::template_distance(&current),
+        replay::template_distance(&proposed),
+    );
 
     let rows = sqlx::query(
         "SELECT r.id, c.verdict::text AS verdict
@@ -126,12 +128,15 @@ pub async fn simulate(
     let (mut evaluated, mut snapshot_missing, mut changed) = (0u32, 0u32, 0u32);
     let mut transitions: BTreeMap<String, u32> = BTreeMap::new();
     let mut listed: Vec<Value> = Vec::new();
-    let (mut conf_before, mut conf_after) = (replay::Confusion::default(), replay::Confusion::default());
+    let (mut conf_before, mut conf_after) =
+        (replay::Confusion::default(), replay::Confusion::default());
 
     for row in &rows {
         let id: Uuid = row.try_get("id")?;
         let verdict: Option<String> = row.try_get("verdict")?;
-        let Some(inputs) = replay::load_inputs(&st.pool, id).await? else { continue };
+        let Some(inputs) = replay::load_inputs(&st.pool, id).await? else {
+            continue;
+        };
         let reuse_before = replay::template_reuse_accounts(&st.pool, &inputs, dist_before).await?;
         let reuse_after = if dist_after == dist_before {
             reuse_before
@@ -154,7 +159,11 @@ pub async fn simulate(
         if before.level != after.level {
             changed += 1;
             *transitions
-                .entry(format!("{}->{}", before.level.as_str(), after.level.as_str()))
+                .entry(format!(
+                    "{}->{}",
+                    before.level.as_str(),
+                    after.level.as_str()
+                ))
                 .or_default() += 1;
             if listed.len() < MAX_CHANGED_LISTED {
                 listed.push(json!({
@@ -167,9 +176,7 @@ pub async fn simulate(
         }
     }
 
-    let metrics = |c: &replay::Confusion| {
-        json!({ "confusion": c, "precision": c.precision(), "recall": c.recall() })
-    };
+    let metrics = |c: &replay::Confusion| json!({ "confusion": c, "precision": c.precision(), "recall": c.recall() });
     db::audit(
         &st.pool,
         claims.sub,

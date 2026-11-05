@@ -11,13 +11,14 @@ use uuid::Uuid;
 
 use crate::{
     auth::Auth,
+    cluster,
     db::{self, NewReport},
     detection::{Engine, Evaluation, IocSet, RuleContext},
     domain::{extract_urls, normalize_handle, CreateReport, RiskLevel, Role},
     error::AppError,
-    cluster, queue, replay, text,
+    queue, replay,
     scoring::{recommended_actions, Signal},
-    AppState,
+    text, AppState,
 };
 
 #[derive(Serialize)]
@@ -146,8 +147,13 @@ pub async fn create(
     let retention_until = Utc::now() + Duration::days(st.retention_days);
 
     let mut tx = st.pool.begin().await?;
-    let account_id =
-        db::upsert_account(&mut *tx, body.platform, &handle, body.profile_url.as_deref()).await?;
+    let account_id = db::upsert_account(
+        &mut *tx,
+        body.platform,
+        &handle,
+        body.profile_url.as_deref(),
+    )
+    .await?;
     let snapshot_id =
         db::insert_snapshot(&mut *tx, account_id, &body.snapshot, retention_until).await?;
     let report_id = db::insert_report(
@@ -246,7 +252,9 @@ pub async fn add_message(
 ) -> Result<(StatusCode, Json<Value>), AppError> {
     let direction = body.direction.to_uppercase();
     if direction != "INBOUND" && direction != "OUTBOUND" {
-        return Err(AppError::bad_request("direction must be INBOUND or OUTBOUND"));
+        return Err(AppError::bad_request(
+            "direction must be INBOUND or OUTBOUND",
+        ));
     }
     if body.body.trim().is_empty() || body.body.len() > 10_000 {
         return Err(AppError::bad_request("body must be 1-10000 characters"));
@@ -263,12 +271,15 @@ pub async fn add_message(
     if owner != claims.sub {
         return Err(AppError::NotFound);
     }
-    let existing: i64 = sqlx::query_scalar("SELECT count(*) FROM report_messages WHERE report_id = $1")
-        .bind(id)
-        .fetch_one(&mut *tx)
-        .await?;
+    let existing: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM report_messages WHERE report_id = $1")
+            .bind(id)
+            .fetch_one(&mut *tx)
+            .await?;
     if existing >= MAX_MESSAGES_PER_REPORT {
-        return Err(AppError::bad_request("message limit reached for this report"));
+        return Err(AppError::bad_request(
+            "message limit reached for this report",
+        ));
     }
 
     let urls = extract_urls(&body.body);
@@ -301,7 +312,10 @@ pub async fn add_message(
         json!({ "message_id": message_id, "urls": urls.len() }),
     )
     .await;
-    Ok((StatusCode::CREATED, Json(json!({ "id": message_id, "extracted_urls": urls }))))
+    Ok((
+        StatusCode::CREATED,
+        Json(json!({ "id": message_id, "extracted_urls": urls })),
+    ))
 }
 
 /// `POST /reports/:id/reassess` — re-run the current rules against the stored report (analysts+).
@@ -313,13 +327,16 @@ pub async fn reassess(
     Path(id): Path<Uuid>,
 ) -> Result<Json<AssessmentOut>, AppError> {
     claims.role.require(Role::Analyst)?;
-    let inputs = replay::load_inputs(&st.pool, id).await?.ok_or(AppError::NotFound)?;
+    let inputs = replay::load_inputs(&st.pool, id)
+        .await?
+        .ok_or(AppError::NotFound)?;
     let rules = db::load_rules(&st.pool).await?;
     let iocs = db::load_iocs(&st.pool).await?;
     let configs = db::rule_configs(&rules);
     let engine = Engine::new(&configs);
     let reuse =
-        replay::template_reuse_accounts(&st.pool, &inputs, replay::template_distance(&configs)).await?;
+        replay::template_reuse_accounts(&st.pool, &inputs, replay::template_distance(&configs))
+            .await?;
     let eval = replay::evaluate(&engine, &inputs, &iocs, reuse);
 
     let mut tx = st.pool.begin().await?;
@@ -382,7 +399,15 @@ pub async fn get_one(
         None => "NONE",
     };
 
-    db::audit(&st.pool, claims.sub, "VIEW_REPORT", "report", Some(id), json!({})).await;
+    db::audit(
+        &st.pool,
+        claims.sub,
+        "VIEW_REPORT",
+        "report",
+        Some(id),
+        json!({}),
+    )
+    .await;
 
     Ok(Json(json!({
         "id": id,

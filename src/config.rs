@@ -21,16 +21,21 @@ impl Config {
         if jwt_secret.len() < 32 {
             anyhow::bail!("JWT_SECRET must be at least 32 characters");
         }
-        let webhook_url = std::env::var("ALERT_WEBHOOK_URL").ok().filter(|u| !u.trim().is_empty());
+        let webhook_url = std::env::var("ALERT_WEBHOOK_URL")
+            .ok()
+            .filter(|u| !u.trim().is_empty());
         if let Some(u) = &webhook_url {
             if !(u.starts_with("https://") || u.starts_with("http://")) {
                 anyhow::bail!("ALERT_WEBHOOK_URL must be an http(s) url");
             }
         }
         let eval_workers = match std::env::var("EVAL_WORKERS") {
-            Ok(v) => v.trim().parse::<usize>().ok().filter(|n| *n <= 64).context(
-                "EVAL_WORKERS must be an integer between 0 and 64",
-            )?,
+            Ok(v) => v
+                .trim()
+                .parse::<usize>()
+                .ok()
+                .filter(|n| *n <= 64)
+                .context("EVAL_WORKERS must be an integer between 0 and 64")?,
             Err(_) => 2,
         };
         let auto_provision = match std::env::var("AUTO_PROVISION_USERS") {

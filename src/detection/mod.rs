@@ -51,7 +51,9 @@ impl RuleContext<'_> {
     /// account reported four months later would look 125 days old) and make re-assessment
     /// non-reproducible. A contact time in the future is ignored.
     pub fn reference_time(&self) -> DateTime<Utc> {
-        self.contact_at.filter(|c| *c <= self.now).unwrap_or(self.now)
+        self.contact_at
+            .filter(|c| *c <= self.now)
+            .unwrap_or(self.now)
     }
 }
 
@@ -103,7 +105,10 @@ pub struct RuleConfig {
 
 impl RuleConfig {
     pub fn param_i64(&self, key: &str, default: i64) -> i64 {
-        self.params.get(key).and_then(Value::as_i64).unwrap_or(default)
+        self.params
+            .get(key)
+            .and_then(Value::as_i64)
+            .unwrap_or(default)
     }
 
     /// A JSON array of strings, trimmed and lower-cased; empty when missing or the wrong type.
@@ -185,7 +190,8 @@ pub const RULE_SPECS: &[RuleSpec] = &[
         code: "META_FOLLOW_IMBALANCE",
         category: "METADATA",
         description: "Follows a very large number of accounts but has almost no followers",
-        explanation_template: "{following}명을 팔로우하지만 팔로워는 {followers}명뿐 (대량 팔로우 패턴)",
+        explanation_template:
+            "{following}명을 팔로우하지만 팔로워는 {followers}명뿐 (대량 팔로우 패턴)",
         weight: 10.0,
         is_critical: false,
         params_json: r#"{"min_following":500,"ratio":10,"max_age_days":730}"#,
@@ -324,7 +330,9 @@ impl Engine {
     pub fn new(overrides: &HashMap<String, RuleConfig>) -> Self {
         let mut rules = Vec::new();
         for rule in all_rules() {
-            let Some(spec) = spec_for(rule.code()) else { continue };
+            let Some(spec) = spec_for(rule.code()) else {
+                continue;
+            };
             let cfg = overrides
                 .get(rule.code())
                 .cloned()
@@ -387,7 +395,11 @@ fn fingerprint(rules: &[(Box<dyn Rule>, RuleConfig, &'static RuleSpec)]) -> Stri
         feed(&[u8::from(cfg.is_critical)]);
         feed(cfg.params.to_string().as_bytes());
     }
-    format!("{}-{:012x}", env!("CARGO_PKG_VERSION"), h & 0xffff_ffff_ffff)
+    format!(
+        "{}-{:012x}",
+        env!("CARGO_PKG_VERSION"),
+        h & 0xffff_ffff_ffff
+    )
 }
 
 #[cfg(test)]
@@ -529,15 +541,28 @@ mod tests {
     fn template_reuse_and_sequence_fire_and_explain() {
         let mut f = Fixture::benign();
         f.template_reuse = 2;
-        f.messages = ["I came across your profile, impressed", "let's continue on telegram", "please git clone the repo"]
-            .iter()
-            .map(|b| ContextMessage { inbound: true, body: b.to_string() })
-            .collect();
+        f.messages = [
+            "I came across your profile, impressed",
+            "let's continue on telegram",
+            "please git clone the repo",
+        ]
+        .iter()
+        .map(|b| ContextMessage {
+            inbound: true,
+            body: b.to_string(),
+        })
+        .collect();
         let e = f.eval(&Engine::with_defaults());
         assert_eq!(e.score, 40.0, "{:?}", codes(&e));
         assert!(codes(&e).contains(&"TEXT_TEMPLATE_REUSE"));
-        let seq = e.signals.iter().find(|s| s.rule == "SEQ_GROOMING_TO_PAYLOAD").unwrap();
-        assert!(seq.explanation.contains("친밀감 형성 → 채널 이동 → 파일/링크 요청"));
+        let seq = e
+            .signals
+            .iter()
+            .find(|s| s.rule == "SEQ_GROOMING_TO_PAYLOAD")
+            .unwrap();
+        assert!(seq
+            .explanation
+            .contains("친밀감 형성 → 채널 이동 → 파일/링크 요청"));
         // evidence carries positions, not message text
         assert!(!seq.evidence.to_string().contains("telegram"));
     }
@@ -547,13 +572,21 @@ mod tests {
         let mut f = Fixture::benign();
         f.messages = ["add me on telegram", "run this installer"]
             .iter()
-            .map(|b| ContextMessage { inbound: true, body: b.to_string() })
+            .map(|b| ContextMessage {
+                inbound: true,
+                body: b.to_string(),
+            })
             .collect();
         assert!(f.eval(&Engine::with_defaults()).signals.is_empty());
 
-        let mut cfg = spec_for("SEQ_GROOMING_TO_PAYLOAD").unwrap().default_config();
+        let mut cfg = spec_for("SEQ_GROOMING_TO_PAYLOAD")
+            .unwrap()
+            .default_config();
         cfg.params = serde_json::json!({ "min_stages": 2 });
-        let engine = Engine::new(&HashMap::from([("SEQ_GROOMING_TO_PAYLOAD".to_string(), cfg)]));
+        let engine = Engine::new(&HashMap::from([(
+            "SEQ_GROOMING_TO_PAYLOAD".to_string(),
+            cfg,
+        )]));
         assert_eq!(codes(&f.eval(&engine)), vec!["SEQ_GROOMING_TO_PAYLOAD"]);
     }
 
@@ -569,7 +602,11 @@ mod tests {
         // But it was only 5 days old when it first reached out, which is what matters.
         f.contact_at = Some(now - Duration::days(125));
         let e = f.eval(&Engine::with_defaults());
-        let hit = e.signals.iter().find(|s| s.rule == "META_NEW_ACCOUNT").expect("should fire");
+        let hit = e
+            .signals
+            .iter()
+            .find(|s| s.rule == "META_NEW_ACCOUNT")
+            .expect("should fire");
         assert_eq!(hit.evidence["account_age_days"], 5);
         assert_eq!(hit.evidence["age_basis"], "first_contact");
     }
@@ -581,14 +618,20 @@ mod tests {
         f.snapshot.account_created_at = Some(now - Duration::days(5));
         f.contact_at = Some(now + Duration::days(10));
         let e = f.eval(&Engine::with_defaults());
-        let hit = e.signals.iter().find(|s| s.rule == "META_NEW_ACCOUNT").expect("should fire");
+        let hit = e
+            .signals
+            .iter()
+            .find(|s| s.rule == "META_NEW_ACCOUNT")
+            .expect("should fire");
         assert_eq!(hit.evidence["age_basis"], "evaluation");
         assert_eq!(hit.evidence["account_age_days"], 5);
     }
 
     #[test]
     fn follow_imbalance_needs_mass_following_few_followers_and_a_non_established_account() {
-        let fires = |f: &Fixture| codes(&f.eval(&Engine::with_defaults())).contains(&"META_FOLLOW_IMBALANCE");
+        let fires = |f: &Fixture| {
+            codes(&f.eval(&Engine::with_defaults())).contains(&"META_FOLLOW_IMBALANCE")
+        };
         let mut f = Fixture::benign();
         f.snapshot.account_created_at = Some(Utc::now() - Duration::days(200));
         f.snapshot.following_count = Some(2000);
@@ -621,8 +664,14 @@ mod tests {
 
     #[test]
     fn a_trailing_dot_does_not_hide_an_ioc_domain() {
-        assert_eq!(host_of("https://A.Example./x").as_deref(), Some("a.example"));
-        assert_eq!(host_of("https://a.example%2e/x").as_deref(), Some("a.example"));
+        assert_eq!(
+            host_of("https://A.Example./x").as_deref(),
+            Some("a.example")
+        );
+        assert_eq!(
+            host_of("https://a.example%2e/x").as_deref(),
+            Some("a.example")
+        );
         let mut f = Fixture::benign();
         f.iocs.domains.insert("evil.example".into());
         f.urls = vec!["https://evil.example./payload".into()];
@@ -643,7 +692,11 @@ mod tests {
         let e = lookalike_eval("verifyid.example", "https://verifyid-login.example/x");
         assert_eq!(codes(&e), vec!["IOC_DOMAIN_LOOKALIKE"]);
         assert_eq!(e.score, 35.0);
-        assert_eq!(e.level, RiskLevel::Medium, "fuzzy match must not be critical on its own");
+        assert_eq!(
+            e.level,
+            RiskLevel::Medium,
+            "fuzzy match must not be critical on its own"
+        );
         let s = &e.signals[0];
         assert_eq!(s.evidence["matches"][0]["kind"], "EMBEDDED_LABEL");
         assert_eq!(s.evidence["matches"][0]["ioc"], "verifyid.example");
@@ -669,7 +722,11 @@ mod tests {
     fn genuine_well_known_sites_are_never_flagged_as_imitations() {
         // The IOC is an attacker's typosquat of LinkedIn; the real site in a report is innocent.
         let e = lookalike_eval("linkedln.com", "https://www.linkedin.com/in/someone");
-        assert!(!codes(&e).contains(&"IOC_DOMAIN_LOOKALIKE"), "{:?}", codes(&e));
+        assert!(
+            !codes(&e).contains(&"IOC_DOMAIN_LOOKALIKE"),
+            "{:?}",
+            codes(&e)
+        );
         // ...while the typosquat itself, spelled with a different suffix, is.
         let e = lookalike_eval("linkedln.com", "https://linkedln-jobs.com/apply");
         assert!(codes(&e).contains(&"IOC_DOMAIN_LOOKALIKE"));

@@ -126,7 +126,15 @@ pub async fn get_one(
     })
     .collect::<Result<Vec<_>, _>>()?;
 
-    db::audit(&st.pool, claims.sub, "VIEW_CASE", "case", Some(id), json!({})).await;
+    db::audit(
+        &st.pool,
+        claims.sub,
+        "VIEW_CASE",
+        "case",
+        Some(id),
+        json!({}),
+    )
+    .await;
 
     Ok(Json(json!({
         "id": id,
@@ -177,7 +185,9 @@ pub async fn patch(
         None => None,
         Some(s @ ("NEW" | "IN_REVIEW")) => Some(s),
         Some("CLOSED") => {
-            return Err(AppError::bad_request("close a case with POST /cases/:id/verdict"))
+            return Err(AppError::bad_request(
+                "close a case with POST /cases/:id/verdict",
+            ))
         }
         Some(_) => return Err(AppError::bad_request("unknown status")),
     };
@@ -186,11 +196,13 @@ pub async fn patch(
     }
 
     let mut tx = st.pool.begin().await?;
-    let current = sqlx::query("SELECT status::text AS status, assigned_to FROM cases WHERE id = $1 FOR UPDATE")
-        .bind(id)
-        .fetch_optional(&mut *tx)
-        .await?
-        .ok_or(AppError::NotFound)?;
+    let current = sqlx::query(
+        "SELECT status::text AS status, assigned_to FROM cases WHERE id = $1 FOR UPDATE",
+    )
+    .bind(id)
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or(AppError::NotFound)?;
     let old_status: String = current.try_get("status")?;
     let old_assignee: Option<Uuid> = current.try_get("assigned_to")?;
 
@@ -203,7 +215,9 @@ pub async fn patch(
         .fetch_one(&mut *tx)
         .await?;
         if !ok {
-            return Err(AppError::bad_request("assignee must be an active analyst or admin"));
+            return Err(AppError::bad_request(
+                "assignee must be an active analyst or admin",
+            ));
         }
     }
 
@@ -295,7 +309,15 @@ pub async fn comment(
     .await?
     .ok_or(AppError::NotFound)?;
 
-    db::audit(&st.pool, claims.sub, "CASE_COMMENT", "case", Some(id), json!({ "event_id": event_id })).await;
+    db::audit(
+        &st.pool,
+        claims.sub,
+        "CASE_COMMENT",
+        "case",
+        Some(id),
+        json!({ "event_id": event_id }),
+    )
+    .await;
     Ok((StatusCode::CREATED, Json(json!({ "id": event_id }))))
 }
 
@@ -314,7 +336,9 @@ pub async fn verdict(
 ) -> Result<Json<Value>, AppError> {
     claims.role.require(Role::Analyst)?;
     if body.note.as_deref().is_some_and(|n| n.len() > 2000) {
-        return Err(AppError::bad_request("note must be at most 2000 characters"));
+        return Err(AppError::bad_request(
+            "note must be at most 2000 characters",
+        ));
     }
 
     let mut tx = st.pool.begin().await?;
@@ -354,5 +378,7 @@ pub async fn verdict(
     )
     .await;
 
-    Ok(Json(json!({ "id": id, "status": "CLOSED", "verdict": body.verdict.as_str() })))
+    Ok(Json(
+        json!({ "id": id, "status": "CLOSED", "verdict": body.verdict.as_str() }),
+    ))
 }

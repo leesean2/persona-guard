@@ -108,7 +108,11 @@ async fn claim(pool: &PgPool) -> Result<Option<Claimed>, sqlx::Error> {
 }
 
 /// Gives the job back after a failed attempt: retry with backoff, or `FAILED` once exhausted.
-async fn release_failed(pool: &PgPool, job: &Claimed, error: &str) -> Result<JobStatus, sqlx::Error> {
+async fn release_failed(
+    pool: &PgPool,
+    job: &Claimed,
+    error: &str,
+) -> Result<JobStatus, sqlx::Error> {
     let msg: String = error.chars().take(500).collect();
     let status: Option<String> = sqlx::query_scalar(
         "UPDATE evaluation_jobs SET
@@ -125,7 +129,10 @@ async fn release_failed(pool: &PgPool, job: &Claimed, error: &str) -> Result<Job
     .bind(msg)
     .fetch_optional(pool)
     .await?;
-    Ok(status.as_deref().and_then(JobStatus::parse).unwrap_or(JobStatus::Failed))
+    Ok(status
+        .as_deref()
+        .and_then(JobStatus::parse)
+        .unwrap_or(JobStatus::Failed))
 }
 
 async fn process(st: &AppState, job: &Claimed) -> anyhow::Result<()> {
@@ -137,7 +144,8 @@ async fn process(st: &AppState, job: &Claimed) -> anyhow::Result<()> {
     let configs = db::rule_configs(&rules);
     let engine = Engine::new(&configs);
     let reuse =
-        replay::template_reuse_accounts(&st.pool, &inputs, replay::template_distance(&configs)).await?;
+        replay::template_reuse_accounts(&st.pool, &inputs, replay::template_distance(&configs))
+            .await?;
     let eval = replay::evaluate(&engine, &inputs, &iocs, reuse);
 
     let mut tx = st.pool.begin().await?;
@@ -203,11 +211,20 @@ async fn process(st: &AppState, job: &Claimed) -> anyhow::Result<()> {
 
 /// Claims and runs one job. `Ok(true)` means a job was handled (whatever its outcome).
 pub async fn run_one(st: &AppState) -> Result<bool, sqlx::Error> {
-    let Some(job) = claim(&st.pool).await? else { return Ok(false) };
+    let Some(job) = claim(&st.pool).await? else {
+        return Ok(false);
+    };
     if job.attempts > job.max_attempts {
         // Only reachable when earlier attempts died without reporting (worker crashes).
-        release_failed(&st.pool, &Claimed { attempts: job.max_attempts, ..job }, "exceeded max attempts")
-            .await?;
+        release_failed(
+            &st.pool,
+            &Claimed {
+                attempts: job.max_attempts,
+                ..job
+            },
+            "exceeded max attempts",
+        )
+        .await?;
         return Ok(true);
     }
     if let Err(e) = process(st, &job).await {
@@ -243,7 +260,11 @@ pub fn spawn_workers(st: AppState, n: usize) {
 }
 
 /// Waits until the job reaches `DONE`/`FAILED` or `timeout` passes; returns the last status seen.
-pub async fn wait_for(pool: &PgPool, job_id: Uuid, timeout: Duration) -> Result<JobStatus, sqlx::Error> {
+pub async fn wait_for(
+    pool: &PgPool,
+    job_id: Uuid,
+    timeout: Duration,
+) -> Result<JobStatus, sqlx::Error> {
     let deadline = Instant::now() + timeout;
     loop {
         let s: String = sqlx::query_scalar("SELECT status FROM evaluation_jobs WHERE id = $1")
@@ -259,7 +280,10 @@ pub async fn wait_for(pool: &PgPool, job_id: Uuid, timeout: Duration) -> Result<
 }
 
 /// Status of the newest job for a report; `None` for reports that predate the queue.
-pub async fn latest_status(pool: &PgPool, report_id: Uuid) -> Result<Option<JobStatus>, sqlx::Error> {
+pub async fn latest_status(
+    pool: &PgPool,
+    report_id: Uuid,
+) -> Result<Option<JobStatus>, sqlx::Error> {
     let s: Option<String> = sqlx::query_scalar(
         "SELECT status FROM evaluation_jobs WHERE report_id = $1 ORDER BY created_at DESC LIMIT 1",
     )
@@ -285,7 +309,12 @@ mod tests {
 
     #[test]
     fn status_round_trips() {
-        for s in [JobStatus::Pending, JobStatus::Running, JobStatus::Done, JobStatus::Failed] {
+        for s in [
+            JobStatus::Pending,
+            JobStatus::Running,
+            JobStatus::Done,
+            JobStatus::Failed,
+        ] {
             assert_eq!(JobStatus::parse(s.as_str()), Some(s));
         }
         assert!(JobStatus::Done.is_final() && JobStatus::Failed.is_final());

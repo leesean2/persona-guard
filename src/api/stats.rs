@@ -7,7 +7,10 @@ use crate::{auth::Auth, domain::Role, error::AppError, AppState};
 fn counts(rows: &[PgRow]) -> Result<Map<String, Value>, sqlx::Error> {
     let mut m = Map::new();
     for r in rows {
-        m.insert(r.try_get::<String, _>("k")?, json!(r.try_get::<i64, _>("n")?));
+        m.insert(
+            r.try_get::<String, _>("k")?,
+            json!(r.try_get::<i64, _>("n")?),
+        );
     }
     Ok(m)
 }

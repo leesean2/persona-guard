@@ -181,8 +181,13 @@ fn benign() -> Vec<Conv> {
 }
 
 fn flagged(conv: &[(bool, String)]) -> bool {
-    let msgs: Vec<ContextMessage> =
-        conv.iter().map(|(inbound, body)| ContextMessage { inbound: *inbound, body: body.clone() }).collect();
+    let msgs: Vec<ContextMessage> = conv
+        .iter()
+        .map(|(inbound, body)| ContextMessage {
+            inbound: *inbound,
+            body: body.clone(),
+        })
+        .collect();
     best_chain(&msgs).len() >= 3 // default `min_stages`
 }
 
@@ -212,5 +217,9 @@ fn corpus_is_classified_correctly() {
     for w in &wrong {
         println!("  {w}");
     }
-    assert!(wrong.is_empty(), "misclassified conversations:\n{}", wrong.join("\n"));
+    assert!(
+        wrong.is_empty(),
+        "misclassified conversations:\n{}",
+        wrong.join("\n")
+    );
 }

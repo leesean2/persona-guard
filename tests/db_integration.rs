@@ -49,12 +49,26 @@ fn bearer(sub: Uuid, role: Role) -> String {
         email: Some(format!("{sub}@example.com")),
         name: Some("tester".into()),
     };
-    let t = encode(&Header::default(), &claims, &EncodingKey::from_secret(SECRET.as_bytes())).unwrap();
+    let t = encode(
+        &Header::default(),
+        &claims,
+        &EncodingKey::from_secret(SECRET.as_bytes()),
+    )
+    .unwrap();
     format!("Bearer {t}")
 }
 
-async fn call(app: &Router, method: Method, path: &str, auth: &str, body: Option<Value>) -> (StatusCode, Value) {
-    let mut b = Request::builder().method(method).uri(format!("/api/v1{path}")).header(header::AUTHORIZATION, auth);
+async fn call(
+    app: &Router,
+    method: Method,
+    path: &str,
+    auth: &str,
+    body: Option<Value>,
+) -> (StatusCode, Value) {
+    let mut b = Request::builder()
+        .method(method)
+        .uri(format!("/api/v1{path}"))
+        .header(header::AUTHORIZATION, auth);
     let req = match body {
         Some(v) => b
             .header(header::CONTENT_TYPE, "application/json")
@@ -68,7 +82,10 @@ async fn call(app: &Router, method: Method, path: &str, auth: &str, body: Option
     let res = app.clone().oneshot(req).await.unwrap();
     let status = res.status();
     let bytes = res.into_body().collect().await.unwrap().to_bytes();
-    (status, serde_json::from_slice(&bytes).unwrap_or(Value::Null))
+    (
+        status,
+        serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+    )
 }
 
 fn report_body(handle: &str, image_hash: &str) -> Value {
@@ -92,12 +109,30 @@ fn report_body(handle: &str, image_hash: &str) -> Value {
 }
 
 /// Creates a report as `reporter` and returns (report_id, job_id).
-async fn create_report(app: &Router, st: &AppState, reporter: Uuid, handle: &str, hash: &str) -> (Uuid, Uuid) {
+async fn create_report(
+    app: &Router,
+    st: &AppState,
+    reporter: Uuid,
+    handle: &str,
+    hash: &str,
+) -> (Uuid, Uuid) {
     create_report_with(app, st, reporter, report_body(handle, hash)).await
 }
 
-async fn create_report_with(app: &Router, st: &AppState, reporter: Uuid, body: Value) -> (Uuid, Uuid) {
-    let (code, r) = call(app, Method::POST, "/reports", &bearer(reporter, Role::Member), Some(body)).await;
+async fn create_report_with(
+    app: &Router,
+    st: &AppState,
+    reporter: Uuid,
+    body: Value,
+) -> (Uuid, Uuid) {
+    let (code, r) = call(
+        app,
+        Method::POST,
+        "/reports",
+        &bearer(reporter, Role::Member),
+        Some(body),
+    )
+    .await;
     assert_eq!(code, StatusCode::CREATED, "{r}");
     let report_id: Uuid = r["report_id"].as_str().unwrap().parse().unwrap();
     let job_id: Uuid = sqlx::query_scalar("SELECT id FROM evaluation_jobs WHERE report_id = $1")
@@ -109,14 +144,21 @@ async fn create_report_with(app: &Router, st: &AppState, reporter: Uuid, body: V
 }
 
 async fn job_status(pool: &PgPool, job: Uuid) -> String {
-    sqlx::query_scalar("SELECT status FROM evaluation_jobs WHERE id = $1").bind(job).fetch_one(pool).await.unwrap()
+    sqlx::query_scalar("SELECT status FROM evaluation_jobs WHERE id = $1")
+        .bind(job)
+        .fetch_one(pool)
+        .await
+        .unwrap()
 }
 
 #[sqlx::test(migrations = "./migrations")]
 async fn seeded_rules_match_the_engine(pool: PgPool) {
     db::seed_rules(&pool).await.unwrap();
     db::seed_rules(&pool).await.unwrap(); // idempotent
-    let n: i64 = sqlx::query_scalar("SELECT count(*) FROM detection_rules").fetch_one(&pool).await.unwrap();
+    let n: i64 = sqlx::query_scalar("SELECT count(*) FROM detection_rules")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
     assert_eq!(n as usize, persona_guard::detection::RULE_SPECS.len());
 }
 
@@ -124,26 +166,45 @@ async fn seeded_rules_match_the_engine(pool: PgPool) {
 async fn report_is_queued_then_assessed_with_audit_trail(pool: PgPool) {
     let (st, app) = setup(pool).await;
     let reporter = Uuid::new_v4();
-    let (report_id, job) = create_report(&app, &st, reporter, "@fake_recruiter", "aaaa0000aaaa0000").await;
+    let (report_id, job) =
+        create_report(&app, &st, reporter, "@fake_recruiter", "aaaa0000aaaa0000").await;
 
     // Created in the same transaction as the report, not yet processed.
     assert_eq!(job_status(&st.pool, job).await, "PENDING");
-    assert_eq!(queue::latest_status(&st.pool, report_id).await.unwrap(), Some(queue::JobStatus::Pending));
+    assert_eq!(
+        queue::latest_status(&st.pool, report_id).await.unwrap(),
+        Some(queue::JobStatus::Pending)
+    );
 
-    assert!(queue::run_one(&st).await.unwrap(), "a job should have been claimed");
+    assert!(
+        queue::run_one(&st).await.unwrap(),
+        "a job should have been claimed"
+    );
     assert_eq!(job_status(&st.pool, job).await, "DONE");
-    assert!(!queue::run_one(&st).await.unwrap(), "queue should now be empty");
+    assert!(
+        !queue::run_one(&st).await.unwrap(),
+        "queue should now be empty"
+    );
 
-    let (code, r) = call(&app, Method::GET, &format!("/reports/{report_id}"), &bearer(reporter, Role::Member), None).await;
+    let (code, r) = call(
+        &app,
+        Method::GET,
+        &format!("/reports/{report_id}"),
+        &bearer(reporter, Role::Member),
+        None,
+    )
+    .await;
     assert_eq!(code, StatusCode::OK);
     assert_eq!(r["assessment_status"], "DONE");
     assert!(r["assessment"]["score"].as_f64().unwrap() > 0.0);
 
-    let audited: i64 = sqlx::query_scalar("SELECT count(*) FROM audit_logs WHERE action = 'ASSESS_REPORT' AND target_id = $1")
-        .bind(report_id)
-        .fetch_one(&st.pool)
-        .await
-        .unwrap();
+    let audited: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM audit_logs WHERE action = 'ASSESS_REPORT' AND target_id = $1",
+    )
+    .bind(report_id)
+    .fetch_one(&st.pool)
+    .await
+    .unwrap();
     assert_eq!(audited, 1);
 }
 
@@ -152,7 +213,14 @@ async fn concurrent_workers_never_evaluate_a_report_twice(pool: PgPool) {
     let (st, app) = setup(pool).await;
     const N: usize = 24;
     for i in 0..N {
-        create_report(&app, &st, Uuid::new_v4(), &format!("@acct_{i}"), &format!("{i:016x}")).await;
+        create_report(
+            &app,
+            &st,
+            Uuid::new_v4(),
+            &format!("@acct_{i}"),
+            &format!("{i:016x}"),
+        )
+        .await;
     }
 
     let mut workers = Vec::new();
@@ -172,11 +240,21 @@ async fn concurrent_workers_never_evaluate_a_report_twice(pool: PgPool) {
     }
     assert_eq!(total, N, "every job handled exactly once across workers");
 
-    let assessed: i64 = sqlx::query_scalar("SELECT count(DISTINCT report_id) FROM assessments").fetch_one(&st.pool).await.unwrap();
-    let rows: i64 = sqlx::query_scalar("SELECT count(*) FROM assessments").fetch_one(&st.pool).await.unwrap();
+    let assessed: i64 = sqlx::query_scalar("SELECT count(DISTINCT report_id) FROM assessments")
+        .fetch_one(&st.pool)
+        .await
+        .unwrap();
+    let rows: i64 = sqlx::query_scalar("SELECT count(*) FROM assessments")
+        .fetch_one(&st.pool)
+        .await
+        .unwrap();
     assert_eq!(assessed as usize, N);
     assert_eq!(rows as usize, N, "no duplicate assessments");
-    let done: i64 = sqlx::query_scalar("SELECT count(*) FROM evaluation_jobs WHERE status = 'DONE'").fetch_one(&st.pool).await.unwrap();
+    let done: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM evaluation_jobs WHERE status = 'DONE'")
+            .fetch_one(&st.pool)
+            .await
+            .unwrap();
     assert_eq!(done as usize, N);
 }
 
@@ -184,13 +262,24 @@ async fn concurrent_workers_never_evaluate_a_report_twice(pool: PgPool) {
 async fn failures_back_off_then_fail_permanently_and_admin_can_retry(pool: PgPool) {
     let (st, app) = setup(pool).await;
     let (_, job) = create_report(&app, &st, Uuid::new_v4(), "@flaky", "bbbb1111bbbb1111").await;
-    sqlx::query("UPDATE evaluation_jobs SET max_attempts = 2 WHERE id = $1").bind(job).execute(&st.pool).await.unwrap();
+    sqlx::query("UPDATE evaluation_jobs SET max_attempts = 2 WHERE id = $1")
+        .bind(job)
+        .execute(&st.pool)
+        .await
+        .unwrap();
 
     // Break evaluation: the rules table disappears.
-    sqlx::query("ALTER TABLE detection_rules RENAME TO detection_rules_broken").execute(&st.pool).await.unwrap();
+    sqlx::query("ALTER TABLE detection_rules RENAME TO detection_rules_broken")
+        .execute(&st.pool)
+        .await
+        .unwrap();
 
     assert!(queue::run_one(&st).await.unwrap());
-    assert_eq!(job_status(&st.pool, job).await, "PENDING", "first failure is retried");
+    assert_eq!(
+        job_status(&st.pool, job).await,
+        "PENDING",
+        "first failure is retried"
+    );
     let (attempts, err, wait): (i32, Option<String>, f64) = sqlx::query_as(
         "SELECT attempts, last_error, extract(epoch FROM (run_after - now()))::float8 FROM evaluation_jobs WHERE id = $1",
     )
@@ -204,17 +293,43 @@ async fn failures_back_off_then_fail_permanently_and_admin_can_retry(pool: PgPoo
     assert!(!queue::run_one(&st).await.unwrap(), "job is not due yet");
 
     // Backoff elapsed -> second failure exhausts max_attempts.
-    sqlx::query("UPDATE evaluation_jobs SET run_after = now() WHERE id = $1").bind(job).execute(&st.pool).await.unwrap();
+    sqlx::query("UPDATE evaluation_jobs SET run_after = now() WHERE id = $1")
+        .bind(job)
+        .execute(&st.pool)
+        .await
+        .unwrap();
     assert!(queue::run_one(&st).await.unwrap());
     assert_eq!(job_status(&st.pool, job).await, "FAILED");
-    let finished: bool = sqlx::query_scalar("SELECT finished_at IS NOT NULL FROM evaluation_jobs WHERE id = $1").bind(job).fetch_one(&st.pool).await.unwrap();
+    let finished: bool =
+        sqlx::query_scalar("SELECT finished_at IS NOT NULL FROM evaluation_jobs WHERE id = $1")
+            .bind(job)
+            .fetch_one(&st.pool)
+            .await
+            .unwrap();
     assert!(finished);
 
     // Repair the cause; only an admin may requeue.
-    sqlx::query("ALTER TABLE detection_rules_broken RENAME TO detection_rules").execute(&st.pool).await.unwrap();
-    let (code, _) = call(&app, Method::POST, &format!("/jobs/{job}/retry"), &bearer(Uuid::new_v4(), Role::Analyst), None).await;
+    sqlx::query("ALTER TABLE detection_rules_broken RENAME TO detection_rules")
+        .execute(&st.pool)
+        .await
+        .unwrap();
+    let (code, _) = call(
+        &app,
+        Method::POST,
+        &format!("/jobs/{job}/retry"),
+        &bearer(Uuid::new_v4(), Role::Analyst),
+        None,
+    )
+    .await;
     assert_eq!(code, StatusCode::FORBIDDEN);
-    let (code, body) = call(&app, Method::POST, &format!("/jobs/{job}/retry"), &bearer(Uuid::new_v4(), Role::Admin), None).await;
+    let (code, body) = call(
+        &app,
+        Method::POST,
+        &format!("/jobs/{job}/retry"),
+        &bearer(Uuid::new_v4(), Role::Admin),
+        None,
+    )
+    .await;
     assert!(code.is_success(), "{code} {body}");
     assert_eq!(job_status(&st.pool, job).await, "PENDING");
 
@@ -235,8 +350,15 @@ async fn stale_running_jobs_are_reclaimed_but_fresh_ones_are_not(pool: PgPool) {
         .bind(fresh).execute(&st.pool).await.unwrap();
 
     assert!(queue::run_one(&st).await.unwrap());
-    assert_eq!(job_status(&st.pool, stale).await, "DONE", "dead worker's job is taken over");
-    assert!(!queue::run_one(&st).await.unwrap(), "a live lease must not be stolen");
+    assert_eq!(
+        job_status(&st.pool, stale).await,
+        "DONE",
+        "dead worker's job is taken over"
+    );
+    assert!(
+        !queue::run_one(&st).await.unwrap(),
+        "a live lease must not be stolen"
+    );
     assert_eq!(job_status(&st.pool, fresh).await, "RUNNING");
 }
 
@@ -248,21 +370,40 @@ async fn retention_purges_raw_text_but_keeps_assessments(pool: PgPool) {
     queue::run_one(&st).await.unwrap();
 
     let text = "Hello there I really liked your recent open source work and would love to discuss a paid contract opportunity with you this week";
-    let (code, r) = call(&app, Method::POST, &format!("/reports/{report_id}/messages"), &bearer(reporter, Role::Member),
-        Some(json!({"direction": "INBOUND", "body": text}))).await;
+    let (code, r) = call(
+        &app,
+        Method::POST,
+        &format!("/reports/{report_id}/messages"),
+        &bearer(reporter, Role::Member),
+        Some(json!({"direction": "INBOUND", "body": text})),
+    )
+    .await;
     assert!(code.is_success(), "{code} {r}");
 
     // Nothing is expired yet.
     assert_eq!(retention::purge_expired(&st.pool).await.unwrap(), (0, 0));
 
-    sqlx::query("UPDATE report_messages SET retention_until = now() - interval '1 day'").execute(&st.pool).await.unwrap();
-    sqlx::query("UPDATE account_snapshots SET retention_until = now() - interval '1 day'").execute(&st.pool).await.unwrap();
+    sqlx::query("UPDATE report_messages SET retention_until = now() - interval '1 day'")
+        .execute(&st.pool)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE account_snapshots SET retention_until = now() - interval '1 day'")
+        .execute(&st.pool)
+        .await
+        .unwrap();
     let (messages, snapshots) = retention::purge_expired(&st.pool).await.unwrap();
     assert_eq!((messages, snapshots), (1, 1));
 
-    let left: i64 = sqlx::query_scalar("SELECT count(*) FROM report_messages").fetch_one(&st.pool).await.unwrap();
+    let left: i64 = sqlx::query_scalar("SELECT count(*) FROM report_messages")
+        .fetch_one(&st.pool)
+        .await
+        .unwrap();
     assert_eq!(left, 0);
-    let kept: i64 = sqlx::query_scalar("SELECT count(*) FROM assessments WHERE report_id = $1").bind(report_id).fetch_one(&st.pool).await.unwrap();
+    let kept: i64 = sqlx::query_scalar("SELECT count(*) FROM assessments WHERE report_id = $1")
+        .bind(report_id)
+        .fetch_one(&st.pool)
+        .await
+        .unwrap();
     assert_eq!(kept, 1, "assessment history survives the purge");
 }
 
@@ -273,13 +414,15 @@ async fn reports_sharing_a_profile_image_are_clustered(pool: PgPool) {
     // The twins differ in company and creation date so only the shared image can link them.
     let mut twin_two = report_body("@twin_two", hash);
     twin_two["snapshot"]["claimed_company"] = json!("OtherCorp");
-    twin_two["snapshot"]["account_created_at"] = json!((chrono::Utc::now() - chrono::Duration::days(200)).to_rfc3339());
+    twin_two["snapshot"]["account_created_at"] =
+        json!((chrono::Utc::now() - chrono::Duration::days(200)).to_rfc3339());
     create_report(&app, &st, Uuid::new_v4(), "@twin_one", hash).await;
     create_report_with(&app, &st, Uuid::new_v4(), twin_two).await;
     // No shared image, company or creation window with either twin.
     let mut unrelated = report_body("@unrelated", "1234123412341234");
     unrelated["snapshot"]["claimed_company"] = json!("ThirdCorp");
-    unrelated["snapshot"]["account_created_at"] = json!((chrono::Utc::now() - chrono::Duration::days(400)).to_rfc3339());
+    unrelated["snapshot"]["account_created_at"] =
+        json!((chrono::Utc::now() - chrono::Duration::days(400)).to_rfc3339());
     create_report_with(&app, &st, Uuid::new_v4(), unrelated).await;
     while queue::run_one(&st).await.unwrap() {}
 
@@ -289,7 +432,11 @@ async fn reports_sharing_a_profile_image_are_clustered(pool: PgPool) {
     .fetch_all(&st.pool)
     .await
     .unwrap();
-    assert_eq!(sizes, vec![2], "exactly one cluster, containing the two accounts with the same image");
+    assert_eq!(
+        sizes,
+        vec![2],
+        "exactly one cluster, containing the two accounts with the same image"
+    );
 }
 
 #[sqlx::test(migrations = "./migrations")]
@@ -301,8 +448,14 @@ async fn queued_evaluation_measures_account_age_at_the_reported_first_contact(po
     let signals_of = |report_id: Uuid| {
         let app = app.clone();
         async move {
-            let (code, r) =
-                call(&app, Method::GET, &format!("/reports/{report_id}"), &bearer(reporter, Role::Member), None).await;
+            let (code, r) = call(
+                &app,
+                Method::GET,
+                &format!("/reports/{report_id}"),
+                &bearer(reporter, Role::Member),
+                None,
+            )
+            .await;
             assert_eq!(code, StatusCode::OK, "{r}");
             r["assessment"]["signals"]
                 .as_array()
@@ -315,19 +468,25 @@ async fn queued_evaluation_measures_account_age_at_the_reported_first_contact(po
 
     // Account created 130 days ago, first contact 5 days after that, reported "today".
     let mut with_contact = report_body("@made_for_the_job", "0a0a0a0a0a0a0a0a");
-    with_contact["snapshot"]["account_created_at"] = json!((now - chrono::Duration::days(130)).to_rfc3339());
+    with_contact["snapshot"]["account_created_at"] =
+        json!((now - chrono::Duration::days(130)).to_rfc3339());
     with_contact["first_contact_at"] = json!((now - chrono::Duration::days(125)).to_rfc3339());
     let (with_id, _) = create_report_with(&app, &st, reporter, with_contact).await;
 
     // Same account data but no contact time: it can only be judged as of today (130 days old).
     let mut without_contact = report_body("@made_for_the_job_2", "0b0b0b0b0b0b0b0b");
-    without_contact["snapshot"]["account_created_at"] = json!((now - chrono::Duration::days(130)).to_rfc3339());
+    without_contact["snapshot"]["account_created_at"] =
+        json!((now - chrono::Duration::days(130)).to_rfc3339());
     let (without_id, _) = create_report_with(&app, &st, reporter, without_contact).await;
 
     while queue::run_one(&st).await.unwrap() {}
 
-    assert!(signals_of(with_id).await.contains(&"META_NEW_ACCOUNT".to_string()));
-    assert!(!signals_of(without_id).await.contains(&"META_NEW_ACCOUNT".to_string()));
+    assert!(signals_of(with_id)
+        .await
+        .contains(&"META_NEW_ACCOUNT".to_string()));
+    assert!(!signals_of(without_id)
+        .await
+        .contains(&"META_NEW_ACCOUNT".to_string()));
 }
 
 #[sqlx::test(migrations = "./migrations")]
@@ -348,29 +507,78 @@ async fn ioc_evasions_are_caught_end_to_end(pool: PgPool) {
         b["urls"] = json!([url]);
         b
     };
-    let dotted = create_report_with(&app, &st, reporter, report_with_url("@dot", "https://verifyid.example./x")).await.0;
-    let homograph = create_report_with(&app, &st, reporter, report_with_url("@idn", "https://v\u{0435}rifyid.example/x")).await.0;
-    let combo = create_report_with(&app, &st, reporter, report_with_url("@combo", "https://verifyid-login.example/x")).await.0;
-    let clean = create_report_with(&app, &st, reporter, report_with_url("@clean", "https://weather.example/x")).await.0;
+    let dotted = create_report_with(
+        &app,
+        &st,
+        reporter,
+        report_with_url("@dot", "https://verifyid.example./x"),
+    )
+    .await
+    .0;
+    let homograph = create_report_with(
+        &app,
+        &st,
+        reporter,
+        report_with_url("@idn", "https://v\u{0435}rifyid.example/x"),
+    )
+    .await
+    .0;
+    let combo = create_report_with(
+        &app,
+        &st,
+        reporter,
+        report_with_url("@combo", "https://verifyid-login.example/x"),
+    )
+    .await
+    .0;
+    let clean = create_report_with(
+        &app,
+        &st,
+        reporter,
+        report_with_url("@clean", "https://weather.example/x"),
+    )
+    .await
+    .0;
     while queue::run_one(&st).await.unwrap() {}
 
     let assessment = |id: Uuid| {
         let app = app.clone();
         async move {
-            let (code, r) = call(&app, Method::GET, &format!("/reports/{id}"), &bearer(reporter, Role::Member), None).await;
+            let (code, r) = call(
+                &app,
+                Method::GET,
+                &format!("/reports/{id}"),
+                &bearer(reporter, Role::Member),
+                None,
+            )
+            .await;
             assert_eq!(code, StatusCode::OK, "{r}");
-            let rules: Vec<String> = r["assessment"]["signals"].as_array().unwrap().iter()
-                .map(|s| s["rule"].as_str().unwrap().to_string()).collect();
-            (r["assessment"]["level"].as_str().unwrap().to_string(), rules)
+            let rules: Vec<String> = r["assessment"]["signals"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|s| s["rule"].as_str().unwrap().to_string())
+                .collect();
+            (
+                r["assessment"]["level"].as_str().unwrap().to_string(),
+                rules,
+            )
         }
     };
 
     let (level, rules) = assessment(dotted).await;
-    assert_eq!(level, "CRITICAL", "a trailing dot must not dodge the exact IOC match: {rules:?}");
+    assert_eq!(
+        level, "CRITICAL",
+        "a trailing dot must not dodge the exact IOC match: {rules:?}"
+    );
     assert!(rules.contains(&"IOC_DOMAIN_MATCH".to_string()));
 
     let (level, rules) = assessment(homograph).await;
-    assert_eq!(rules, vec!["IOC_DOMAIN_LOOKALIKE"], "IDN homograph is an imitation, not an exact match");
+    assert_eq!(
+        rules,
+        vec!["IOC_DOMAIN_LOOKALIKE"],
+        "IDN homograph is an imitation, not an exact match"
+    );
     assert_eq!(level, "MEDIUM");
 
     let (level, rules) = assessment(combo).await;
@@ -388,20 +596,53 @@ async fn deactivated_users_are_blocked_and_role_follows_the_token(pool: PgPool) 
     let user = Uuid::new_v4();
 
     // First request provisions the user.
-    let (code, _) = call(&app, Method::GET, "/reports", &bearer(user, Role::Member), None).await;
+    let (code, _) = call(
+        &app,
+        Method::GET,
+        "/reports",
+        &bearer(user, Role::Member),
+        None,
+    )
+    .await;
     assert_eq!(code, StatusCode::OK);
-    let role: String = sqlx::query_scalar("SELECT role::text FROM users WHERE id = $1").bind(user).fetch_one(&pool).await.unwrap();
+    let role: String = sqlx::query_scalar("SELECT role::text FROM users WHERE id = $1")
+        .bind(user)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
     assert_eq!(role, "MEMBER");
 
     // Promotion in the token is synced immediately.
-    let (code, _) = call(&app, Method::GET, "/cases", &bearer(user, Role::Analyst), None).await;
+    let (code, _) = call(
+        &app,
+        Method::GET,
+        "/cases",
+        &bearer(user, Role::Analyst),
+        None,
+    )
+    .await;
     assert_eq!(code, StatusCode::OK);
-    let role: String = sqlx::query_scalar("SELECT role::text FROM users WHERE id = $1").bind(user).fetch_one(&pool).await.unwrap();
+    let role: String = sqlx::query_scalar("SELECT role::text FROM users WHERE id = $1")
+        .bind(user)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
     assert_eq!(role, "ANALYST");
 
     // Blocking the account wins over a still-valid token.
-    sqlx::query("UPDATE users SET is_active = false WHERE id = $1").bind(user).execute(&pool).await.unwrap();
-    let (code, _) = call(&app, Method::GET, "/reports", &bearer(user, Role::Analyst), None).await;
+    sqlx::query("UPDATE users SET is_active = false WHERE id = $1")
+        .bind(user)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let (code, _) = call(
+        &app,
+        Method::GET,
+        "/reports",
+        &bearer(user, Role::Analyst),
+        None,
+    )
+    .await;
     assert_eq!(code, StatusCode::FORBIDDEN);
 }
 
@@ -413,23 +654,50 @@ async fn other_members_cannot_see_a_report_and_ioc_forces_critical(pool: PgPool)
 
     let mut body = report_body("@ioc_target", "9999888877776666");
     body["urls"] = json!(["https://evil-example.test/repo"]);
-    let (code, r) = call(&app, Method::POST, "/reports", &bearer(owner, Role::Member), Some(body)).await;
+    let (code, r) = call(
+        &app,
+        Method::POST,
+        "/reports",
+        &bearer(owner, Role::Member),
+        Some(body),
+    )
+    .await;
     assert_eq!(code, StatusCode::CREATED);
     let report_id = r["report_id"].as_str().unwrap().to_string();
 
-    let (code, _) = call(&app, Method::GET, &format!("/reports/{report_id}"), &bearer(Uuid::new_v4(), Role::Member), None).await;
-    assert_eq!(code, StatusCode::NOT_FOUND, "non-owner members get 404, not 403");
+    let (code, _) = call(
+        &app,
+        Method::GET,
+        &format!("/reports/{report_id}"),
+        &bearer(Uuid::new_v4(), Role::Member),
+        None,
+    )
+    .await;
+    assert_eq!(
+        code,
+        StatusCode::NOT_FOUND,
+        "non-owner members get 404, not 403"
+    );
 
     let (code, b) = call(&app, Method::POST, "/iocs", &bearer(analyst, Role::Analyst),
         Some(json!({"type": "DOMAIN", "value": "Evil-Example.TEST", "source": "it", "confidence": 90}))).await;
     assert!(code.is_success(), "{code} {b}");
 
-    let (code, _) = call(&app, Method::POST, &format!("/reports/{report_id}/reassess"), &bearer(analyst, Role::Analyst), None).await;
+    let (code, _) = call(
+        &app,
+        Method::POST,
+        &format!("/reports/{report_id}/reassess"),
+        &bearer(analyst, Role::Analyst),
+        None,
+    )
+    .await;
     assert!(code.is_success());
-    let level: String = sqlx::query_scalar("SELECT level::text FROM assessments WHERE report_id = $1 ORDER BY created_at DESC LIMIT 1")
-        .bind(report_id.parse::<Uuid>().unwrap())
-        .fetch_one(&st.pool)
-        .await
-        .unwrap();
+    let level: String = sqlx::query_scalar(
+        "SELECT level::text FROM assessments WHERE report_id = $1 ORDER BY created_at DESC LIMIT 1",
+    )
+    .bind(report_id.parse::<Uuid>().unwrap())
+    .fetch_one(&st.pool)
+    .await
+    .unwrap();
     assert_eq!(level, "CRITICAL");
 }

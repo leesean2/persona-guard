@@ -83,7 +83,15 @@ pub async fn get_one(
         })
         .collect::<Result<Vec<_>, _>>()?;
 
-    db::audit(&st.pool, claims.sub, "VIEW_CLUSTER", "cluster", Some(id), json!({})).await;
+    db::audit(
+        &st.pool,
+        claims.sub,
+        "VIEW_CLUSTER",
+        "cluster",
+        Some(id),
+        json!({}),
+    )
+    .await;
     Ok(Json(json!({
         "id": id,
         "label": c.try_get::<Option<String>, _>("label")?,

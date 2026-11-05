@@ -11,8 +11,9 @@
 use super::normalize::latin_lookalike;
 
 /// Second-level labels that, under a two-letter country code, form a public suffix (`co.kr`).
-const SECOND_LEVEL: &[&str] =
-    &["co", "com", "net", "org", "ac", "go", "or", "ne", "gov", "edu", "gob", "ltd"];
+const SECOND_LEVEL: &[&str] = &[
+    "co", "com", "net", "org", "ac", "go", "or", "ne", "gov", "edu", "gob", "ltd",
+];
 
 /// Names this short or shorter are never matched by "identical name, other suffix"/"embedded".
 const MIN_EXACT_NAME_LEN: usize = 5;
@@ -65,7 +66,11 @@ pub struct Params {
 /// `xn--vil-qdd.example` becomes `еvil.example` (Cyrillic е).
 pub fn display_host(host: &str) -> String {
     let (decoded, result) = idna::domain_to_unicode(host);
-    let s = if result.is_ok() { decoded } else { host.to_string() };
+    let s = if result.is_ok() {
+        decoded
+    } else {
+        host.to_string()
+    };
     s.trim_end_matches('.').to_lowercase()
 }
 
@@ -85,7 +90,8 @@ pub fn split_registrable(host: &str) -> Option<Registrable> {
     if n < 2 {
         return None;
     }
-    let two_part = n >= 3 && labels[n - 1].chars().count() == 2 && SECOND_LEVEL.contains(&labels[n - 2]);
+    let two_part =
+        n >= 3 && labels[n - 1].chars().count() == 2 && SECOND_LEVEL.contains(&labels[n - 2]);
     let suffix_len = if two_part { 2 } else { 1 };
     let name_idx = n - suffix_len - 1;
     Some(Registrable {
@@ -111,7 +117,10 @@ fn skeleton(name: &str) -> String {
             other => other,
         })
         .collect();
-    single.replace("rn", "m").replace("vv", "w").replace("cl", "d")
+    single
+        .replace("rn", "m")
+        .replace("vv", "w")
+        .replace("cl", "d")
 }
 
 /// Optimal-string-alignment distance: insert, delete, substitute, or swap two neighbours.
@@ -127,7 +136,9 @@ fn edit_distance(a: &str, b: &str) -> usize {
     for i in 1..=a.len() {
         for j in 1..=b.len() {
             let cost = usize::from(a[i - 1] != b[j - 1]);
-            d[i][j] = (d[i - 1][j] + 1).min(d[i][j - 1] + 1).min(d[i - 1][j - 1] + cost);
+            d[i][j] = (d[i - 1][j] + 1)
+                .min(d[i][j - 1] + 1)
+                .min(d[i - 1][j - 1] + cost);
             if i > 1 && j > 1 && a[i - 1] == b[j - 2] && a[i - 2] == b[j - 1] {
                 d[i][j] = d[i][j].min(d[i - 2][j - 2] + 1);
             }
@@ -168,7 +179,10 @@ pub fn classify(host: &str, ioc: &str, p: &Params) -> Option<Kind> {
 mod tests {
     use super::*;
 
-    const P: Params = Params { max_distance: 1, min_len: 6 };
+    const P: Params = Params {
+        max_distance: 1,
+        min_len: 6,
+    };
 
     fn kind(host: &str, ioc: &str) -> Option<Kind> {
         classify(&display_host(host), &display_host(ioc), &P)
@@ -176,20 +190,41 @@ mod tests {
 
     #[test]
     fn confusable_characters_are_folded() {
-        assert_eq!(kind("micros0ft.com", "microsoft.com"), Some(Kind::Confusable));
-        assert_eq!(kind("rnicrosoft.com", "microsoft.com"), Some(Kind::Confusable));
-        assert_eq!(kind("micro-soft.net", "microsoft.com"), Some(Kind::Confusable));
+        assert_eq!(
+            kind("micros0ft.com", "microsoft.com"),
+            Some(Kind::Confusable)
+        );
+        assert_eq!(
+            kind("rnicrosoft.com", "microsoft.com"),
+            Some(Kind::Confusable)
+        );
+        assert_eq!(
+            kind("micro-soft.net", "microsoft.com"),
+            Some(Kind::Confusable)
+        );
         assert_eq!(kind("paypa1.com", "paypal.com"), Some(Kind::Confusable));
         // Cyrillic е arrives as punycode in a URL host; it must be decoded before comparing.
-        assert_eq!(kind("xn--vil-qdd.example", "evil.example"), Some(Kind::Confusable));
+        assert_eq!(
+            kind("xn--vil-qdd.example", "evil.example"),
+            Some(Kind::Confusable)
+        );
         assert_eq!(display_host("xn--vil-qdd.example"), "\u{0435}vil.example");
     }
 
     #[test]
     fn small_edits_are_caught_on_longer_names() {
-        assert_eq!(kind("mircosoft.com", "microsoft.com"), Some(Kind::EditDistance)); // swap
-        assert_eq!(kind("microsof.com", "microsoft.com"), Some(Kind::EditDistance)); // delete
-        assert_eq!(kind("microsooft.com", "microsoft.com"), Some(Kind::EditDistance)); // insert
+        assert_eq!(
+            kind("mircosoft.com", "microsoft.com"),
+            Some(Kind::EditDistance)
+        ); // swap
+        assert_eq!(
+            kind("microsof.com", "microsoft.com"),
+            Some(Kind::EditDistance)
+        ); // delete
+        assert_eq!(
+            kind("microsooft.com", "microsoft.com"),
+            Some(Kind::EditDistance)
+        ); // insert
     }
 
     #[test]
@@ -201,9 +236,18 @@ mod tests {
 
     #[test]
     fn same_name_other_suffix_and_embedded_forms() {
-        assert_eq!(kind("secure-login.net", "secure-login.com"), Some(Kind::TldSwap));
-        assert_eq!(kind("verifyid-login.net", "verifyid.example"), Some(Kind::EmbeddedLabel));
-        assert_eq!(kind("login-verifyid.net", "verifyid.example"), Some(Kind::EmbeddedLabel));
+        assert_eq!(
+            kind("secure-login.net", "secure-login.com"),
+            Some(Kind::TldSwap)
+        );
+        assert_eq!(
+            kind("verifyid-login.net", "verifyid.example"),
+            Some(Kind::EmbeddedLabel)
+        );
+        assert_eq!(
+            kind("login-verifyid.net", "verifyid.example"),
+            Some(Kind::EmbeddedLabel)
+        );
         assert_eq!(
             kind("verifyid.example.attacker.net", "verifyid.example"),
             Some(Kind::EmbeddedSubdomain)
@@ -226,9 +270,15 @@ mod tests {
     #[test]
     fn registrable_split_knows_two_part_suffixes() {
         let r = split_registrable("files.evil.co.kr").unwrap();
-        assert_eq!((r.prefix.as_str(), r.name.as_str(), r.suffix.as_str()), ("files", "evil", "co.kr"));
+        assert_eq!(
+            (r.prefix.as_str(), r.name.as_str(), r.suffix.as_str()),
+            ("files", "evil", "co.kr")
+        );
         let r = split_registrable("a.b.evil.example").unwrap();
-        assert_eq!((r.prefix.as_str(), r.name.as_str(), r.suffix.as_str()), ("a.b", "evil", "example"));
+        assert_eq!(
+            (r.prefix.as_str(), r.name.as_str(), r.suffix.as_str()),
+            ("a.b", "evil", "example")
+        );
         assert!(split_registrable("localhost").is_none());
     }
 

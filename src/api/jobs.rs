@@ -17,15 +17,20 @@ pub async fn stats(
     Auth(claims): Auth,
 ) -> Result<Json<Value>, AppError> {
     claims.role.require(Role::Analyst)?;
-    let counts = sqlx::query("SELECT status AS k, count(*)::bigint AS n FROM evaluation_jobs GROUP BY status")
-        .fetch_all(&st.pool)
-        .await?;
+    let counts = sqlx::query(
+        "SELECT status AS k, count(*)::bigint AS n FROM evaluation_jobs GROUP BY status",
+    )
+    .fetch_all(&st.pool)
+    .await?;
     let mut by_status = Map::new();
     for s in ["PENDING", "RUNNING", "DONE", "FAILED"] {
         by_status.insert(s.to_string(), json!(0));
     }
     for r in &counts {
-        by_status.insert(r.try_get::<String, _>("k")?, json!(r.try_get::<i64, _>("n")?));
+        by_status.insert(
+            r.try_get::<String, _>("k")?,
+            json!(r.try_get::<i64, _>("n")?),
+        );
     }
     let row = sqlx::query(
         "SELECT extract(epoch FROM now() - min(created_at))::float8 AS oldest,
@@ -35,16 +40,20 @@ pub async fn stats(
     )
     .fetch_one(&st.pool)
     .await?;
-    let alert_counts =
-        sqlx::query("SELECT status AS k, count(*)::bigint AS n FROM alert_deliveries GROUP BY status")
-            .fetch_all(&st.pool)
-            .await?;
+    let alert_counts = sqlx::query(
+        "SELECT status AS k, count(*)::bigint AS n FROM alert_deliveries GROUP BY status",
+    )
+    .fetch_all(&st.pool)
+    .await?;
     let mut alerts = Map::new();
     for s in ["PENDING", "RUNNING", "DONE", "FAILED"] {
         alerts.insert(s.to_string(), json!(0));
     }
     for r in &alert_counts {
-        alerts.insert(r.try_get::<String, _>("k")?, json!(r.try_get::<i64, _>("n")?));
+        alerts.insert(
+            r.try_get::<String, _>("k")?,
+            json!(r.try_get::<i64, _>("n")?),
+        );
     }
     Ok(Json(json!({
         "by_status": by_status,
@@ -67,7 +76,10 @@ pub async fn list(
     Query(p): Query<ListParams>,
 ) -> Result<Json<Value>, AppError> {
     claims.role.require(Role::Admin)?;
-    if p.status.as_deref().is_some_and(|s| JobStatus::parse(s).is_none()) {
+    if p.status
+        .as_deref()
+        .is_some_and(|s| JobStatus::parse(s).is_none())
+    {
         return Err(AppError::bad_request("unknown status"));
     }
     let rows = sqlx::query(
@@ -119,6 +131,14 @@ pub async fn retry(
     .await?
     .ok_or(AppError::NotFound)?;
     st.queue_wake.notify_one();
-    db::audit(&st.pool, claims.sub, "RETRY_JOB", "report", Some(report_id), json!({ "job_id": id })).await;
+    db::audit(
+        &st.pool,
+        claims.sub,
+        "RETRY_JOB",
+        "report",
+        Some(report_id),
+        json!({ "job_id": id }),
+    )
+    .await;
     Ok(Json(json!({ "id": id, "status": "PENDING" })))
 }

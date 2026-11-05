@@ -53,7 +53,10 @@ async fn call(req: Request<Body>) -> (StatusCode, Value) {
     let res = app().oneshot(req).await.unwrap();
     let status = res.status();
     let bytes = res.into_body().collect().await.unwrap().to_bytes();
-    (status, serde_json::from_slice(&bytes).unwrap_or(Value::Null))
+    (
+        status,
+        serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+    )
 }
 
 fn get(path: &str, auth: Option<String>) -> Request<Body> {
@@ -125,18 +128,58 @@ async fn new_endpoints_enforce_roles_before_touching_the_database() {
     let id = Uuid::new_v4();
     let cases: Vec<(&str, String, Role, &str)> = vec![
         ("GET", format!("/api/v1/cases/{id}"), Role::Member, "{}"),
-        ("PATCH", format!("/api/v1/cases/{id}"), Role::Member, r#"{"status":"IN_REVIEW"}"#),
-        ("POST", format!("/api/v1/cases/{id}/comments"), Role::Member, r#"{"body":"hi"}"#),
-        ("POST", format!("/api/v1/reports/{id}/reassess"), Role::Member, "{}"),
+        (
+            "PATCH",
+            format!("/api/v1/cases/{id}"),
+            Role::Member,
+            r#"{"status":"IN_REVIEW"}"#,
+        ),
+        (
+            "POST",
+            format!("/api/v1/cases/{id}/comments"),
+            Role::Member,
+            r#"{"body":"hi"}"#,
+        ),
+        (
+            "POST",
+            format!("/api/v1/reports/{id}/reassess"),
+            Role::Member,
+            "{}",
+        ),
         ("GET", "/api/v1/iocs".into(), Role::Member, "{}"),
-        ("POST", "/api/v1/iocs".into(), Role::Member, r#"{"type":"DOMAIN","value":"a.test","source":"s"}"#),
-        ("POST", "/api/v1/iocs/import".into(), Role::Analyst, r#"{"items":[]}"#),
-        ("GET", "/api/v1/stats/top-signals".into(), Role::Member, "{}"),
+        (
+            "POST",
+            "/api/v1/iocs".into(),
+            Role::Member,
+            r#"{"type":"DOMAIN","value":"a.test","source":"s"}"#,
+        ),
+        (
+            "POST",
+            "/api/v1/iocs/import".into(),
+            Role::Analyst,
+            r#"{"items":[]}"#,
+        ),
+        (
+            "GET",
+            "/api/v1/stats/top-signals".into(),
+            Role::Member,
+            "{}",
+        ),
         ("GET", "/api/v1/audit-logs".into(), Role::Analyst, "{}"),
-        ("POST", "/api/v1/rules/simulate".into(), Role::Member, r#"{"overrides":{"REQ_CHANNEL_MOVE":{"weight":5}}}"#),
+        (
+            "POST",
+            "/api/v1/rules/simulate".into(),
+            Role::Member,
+            r#"{"overrides":{"REQ_CHANNEL_MOVE":{"weight":5}}}"#,
+        ),
         ("GET", "/api/v1/stats/queue".into(), Role::Member, "{}"),
         ("GET", "/api/v1/jobs".into(), Role::Analyst, "{}"),
-        ("POST", format!("/api/v1/jobs/{id}/retry"), Role::Analyst, "{}"),
+        (
+            "POST",
+            format!("/api/v1/jobs/{id}/retry"),
+            Role::Analyst,
+            "{}",
+        ),
         ("GET", "/api/v1/clusters".into(), Role::Member, "{}"),
         ("GET", format!("/api/v1/clusters/{id}"), Role::Member, "{}"),
     ];
@@ -151,17 +194,67 @@ async fn new_endpoints_validate_input_before_touching_the_database() {
     let id = Uuid::new_v4();
     let bad: Vec<(&str, String, Role, &str)> = vec![
         // closing must go through the verdict endpoint
-        ("PATCH", format!("/api/v1/cases/{id}"), Role::Analyst, r#"{"status":"CLOSED"}"#),
+        (
+            "PATCH",
+            format!("/api/v1/cases/{id}"),
+            Role::Analyst,
+            r#"{"status":"CLOSED"}"#,
+        ),
         ("PATCH", format!("/api/v1/cases/{id}"), Role::Analyst, "{}"),
-        ("POST", format!("/api/v1/cases/{id}/comments"), Role::Analyst, r#"{"body":"  "}"#),
-        ("POST", format!("/api/v1/reports/{id}/messages"), Role::Member, r#"{"direction":"SIDEWAYS","body":"x"}"#),
-        ("POST", "/api/v1/iocs".into(), Role::Analyst, r#"{"type":"DOMAIN","value":"localhost","source":"s"}"#),
-        ("POST", "/api/v1/iocs".into(), Role::Analyst, r#"{"type":"FILE_HASH","value":"zz","source":"s"}"#),
-        ("POST", "/api/v1/iocs/import".into(), Role::Admin, r#"{"items":[]}"#),
-        ("POST", "/api/v1/rules/simulate".into(), Role::Analyst, r#"{"overrides":{}}"#),
-        ("POST", "/api/v1/rules/simulate".into(), Role::Analyst, r#"{"overrides":{"NOPE":{"weight":5}}}"#),
-        ("POST", "/api/v1/rules/simulate".into(), Role::Analyst, r#"{"overrides":{"REQ_CHANNEL_MOVE":{"weight":500}}}"#),
-        ("POST", "/api/v1/rules/simulate".into(), Role::Analyst, r#"{"overrides":{"REQ_CHANNEL_MOVE":{"params":[1]}}}"#),
+        (
+            "POST",
+            format!("/api/v1/cases/{id}/comments"),
+            Role::Analyst,
+            r#"{"body":"  "}"#,
+        ),
+        (
+            "POST",
+            format!("/api/v1/reports/{id}/messages"),
+            Role::Member,
+            r#"{"direction":"SIDEWAYS","body":"x"}"#,
+        ),
+        (
+            "POST",
+            "/api/v1/iocs".into(),
+            Role::Analyst,
+            r#"{"type":"DOMAIN","value":"localhost","source":"s"}"#,
+        ),
+        (
+            "POST",
+            "/api/v1/iocs".into(),
+            Role::Analyst,
+            r#"{"type":"FILE_HASH","value":"zz","source":"s"}"#,
+        ),
+        (
+            "POST",
+            "/api/v1/iocs/import".into(),
+            Role::Admin,
+            r#"{"items":[]}"#,
+        ),
+        (
+            "POST",
+            "/api/v1/rules/simulate".into(),
+            Role::Analyst,
+            r#"{"overrides":{}}"#,
+        ),
+        (
+            "POST",
+            "/api/v1/rules/simulate".into(),
+            Role::Analyst,
+            r#"{"overrides":{"NOPE":{"weight":5}}}"#,
+        ),
+        (
+            "POST",
+            "/api/v1/rules/simulate".into(),
+            Role::Analyst,
+            r#"{"overrides":{"REQ_CHANNEL_MOVE":{"weight":500}}}"#,
+        ),
+        (
+            "POST",
+            "/api/v1/rules/simulate".into(),
+            Role::Analyst,
+            r#"{"overrides":{"REQ_CHANNEL_MOVE":{"params":[1]}}}"#,
+        ),
     ];
     for (method, path, role, body) in bad {
         let (status, resp) = call(json_req(method, &path, bearer(role), body)).await;
@@ -172,11 +265,21 @@ async fn new_endpoints_validate_input_before_touching_the_database() {
 #[tokio::test]
 async fn report_input_is_validated_before_touching_the_database() {
     let body = r#"{"platform":"LINKEDIN","handle":"  ","channel":"LINKEDIN","summary":"x"}"#;
-    let (status, body) = call(post_json("/api/v1/reports", Some(bearer(Role::Member)), body)).await;
+    let (status, body) = call(post_json(
+        "/api/v1/reports",
+        Some(bearer(Role::Member)),
+        body,
+    ))
+    .await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert_eq!(body["error"]["code"], "BAD_REQUEST");
 
     let body = r#"{"platform":"LINKEDIN","handle":"h","channel":"LINKEDIN","summary":"x","urls":["a","b","c","d","e","f","g","h","i","j","k","l","m","n","o","p","q","r","s","t","u"]}"#;
-    let (status, _) = call(post_json("/api/v1/reports", Some(bearer(Role::Member)), body)).await;
+    let (status, _) = call(post_json(
+        "/api/v1/reports",
+        Some(bearer(Role::Member)),
+        body,
+    ))
+    .await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
 }

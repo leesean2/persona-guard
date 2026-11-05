@@ -39,7 +39,10 @@ pub fn reason_for(kinds: &BTreeSet<String>, members: usize) -> String {
 /// Returns the cluster id when the account is (now) linked to at least one other account.
 pub async fn refresh(pool: &PgPool, account_id: Uuid) -> Result<Option<Uuid>, sqlx::Error> {
     let mut tx = pool.begin().await?;
-    sqlx::query("SELECT pg_advisory_xact_lock($1)").bind(LOCK_KEY).execute(&mut *tx).await?;
+    sqlx::query("SELECT pg_advisory_xact_lock($1)")
+        .bind(LOCK_KEY)
+        .execute(&mut *tx)
+        .await?;
 
     let snap = sqlx::query(
         "SELECT profile_image_hash, claimed_company, account_created_at
@@ -48,14 +51,15 @@ pub async fn refresh(pool: &PgPool, account_id: Uuid) -> Result<Option<Uuid>, sq
     .bind(account_id)
     .fetch_optional(&mut *tx)
     .await?;
-    let (image, company, created): (Option<String>, Option<String>, Option<DateTime<Utc>>) = match &snap {
-        Some(r) => (
-            r.try_get("profile_image_hash")?,
-            r.try_get("claimed_company")?,
-            r.try_get("account_created_at")?,
-        ),
-        None => (None, None, None),
-    };
+    let (image, company, created): (Option<String>, Option<String>, Option<DateTime<Utc>>) =
+        match &snap {
+            Some(r) => (
+                r.try_get("profile_image_hash")?,
+                r.try_get("claimed_company")?,
+                r.try_get("account_created_at")?,
+            ),
+            None => (None, None, None),
+        };
 
     // other account -> set of link kinds
     let mut links: BTreeMap<Uuid, BTreeSet<&'static str>> = BTreeMap::new();
@@ -81,11 +85,24 @@ pub async fn refresh(pool: &PgPool, account_id: Uuid) -> Result<Option<Uuid>, sq
     .bind(account_id)
     .fetch_all(&mut *tx)
     .await?;
-    for id in db::similar_template_accounts(&mut *tx, account_id, &hashes, text::DEFAULT_MAX_DISTANCE as i32).await? {
+    for id in db::similar_template_accounts(
+        &mut *tx,
+        account_id,
+        &hashes,
+        text::DEFAULT_MAX_DISTANCE as i32,
+    )
+    .await?
+    {
         links.entry(id).or_default().insert(TEXT_TEMPLATE);
     }
 
-    if let (Some(c), Some(at)) = (company.as_deref().map(str::trim).filter(|c| c.chars().count() >= 3), created) {
+    if let (Some(c), Some(at)) = (
+        company
+            .as_deref()
+            .map(str::trim)
+            .filter(|c| c.chars().count() >= 3),
+        created,
+    ) {
         let ids: Vec<Uuid> = sqlx::query_scalar(
             "SELECT DISTINCT account_id FROM account_snapshots
              WHERE lower(claimed_company) = lower($1) AND account_id <> $2
@@ -119,9 +136,11 @@ pub async fn refresh(pool: &PgPool, account_id: Uuid) -> Result<Option<Uuid>, sq
 
     let target = match existing.first() {
         Some(id) => *id,
-        None => sqlx::query_scalar("INSERT INTO clusters (reason) VALUES ('') RETURNING id")
-            .fetch_one(&mut *tx)
-            .await?,
+        None => {
+            sqlx::query_scalar("INSERT INTO clusters (reason) VALUES ('') RETURNING id")
+                .fetch_one(&mut *tx)
+                .await?
+        }
     };
     let others: Vec<Uuid> = existing.iter().skip(1).copied().collect();
     if !others.is_empty() {
@@ -135,7 +154,10 @@ pub async fn refresh(pool: &PgPool, account_id: Uuid) -> Result<Option<Uuid>, sq
         .bind(&others)
         .execute(&mut *tx)
         .await?;
-        sqlx::query("DELETE FROM clusters WHERE id = ANY($1)").bind(&others).execute(&mut *tx).await?;
+        sqlx::query("DELETE FROM clusters WHERE id = ANY($1)")
+            .bind(&others)
+            .execute(&mut *tx)
+            .await?;
     }
 
     // Evidence is a flat {KIND: true} object so repeated upserts merge with jsonb `||`.
@@ -152,10 +174,11 @@ pub async fn refresh(pool: &PgPool, account_id: Uuid) -> Result<Option<Uuid>, sq
     .bind(target)
     .fetch_all(&mut *tx)
     .await?;
-    let members: i64 = sqlx::query_scalar("SELECT count(*) FROM cluster_members WHERE cluster_id = $1")
-        .bind(target)
-        .fetch_one(&mut *tx)
-        .await?;
+    let members: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM cluster_members WHERE cluster_id = $1")
+            .bind(target)
+            .fetch_one(&mut *tx)
+            .await?;
     sqlx::query("UPDATE clusters SET reason = $2 WHERE id = $1")
         .bind(target)
         .bind(reason_for(&kinds.into_iter().collect(), members as usize))
@@ -172,7 +195,10 @@ async fn upsert_member(
     account: Uuid,
     kinds: BTreeSet<&str>,
 ) -> Result<(), sqlx::Error> {
-    let evidence: Value = kinds.into_iter().map(|k| (k.to_string(), json!(true))).collect();
+    let evidence: Value = kinds
+        .into_iter()
+        .map(|k| (k.to_string(), json!(true)))
+        .collect();
     sqlx::query(
         "INSERT INTO cluster_members (cluster_id, account_id, link_evidence) VALUES ($1, $2, $3)
          ON CONFLICT (cluster_id, account_id)
@@ -199,8 +225,15 @@ mod tests {
 
     #[test]
     fn reason_lists_every_link_kind() {
-        let kinds: BTreeSet<String> = [IMAGE_HASH, TEXT_TEMPLATE].iter().map(|s| s.to_string()).collect();
+        let kinds: BTreeSet<String> = [IMAGE_HASH, TEXT_TEMPLATE]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
         let r = reason_for(&kinds, 3);
-        assert!(r.contains("3개") && r.contains("동일 프로필 이미지") && r.contains("동일 메시지 템플릿"));
+        assert!(
+            r.contains("3개")
+                && r.contains("동일 프로필 이미지")
+                && r.contains("동일 메시지 템플릿")
+        );
     }
 }

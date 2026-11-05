@@ -55,7 +55,10 @@ impl Sink {
 
 async fn receive(State(s): State<Sink>, headers: HeaderMap, Json(body): Json<Value>) -> StatusCode {
     s.hits.lock().unwrap().push(Received {
-        idempotency_key: headers.get("idempotency-key").and_then(|v| v.to_str().ok()).map(str::to_string),
+        idempotency_key: headers
+            .get("idempotency-key")
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_string),
         body,
     });
     let code = s.script.lock().unwrap().pop_front().unwrap_or(200);
@@ -66,8 +69,13 @@ async fn receive(State(s): State<Sink>, headers: HeaderMap, Json(body): Json<Val
 
 /// Starts the receiver on a free local port and returns its url.
 async fn spawn_sink(script: &[u16]) -> (String, Sink) {
-    let sink = Sink { script: Arc::new(Mutex::new(script.iter().copied().collect())), ..Default::default() };
-    let app = Router::new().route("/hook", post(receive)).with_state(sink.clone());
+    let sink = Sink {
+        script: Arc::new(Mutex::new(script.iter().copied().collect())),
+        ..Default::default()
+    };
+    let app = Router::new()
+        .route("/hook", post(receive))
+        .with_state(sink.clone());
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     tokio::spawn(async move {
@@ -105,20 +113,40 @@ fn bearer(sub: Uuid, role: Role) -> String {
         email: Some(format!("{sub}@example.com")),
         name: Some("tester".into()),
     };
-    let t = encode(&Header::default(), &claims, &EncodingKey::from_secret(SECRET.as_bytes())).unwrap();
+    let t = encode(
+        &Header::default(),
+        &claims,
+        &EncodingKey::from_secret(SECRET.as_bytes()),
+    )
+    .unwrap();
     format!("Bearer {t}")
 }
 
-async fn call(app: &Router, method: Method, path: &str, auth: &str, body: Option<Value>) -> (StatusCode, Value) {
-    let b = Request::builder().method(method).uri(format!("/api/v1{path}")).header(header::AUTHORIZATION, auth);
+async fn call(
+    app: &Router,
+    method: Method,
+    path: &str,
+    auth: &str,
+    body: Option<Value>,
+) -> (StatusCode, Value) {
+    let b = Request::builder()
+        .method(method)
+        .uri(format!("/api/v1{path}"))
+        .header(header::AUTHORIZATION, auth);
     let req = match body {
-        Some(v) => b.header(header::CONTENT_TYPE, "application/json").body(Body::from(v.to_string())).unwrap(),
+        Some(v) => b
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(v.to_string()))
+            .unwrap(),
         None => b.body(Body::empty()).unwrap(),
     };
     let res = app.clone().oneshot(req).await.unwrap();
     let status = res.status();
     let bytes = res.into_body().collect().await.unwrap().to_bytes();
-    (status, serde_json::from_slice(&bytes).unwrap_or(Value::Null))
+    (
+        status,
+        serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+    )
 }
 
 /// A report that scores CRITICAL (many request-type signals on a brand-new, senior-claiming account).
@@ -149,7 +177,14 @@ fn calm_report(handle: &str) -> Value {
 }
 
 async fn file_report(app: &Router, body: Value) -> Uuid {
-    let (code, r) = call(app, Method::POST, "/reports", &bearer(Uuid::new_v4(), Role::Member), Some(body)).await;
+    let (code, r) = call(
+        app,
+        Method::POST,
+        "/reports",
+        &bearer(Uuid::new_v4(), Role::Member),
+        Some(body),
+    )
+    .await;
     assert_eq!(code, StatusCode::CREATED, "{r}");
     r["report_id"].as_str().unwrap().parse().unwrap()
 }
@@ -177,9 +212,16 @@ async fn alerts(pool: &PgPool) -> Vec<AlertRow> {
     .await
     .unwrap();
     rows.into_iter()
-        .map(|(id, status, attempts, last_error, last_status, due_in_secs)| AlertRow {
-            id, status, attempts, last_error, last_status, due_in_secs,
-        })
+        .map(
+            |(id, status, attempts, last_error, last_status, due_in_secs)| AlertRow {
+                id,
+                status,
+                attempts,
+                last_error,
+                last_status,
+                due_in_secs,
+            },
+        )
         .collect()
 }
 
@@ -204,7 +246,11 @@ async fn count(pool: &PgPool, sql: &str) -> i64 {
 /// Polls until `sql` returns true (or fails the test after 10 seconds).
 async fn wait_until(pool: &PgPool, sql: &str) {
     for _ in 0..500 {
-        if sqlx::query_scalar::<_, bool>(sql).fetch_one(pool).await.unwrap() {
+        if sqlx::query_scalar::<_, bool>(sql)
+            .fetch_one(pool)
+            .await
+            .unwrap()
+        {
             return;
         }
         tokio::time::sleep(Duration::from_millis(20)).await;
@@ -220,7 +266,10 @@ async fn high_risk_alert_is_queued_with_the_assessment_and_delivered_once(pool: 
     let (st, app) = setup(pool, Some(url)).await;
     let report_id = file_report(&app, risky_report("@deliver", "aaaa000011112222")).await;
 
-    assert!(alerts(&st.pool).await.is_empty(), "nothing is queued before the evaluation");
+    assert!(
+        alerts(&st.pool).await.is_empty(),
+        "nothing is queued before the evaluation"
+    );
     assert!(queue::run_one(&st).await.unwrap());
     let queued = only_alert(&st.pool).await;
     assert_eq!(queued.status, "PENDING");
@@ -228,8 +277,14 @@ async fn high_risk_alert_is_queued_with_the_assessment_and_delivered_once(pool: 
 
     assert!(persona_guard::notify::deliver_one(&st).await.unwrap());
     let done = only_alert(&st.pool).await;
-    assert_eq!((done.status.as_str(), done.attempts, done.last_status), ("DONE", 1, Some(200)));
-    assert!(!persona_guard::notify::deliver_one(&st).await.unwrap(), "nothing left to send");
+    assert_eq!(
+        (done.status.as_str(), done.attempts, done.last_status),
+        ("DONE", 1, Some(200))
+    );
+    assert!(
+        !persona_guard::notify::deliver_one(&st).await.unwrap(),
+        "nothing left to send"
+    );
 
     let hits = sink.hits();
     assert_eq!(hits.len(), 1);
@@ -239,7 +294,10 @@ async fn high_risk_alert_is_queued_with_the_assessment_and_delivered_once(pool: 
     assert_eq!(hits[0].body["report_id"], report_id.to_string());
     assert_eq!(hits[0].body["level"], "CRITICAL");
     for personal in ["handle", "summary", "bio_text", "body"] {
-        assert!(hits[0].body.get(personal).is_none(), "payload must not carry {personal}");
+        assert!(
+            hits[0].body.get(personal).is_none(),
+            "payload must not carry {personal}"
+        );
     }
 }
 
@@ -253,20 +311,36 @@ async fn transient_failures_are_retried_with_backoff_until_delivered(pool: PgPoo
     for (attempt, status) in [(1, 500), (2, 503), (3, 429)] {
         assert!(persona_guard::notify::deliver_one(&st).await.unwrap());
         let a = only_alert(&st.pool).await;
-        assert_eq!((a.status.as_str(), a.attempts, a.last_status), ("PENDING", attempt, Some(status)));
-        assert!(a.last_error.as_deref().unwrap().contains(&status.to_string()));
+        assert_eq!(
+            (a.status.as_str(), a.attempts, a.last_status),
+            ("PENDING", attempt, Some(status))
+        );
+        assert!(a
+            .last_error
+            .as_deref()
+            .unwrap()
+            .contains(&status.to_string()));
         assert!(a.due_in_secs > 0.0, "retry waits for backoff");
-        assert!(!persona_guard::notify::deliver_one(&st).await.unwrap(), "not due yet");
+        assert!(
+            !persona_guard::notify::deliver_one(&st).await.unwrap(),
+            "not due yet"
+        );
         make_due(&st.pool).await;
     }
     assert!(persona_guard::notify::deliver_one(&st).await.unwrap());
     let a = only_alert(&st.pool).await;
-    assert_eq!((a.status.as_str(), a.attempts, a.last_status), ("DONE", 4, Some(200)));
+    assert_eq!(
+        (a.status.as_str(), a.attempts, a.last_status),
+        ("DONE", 4, Some(200))
+    );
     assert!(a.last_error.is_none());
 
     let keys: Vec<_> = sink.hits().into_iter().map(|h| h.idempotency_key).collect();
     assert_eq!(keys.len(), 4);
-    assert!(keys.iter().all(|k| *k == keys[0]), "every attempt reuses one idempotency key");
+    assert!(
+        keys.iter().all(|k| *k == keys[0]),
+        "every attempt reuses one idempotency key"
+    );
 }
 
 #[sqlx::test(migrations = "./migrations")]
@@ -275,7 +349,10 @@ async fn retries_are_bounded(pool: PgPool) {
     let (st, app) = setup(pool, Some(url)).await;
     file_report(&app, risky_report("@always_down", "cccc000011112222")).await;
     queue::run_one(&st).await.unwrap();
-    sqlx::query("UPDATE alert_deliveries SET max_attempts = 3").execute(&st.pool).await.unwrap();
+    sqlx::query("UPDATE alert_deliveries SET max_attempts = 3")
+        .execute(&st.pool)
+        .await
+        .unwrap();
 
     for _ in 0..3 {
         make_due(&st.pool).await;
@@ -284,7 +361,10 @@ async fn retries_are_bounded(pool: PgPool) {
     let a = only_alert(&st.pool).await;
     assert_eq!((a.status.as_str(), a.attempts), ("FAILED", 3));
     make_due(&st.pool).await;
-    assert!(!persona_guard::notify::deliver_one(&st).await.unwrap(), "FAILED is final");
+    assert!(
+        !persona_guard::notify::deliver_one(&st).await.unwrap(),
+        "FAILED is final"
+    );
     assert_eq!(sink.count(), 3);
 }
 
@@ -297,34 +377,94 @@ async fn configuration_errors_fail_at_once_and_an_admin_can_resend(pool: PgPool)
 
     assert!(persona_guard::notify::deliver_one(&st).await.unwrap());
     let a = only_alert(&st.pool).await;
-    assert_eq!((a.status.as_str(), a.attempts, a.last_status), ("FAILED", 1, Some(404)), "404 is not retried");
+    assert_eq!(
+        (a.status.as_str(), a.attempts, a.last_status),
+        ("FAILED", 1, Some(404)),
+        "404 is not retried"
+    );
 
     // Operators can see it...
-    let (code, list) = call(&app, Method::GET, "/alerts?status=FAILED", &bearer(Uuid::new_v4(), Role::Admin), None).await;
+    let (code, list) = call(
+        &app,
+        Method::GET,
+        "/alerts?status=FAILED",
+        &bearer(Uuid::new_v4(), Role::Admin),
+        None,
+    )
+    .await;
     assert_eq!(code, StatusCode::OK);
     assert_eq!(list["items"][0]["id"], a.id.to_string());
-    let (code, _) = call(&app, Method::GET, "/alerts", &bearer(Uuid::new_v4(), Role::Analyst), None).await;
+    let (code, _) = call(
+        &app,
+        Method::GET,
+        "/alerts",
+        &bearer(Uuid::new_v4(), Role::Analyst),
+        None,
+    )
+    .await;
     assert_eq!(code, StatusCode::FORBIDDEN);
 
     // ...and, once the receiver is fixed, resend it. Only admins may.
     let path = format!("/alerts/{}/retry", a.id);
-    let (code, _) = call(&app, Method::POST, &path, &bearer(Uuid::new_v4(), Role::Analyst), None).await;
+    let (code, _) = call(
+        &app,
+        Method::POST,
+        &path,
+        &bearer(Uuid::new_v4(), Role::Analyst),
+        None,
+    )
+    .await;
     assert_eq!(code, StatusCode::FORBIDDEN);
-    let (code, _) = call(&app, Method::POST, &path, &bearer(Uuid::new_v4(), Role::Admin), None).await;
+    let (code, _) = call(
+        &app,
+        Method::POST,
+        &path,
+        &bearer(Uuid::new_v4(), Role::Admin),
+        None,
+    )
+    .await;
     assert_eq!(code, StatusCode::OK);
-    let (code, _) = call(&app, Method::POST, &path, &bearer(Uuid::new_v4(), Role::Admin), None).await;
-    assert_eq!(code, StatusCode::NOT_FOUND, "only FAILED deliveries can be resent");
+    let (code, _) = call(
+        &app,
+        Method::POST,
+        &path,
+        &bearer(Uuid::new_v4(), Role::Admin),
+        None,
+    )
+    .await;
+    assert_eq!(
+        code,
+        StatusCode::NOT_FOUND,
+        "only FAILED deliveries can be resent"
+    );
 
     assert!(persona_guard::notify::deliver_one(&st).await.unwrap());
     let a2 = only_alert(&st.pool).await;
     assert_eq!((a2.id, a2.status.as_str(), a2.attempts), (a.id, "DONE", 1));
     let hits = sink.hits();
     assert_eq!(hits.len(), 2);
-    assert_eq!(hits[0].idempotency_key, hits[1].idempotency_key, "a resend is the same alert");
+    assert_eq!(
+        hits[0].idempotency_key, hits[1].idempotency_key,
+        "a resend is the same alert"
+    );
 
-    let (_, stats) = call(&app, Method::GET, "/stats/queue", &bearer(Uuid::new_v4(), Role::Analyst), None).await;
+    let (_, stats) = call(
+        &app,
+        Method::GET,
+        "/stats/queue",
+        &bearer(Uuid::new_v4(), Role::Analyst),
+        None,
+    )
+    .await;
     assert_eq!(stats["alerts_by_status"]["DONE"], 1);
-    assert_eq!(count(&st.pool, "SELECT count(*) FROM audit_logs WHERE action = 'RETRY_ALERT'").await, 1);
+    assert_eq!(
+        count(
+            &st.pool,
+            "SELECT count(*) FROM audit_logs WHERE action = 'RETRY_ALERT'"
+        )
+        .await,
+        1
+    );
 }
 
 #[sqlx::test(migrations = "./migrations")]
@@ -336,7 +476,10 @@ async fn an_unreachable_webhook_is_retried_and_its_secret_url_never_logged(pool:
     queue::run_one(&st).await.unwrap();
 
     let job: String = sqlx::query_scalar("SELECT status FROM evaluation_jobs WHERE report_id = $1")
-        .bind(report_id).fetch_one(&st.pool).await.unwrap();
+        .bind(report_id)
+        .fetch_one(&st.pool)
+        .await
+        .unwrap();
     assert_eq!(job, "DONE", "a broken webhook never fails the evaluation");
 
     assert!(persona_guard::notify::deliver_one(&st).await.unwrap());
@@ -344,7 +487,10 @@ async fn an_unreachable_webhook_is_retried_and_its_secret_url_never_logged(pool:
     assert_eq!((a.status.as_str(), a.last_status), ("PENDING", None));
     let err = a.last_error.unwrap();
     assert!(err.starts_with("request failed"), "{err}");
-    assert!(!err.contains("SECRETTOKEN123") && !err.contains("/services/"), "url leaked: {err}");
+    assert!(
+        !err.contains("SECRETTOKEN123") && !err.contains("/services/"),
+        "url leaked: {err}"
+    );
 }
 
 #[sqlx::test(migrations = "./migrations")]
@@ -358,7 +504,10 @@ async fn low_risk_reports_and_missing_webhooks_queue_nothing(pool: PgPool) {
     let (st2, app2) = setup(pool, None).await;
     file_report(&app2, risky_report("@no_hook", "ffff000011112222")).await;
     queue::run_one(&st2).await.unwrap();
-    assert!(alerts(&st2.pool).await.is_empty(), "no webhook configured, nothing to queue");
+    assert!(
+        alerts(&st2.pool).await.is_empty(),
+        "no webhook configured, nothing to queue"
+    );
     assert!(!persona_guard::notify::deliver_one(&st2).await.unwrap());
     assert_eq!(sink.count(), 0);
 }
@@ -378,10 +527,16 @@ async fn a_dead_deliverers_alert_is_reclaimed_but_a_live_one_is_left_alone(pool:
         .bind(live).execute(&st.pool).await.unwrap();
 
     assert!(persona_guard::notify::deliver_one(&st).await.unwrap());
-    assert!(!persona_guard::notify::deliver_one(&st).await.unwrap(), "a live lease is not stolen");
+    assert!(
+        !persona_guard::notify::deliver_one(&st).await.unwrap(),
+        "a live lease is not stolen"
+    );
     let rows = alerts(&st.pool).await;
     let by_id = |id| rows.iter().find(|r| r.id == id).unwrap();
-    assert_eq!((by_id(dead).status.as_str(), by_id(dead).attempts), ("DONE", 2));
+    assert_eq!(
+        (by_id(dead).status.as_str(), by_id(dead).attempts),
+        ("DONE", 2)
+    );
     assert_eq!(by_id(live).status, "RUNNING");
     assert_eq!(sink.count(), 1);
 }
@@ -410,7 +565,11 @@ async fn finished_alerts_are_purged_after_their_keep_period_and_open_ones_never(
     let (url, _sink) = spawn_sink(&[]).await;
     let (st, app) = setup(pool.clone(), Some(url)).await;
     for i in 0..7 {
-        file_report(&app, risky_report(&format!("@purge_{i}"), &format!("{:016x}", 0x7000 + i))).await;
+        file_report(
+            &app,
+            risky_report(&format!("@purge_{i}"), &format!("{:016x}", 0x7000 + i)),
+        )
+        .await;
     }
     while queue::run_one(&st).await.unwrap() {}
     let ids: Vec<Uuid> = alerts(&pool).await.into_iter().map(|a| a.id).collect();
@@ -418,12 +577,12 @@ async fn finished_alerts_are_purged_after_their_keep_period_and_open_ones_never(
 
     // (status, finished this many days ago or NULL, expected to survive)
     let cases: [(&str, Option<i32>, bool); 7] = [
-        ("DONE", Some(31), false),   // delivered, past 30 days
-        ("DONE", Some(29), true),    // delivered, still within 30 days
-        ("FAILED", Some(91), false), // failed, past 90 days
-        ("FAILED", Some(60), true),  // failed, admin still has time to resend
-        ("PENDING", None, true),     // waiting for a retry: never purged...
-        ("RUNNING", None, true),     // ...nor one in flight
+        ("DONE", Some(31), false),    // delivered, past 30 days
+        ("DONE", Some(29), true),     // delivered, still within 30 days
+        ("FAILED", Some(91), false),  // failed, past 90 days
+        ("FAILED", Some(60), true),   // failed, admin still has time to resend
+        ("PENDING", None, true),      // waiting for a retry: never purged...
+        ("RUNNING", None, true),      // ...nor one in flight
         ("PENDING", Some(400), true), // even with a stale finished_at left behind by a resend
     ];
     for (id, (status, days, _)) in ids.iter().zip(cases.iter()) {
@@ -441,12 +600,27 @@ async fn finished_alerts_are_purged_after_their_keep_period_and_open_ones_never(
         .unwrap();
     }
 
-    assert_eq!(persona_guard::retention::purge_finished_alerts(&pool).await.unwrap(), 2);
+    assert_eq!(
+        persona_guard::retention::purge_finished_alerts(&pool)
+            .await
+            .unwrap(),
+        2
+    );
     let left: Vec<Uuid> = alerts(&pool).await.into_iter().map(|a| a.id).collect();
     for (id, (status, days, keep)) in ids.iter().zip(cases.iter()) {
-        assert_eq!(left.contains(id), *keep, "{status} finished {days:?} days ago");
+        assert_eq!(
+            left.contains(id),
+            *keep,
+            "{status} finished {days:?} days ago"
+        );
     }
-    assert_eq!(persona_guard::retention::purge_finished_alerts(&pool).await.unwrap(), 0, "idempotent");
+    assert_eq!(
+        persona_guard::retention::purge_finished_alerts(&pool)
+            .await
+            .unwrap(),
+        0,
+        "idempotent"
+    );
     // Assessments are untouched by alert cleanup.
     assert_eq!(count(&pool, "SELECT count(*) FROM assessments").await, 7);
 }
@@ -475,7 +649,10 @@ async fn an_evaluation_that_lost_its_lease_discards_its_result_and_its_alert(poo
     // Evaluation reads the rule table right after claiming; an exclusive lock on it parks the
     // worker at exactly that point.
     let mut gate = pool.begin().await.unwrap();
-    sqlx::query("LOCK TABLE detection_rules IN ACCESS EXCLUSIVE MODE").execute(&mut *gate).await.unwrap();
+    sqlx::query("LOCK TABLE detection_rules IN ACCESS EXCLUSIVE MODE")
+        .execute(&mut *gate)
+        .await
+        .unwrap();
     let st1 = st.clone();
     let worker1 = tokio::spawn(async move { queue::run_one(&st1).await });
     wait_until(&pool, &job_is("status = 'RUNNING' AND attempts = 1")).await;
@@ -487,8 +664,16 @@ async fn an_evaluation_that_lost_its_lease_discards_its_result_and_its_alert(poo
     gate.commit().await.unwrap(); // only worker 1 is waiting; it runs to completion now
     assert!(worker1.await.unwrap().unwrap());
 
-    assert_eq!(count(&pool, &q("assessments")).await, 0, "the stale worker's assessment was rolled back");
-    assert_eq!(count(&pool, &q("alert_deliveries")).await, 0, "it queued no alert");
+    assert_eq!(
+        count(&pool, &q("assessments")).await,
+        0,
+        "the stale worker's assessment was rolled back"
+    );
+    assert_eq!(
+        count(&pool, &q("alert_deliveries")).await,
+        0,
+        "it queued no alert"
+    );
     assert_eq!(count(&pool, &audits).await, 0, "and logged no assessment");
     assert!(
         count(&pool, &format!("SELECT count(*) FROM evaluation_jobs WHERE report_id = '{report_id}' AND status = 'RUNNING' AND attempts = 2")).await == 1,
@@ -496,8 +681,13 @@ async fn an_evaluation_that_lost_its_lease_discards_its_result_and_its_alert(poo
     );
 
     // The new owner dies too; the next worker reclaims and finishes. Exactly one of everything.
-    sqlx::query("UPDATE evaluation_jobs SET locked_at = now() - interval '10 minutes' WHERE report_id = $1")
-        .bind(report_id).execute(&pool).await.unwrap();
+    sqlx::query(
+        "UPDATE evaluation_jobs SET locked_at = now() - interval '10 minutes' WHERE report_id = $1",
+    )
+    .bind(report_id)
+    .execute(&pool)
+    .await
+    .unwrap();
     assert!(queue::run_one(&st).await.unwrap());
     wait_until(&pool, &job_is("status = 'DONE' AND attempts = 3")).await;
     assert_eq!(count(&pool, &q("assessments")).await, 1);
@@ -525,26 +715,41 @@ async fn a_deliverer_that_lost_its_lease_leaves_the_row_to_its_new_owner(pool: P
         }
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
-    assert_eq!(sink.count(), 1, "the request reached the receiver, which is still answering");
+    assert_eq!(
+        sink.count(),
+        1,
+        "the request reached the receiver, which is still answering"
+    );
 
     // Another deliverer takes the row over while the first request is in flight.
     sqlx::query("UPDATE alert_deliveries SET locked_at = now(), attempts = attempts + 1")
-        .execute(&pool).await.unwrap();
+        .execute(&pool)
+        .await
+        .unwrap();
     assert!(deliverer1.await.unwrap().unwrap());
 
     let a = only_alert(&pool).await;
-    assert_eq!((a.status.as_str(), a.attempts), ("RUNNING", 2), "the stale deliverer did not mark it DONE");
+    assert_eq!(
+        (a.status.as_str(), a.attempts),
+        ("RUNNING", 2),
+        "the stale deliverer did not mark it DONE"
+    );
     assert_eq!(a.last_status, None);
 
     // Its owner dies; the row is reclaimed and sent again with the same key.
     *sink.delay.lock().unwrap() = Duration::ZERO;
     sqlx::query("UPDATE alert_deliveries SET locked_at = now() - interval '10 minutes'")
-        .execute(&pool).await.unwrap();
+        .execute(&pool)
+        .await
+        .unwrap();
     assert!(persona_guard::notify::deliver_one(&st).await.unwrap());
     assert_eq!(only_alert(&pool).await.status, "DONE");
     let hits = sink.hits();
     assert_eq!(hits.len(), 2, "at least once: the receiver saw it twice");
-    assert_eq!(hits[0].idempotency_key, hits[1].idempotency_key, "and can de-duplicate on the key");
+    assert_eq!(
+        hits[0].idempotency_key, hits[1].idempotency_key,
+        "and can de-duplicate on the key"
+    );
 }
 
 #[sqlx::test(migrations = "./migrations")]
@@ -557,7 +762,13 @@ async fn a_crash_looping_evaluation_is_failed_instead_of_retried_forever(pool: P
     assert!(queue::run_one(&st).await.unwrap());
     let (status, err): (String, Option<String>) =
         sqlx::query_as("SELECT status, last_error FROM evaluation_jobs WHERE report_id = $1")
-            .bind(report_id).fetch_one(&st.pool).await.unwrap();
-    assert_eq!((status.as_str(), err.as_deref()), ("FAILED", Some("exceeded max attempts")));
+            .bind(report_id)
+            .fetch_one(&st.pool)
+            .await
+            .unwrap();
+    assert_eq!(
+        (status.as_str(), err.as_deref()),
+        ("FAILED", Some("exceeded max attempts"))
+    );
     assert_eq!(count(&st.pool, "SELECT count(*) FROM assessments").await, 0);
 }

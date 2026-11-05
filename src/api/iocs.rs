@@ -58,7 +58,9 @@ pub fn normalize_ioc(kind: &str, value: &str) -> Result<String, AppError> {
         "FILE_HASH" => {
             let h = v.to_lowercase();
             if ![32, 40, 64].contains(&h.len()) || !h.chars().all(|c| c.is_ascii_hexdigit()) {
-                return Err(AppError::bad_request("file hash must be md5, sha1 or sha256 hex"));
+                return Err(AppError::bad_request(
+                    "file hash must be md5, sha1 or sha256 hex",
+                ));
             }
             Ok(h)
         }
@@ -76,7 +78,9 @@ fn validate(i: &IocInput) -> Result<String, AppError> {
         return Err(AppError::bad_request("source must be 1-300 characters"));
     }
     if i.confidence.is_some_and(|c| !(0..=100).contains(&c)) {
-        return Err(AppError::bad_request("confidence must be between 0 and 100"));
+        return Err(AppError::bad_request(
+            "confidence must be between 0 and 100",
+        ));
     }
     normalize_ioc(&i.kind, &i.value)
 }
@@ -144,7 +148,15 @@ pub async fn list(
             }))
         })
         .collect::<Result<Vec<_>, _>>()?;
-    db::audit(&st.pool, claims.sub, "LIST_IOCS", "ioc", None, json!({ "count": items.len() })).await;
+    db::audit(
+        &st.pool,
+        claims.sub,
+        "LIST_IOCS",
+        "ioc",
+        None,
+        json!({ "count": items.len() }),
+    )
+    .await;
     Ok(Json(json!({ "items": items })))
 }
 
@@ -166,7 +178,10 @@ pub async fn create(
         json!({ "type": body.kind, "source": body.source.trim() }),
     )
     .await;
-    Ok((StatusCode::CREATED, Json(json!({ "id": id, "type": body.kind, "value": value }))))
+    Ok((
+        StatusCode::CREATED,
+        Json(json!({ "id": id, "type": body.kind, "value": value })),
+    ))
 }
 
 #[derive(Deserialize)]
@@ -183,7 +198,9 @@ pub async fn import(
 ) -> Result<Json<Value>, AppError> {
     claims.role.require(Role::Admin)?;
     if body.items.is_empty() || body.items.len() > MAX_IMPORT {
-        return Err(AppError::bad_request(format!("items must contain 1-{MAX_IMPORT} entries")));
+        return Err(AppError::bad_request(format!(
+            "items must contain 1-{MAX_IMPORT} entries"
+        )));
     }
     let mut prepared = Vec::with_capacity(body.items.len());
     for (idx, item) in body.items.iter().enumerate() {
@@ -200,7 +217,15 @@ pub async fn import(
     }
     tx.commit().await?;
 
-    db::audit(&st.pool, claims.sub, "IMPORT_IOCS", "ioc", None, json!({ "count": prepared.len() })).await;
+    db::audit(
+        &st.pool,
+        claims.sub,
+        "IMPORT_IOCS",
+        "ioc",
+        None,
+        json!({ "count": prepared.len() }),
+    )
+    .await;
     Ok(Json(json!({ "imported": prepared.len() })))
 }
 
@@ -210,7 +235,10 @@ mod tests {
 
     #[test]
     fn domains_are_reduced_to_lowercase_hosts() {
-        assert_eq!(normalize_ioc("DOMAIN", "https://Evil.Example.com/path").unwrap(), "evil.example.com");
+        assert_eq!(
+            normalize_ioc("DOMAIN", "https://Evil.Example.com/path").unwrap(),
+            "evil.example.com"
+        );
         assert_eq!(normalize_ioc("DOMAIN", "*.evil.test").unwrap(), "evil.test");
         assert!(normalize_ioc("DOMAIN", "localhost").is_err());
     }
@@ -220,7 +248,10 @@ mod tests {
         assert!(normalize_ioc("FILE_HASH", "zz").is_err());
         let sha256 = "A".repeat(64);
         assert_eq!(normalize_ioc("FILE_HASH", &sha256).unwrap(), "a".repeat(64));
-        assert_eq!(normalize_ioc("HANDLE", " @Fake-Recruiter/ ").unwrap(), "fake-recruiter");
+        assert_eq!(
+            normalize_ioc("HANDLE", " @Fake-Recruiter/ ").unwrap(),
+            "fake-recruiter"
+        );
         assert!(normalize_ioc("NOPE", "x").is_err());
     }
 }

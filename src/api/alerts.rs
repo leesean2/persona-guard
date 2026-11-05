@@ -25,7 +25,10 @@ pub async fn list(
     Query(p): Query<ListParams>,
 ) -> Result<Json<Value>, AppError> {
     claims.role.require(Role::Admin)?;
-    if p.status.as_deref().is_some_and(|s| JobStatus::parse(s).is_none()) {
+    if p.status
+        .as_deref()
+        .is_some_and(|s| JobStatus::parse(s).is_none())
+    {
         return Err(AppError::bad_request("unknown status"));
     }
     let rows = sqlx::query(
@@ -79,6 +82,14 @@ pub async fn retry(
     .fetch_optional(&st.pool)
     .await?
     .ok_or(AppError::NotFound)?;
-    db::audit(&st.pool, claims.sub, "RETRY_ALERT", "report", Some(report_id), json!({ "alert_id": id })).await;
+    db::audit(
+        &st.pool,
+        claims.sub,
+        "RETRY_ALERT",
+        "report",
+        Some(report_id),
+        json!({ "alert_id": id }),
+    )
+    .await;
     Ok(Json(json!({ "id": id, "status": "PENDING" })))
 }

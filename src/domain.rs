@@ -167,9 +167,17 @@ pub fn normalize_handle(handle: &str) -> String {
 
 pub fn extract_urls(text: &str) -> Vec<String> {
     let is_wrapper = |c: char| matches!(c, '(' | '[' | '<' | '"' | '\'');
-    let is_trailing = |c: char| matches!(c, '.' | ',' | ';' | ':' | '!' | '?' | ')' | ']' | '>' | '"' | '\'');
+    let is_trailing = |c: char| {
+        matches!(
+            c,
+            '.' | ',' | ';' | ':' | '!' | '?' | ')' | ']' | '>' | '"' | '\''
+        )
+    };
     text.split_whitespace()
-        .map(|t| t.trim_start_matches(is_wrapper).trim_end_matches(is_trailing))
+        .map(|t| {
+            t.trim_start_matches(is_wrapper)
+                .trim_end_matches(is_trailing)
+        })
         .filter(|t| t.starts_with("http://") || t.starts_with("https://"))
         .map(str::to_string)
         .collect()
@@ -192,7 +200,12 @@ mod tests {
 
     #[test]
     fn enums_round_trip() {
-        for l in [RiskLevel::Low, RiskLevel::Medium, RiskLevel::High, RiskLevel::Critical] {
+        for l in [
+            RiskLevel::Low,
+            RiskLevel::Medium,
+            RiskLevel::High,
+            RiskLevel::Critical,
+        ] {
             assert_eq!(RiskLevel::parse(l.as_str()), Some(l));
         }
         assert!(RiskLevel::Critical > RiskLevel::High);

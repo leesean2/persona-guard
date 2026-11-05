@@ -52,10 +52,15 @@ pub fn recommended_actions<'a>(
         out.push("받은 파일·저장소를 업무 기기에서 실행하거나 설치하지 마세요.".to_string());
     }
     if has("IOC_DOMAIN_MATCH") || has("IOC_HANDLE_MATCH") {
-        out.push("알려진 위협 지표와 일치합니다. 링크를 열지 말고 즉시 보안팀에 알리세요.".to_string());
+        out.push(
+            "알려진 위협 지표와 일치합니다. 링크를 열지 말고 즉시 보안팀에 알리세요.".to_string(),
+        );
     }
     if has("REQ_CHANNEL_MOVE") || has("REQ_VIDEO_AVOID") {
-        out.push("처음 대화한 채널이 아닌 별도 경로(공식 회사 메일·전화)로 상대 신원을 재확인하세요.".to_string());
+        out.push(
+            "처음 대화한 채널이 아닌 별도 경로(공식 회사 메일·전화)로 상대 신원을 재확인하세요."
+                .to_string(),
+        );
     }
     if level >= RiskLevel::High {
         out.push("대화 기록과 링크를 보존한 채 보안팀 검토를 기다리세요.".to_string());
@@ -63,7 +68,9 @@ pub fn recommended_actions<'a>(
         out.push("파일·링크 요청이 있으면 응하기 전에 보안팀에 문의하세요.".to_string());
     }
     if out.is_empty() {
-        out.push("현재 뚜렷한 위험 신호는 없습니다. 이상한 요청이 이어지면 다시 신고하세요.".to_string());
+        out.push(
+            "현재 뚜렷한 위험 신호는 없습니다. 이상한 요청이 이어지면 다시 신고하세요.".to_string(),
+        );
     }
     out
 }

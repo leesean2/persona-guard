@@ -9,9 +9,24 @@ use super::{host_of, Hit, Rule, RuleConfig, RuleContext};
 /// be flagged just because the attacker copied its name. Analysts can add more through the rule's
 /// `allow_domains` parameter.
 const WELL_KNOWN: &[&str] = &[
-    "github.com", "gitlab.com", "bitbucket.org", "google.com", "microsoft.com", "apple.com",
-    "amazon.com", "slack.com", "notion.so", "dropbox.com", "docker.com", "npmjs.com",
-    "linkedin.com", "x.com", "twitter.com", "facebook.com", "kakao.com", "naver.com",
+    "github.com",
+    "gitlab.com",
+    "bitbucket.org",
+    "google.com",
+    "microsoft.com",
+    "apple.com",
+    "amazon.com",
+    "slack.com",
+    "notion.so",
+    "dropbox.com",
+    "docker.com",
+    "npmjs.com",
+    "linkedin.com",
+    "x.com",
+    "twitter.com",
+    "facebook.com",
+    "kakao.com",
+    "naver.com",
 ];
 
 /// At most this many resemblances are listed in the evidence.
@@ -19,7 +34,11 @@ const MAX_REPORTED: usize = 5;
 
 fn is_allowed(host: &str, extra: &[String]) -> bool {
     let under = |d: &str| host == d || host.ends_with(&format!(".{d}"));
-    WELL_KNOWN.iter().chain(TRUSTED_HOSTS.iter()).any(|d| under(d)) || extra.iter().any(|d| under(d))
+    WELL_KNOWN
+        .iter()
+        .chain(TRUSTED_HOSTS.iter())
+        .any(|d| under(d))
+        || extra.iter().any(|d| under(d))
 }
 
 pub struct DomainMatch;
@@ -80,8 +99,9 @@ impl Rule for DomainLookalike {
 
         let mut found: Vec<(String, String, Kind)> = Vec::new();
         for (shown, _) in hosts.iter().filter(|(shown, _)| !is_allowed(shown, &allow)) {
-            if let Some((ioc, kind)) =
-                iocs.iter().find_map(|ioc| classify(shown, ioc, &params).map(|k| (ioc, k)))
+            if let Some((ioc, kind)) = iocs
+                .iter()
+                .find_map(|ioc| classify(shown, ioc, &params).map(|k| (ioc, k)))
             {
                 found.push((shown.clone(), ioc.clone(), kind));
             }

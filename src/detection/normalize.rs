@@ -16,7 +16,7 @@ fn is_invisible(c: char) -> bool {
         | '\u{202A}'..='\u{202E}'     // bidi embedding/override
         | '\u{2060}'..='\u{2064}'     // word joiner, invisible operators
         | '\u{2066}'..='\u{2069}'     // bidi isolates
-        | '\u{FEFF}')                 // BOM / zero-width no-break space
+        | '\u{FEFF}') // BOM / zero-width no-break space
 }
 
 /// Common Cyrillic and Greek letters that look like Latin ones (input is already lowercased).
@@ -107,20 +107,35 @@ pub fn fold(input: &str) -> String {
         })
         .map(latin_lookalike)
         .collect();
-    join_spaced_letters(&mapped).split_whitespace().collect::<Vec<_>>().join(" ")
+    join_spaced_letters(&mapped)
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 /// Substring search with word boundaries on ASCII-alphanumeric edges of `term`.
 /// `install` does not match `installation`; `.zip` matches `project.zip`; Hangul terms match
 /// anywhere (Korean attaches particles directly to words, so a boundary would be wrong).
 pub fn contains_term(hay: &str, term: &str) -> bool {
-    let strict_left = term.chars().next().is_some_and(|c| c.is_ascii_alphanumeric());
-    let strict_right = term.chars().next_back().is_some_and(|c| c.is_ascii_alphanumeric());
+    let strict_left = term
+        .chars()
+        .next()
+        .is_some_and(|c| c.is_ascii_alphanumeric());
+    let strict_right = term
+        .chars()
+        .next_back()
+        .is_some_and(|c| c.is_ascii_alphanumeric());
     hay.match_indices(term).any(|(i, m)| {
-        let before_ok =
-            !strict_left || !hay[..i].chars().next_back().is_some_and(|c| c.is_ascii_alphanumeric());
+        let before_ok = !strict_left
+            || !hay[..i]
+                .chars()
+                .next_back()
+                .is_some_and(|c| c.is_ascii_alphanumeric());
         let after_ok = !strict_right
-            || !hay[i + m.len()..].chars().next().is_some_and(|c| c.is_ascii_alphanumeric());
+            || !hay[i + m.len()..]
+                .chars()
+                .next()
+                .is_some_and(|c| c.is_ascii_alphanumeric());
         before_ok && after_ok
     })
 }
@@ -146,9 +161,15 @@ mod tests {
 
     #[test]
     fn leaves_ordinary_text_alone() {
-        assert_eq!(fold("Meet me at 5 PM, see the e.g. list"), "meet me at 5 pm, see the e.g. list");
+        assert_eq!(
+            fold("Meet me at 5 PM, see the e.g. list"),
+            "meet me at 5 pm, see the e.g. list"
+        );
         assert_eq!(fold("I am a    dev"), "i am a dev");
-        assert_eq!(fold("프로필을 보고 연락드렸어요"), "프로필을 보고 연락드렸어요");
+        assert_eq!(
+            fold("프로필을 보고 연락드렸어요"),
+            "프로필을 보고 연락드렸어요"
+        );
     }
 
     #[test]

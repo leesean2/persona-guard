@@ -19,13 +19,7 @@ use serde_json::json;
 use sqlx::{PgPool, Row};
 use uuid::Uuid;
 
-use crate::{
-    auth::Claims,
-    db,
-    domain::Role,
-    error::AppError,
-    AppState,
-};
+use crate::{auth::Claims, db, domain::Role, error::AppError, AppState};
 
 /// Upper bound on remembered users; the map is simply cleared when it is reached.
 const MAX_REMEMBERED: usize = 20_000;
@@ -39,7 +33,11 @@ pub struct Provisioning {
 
 impl Provisioning {
     pub fn new(enabled: bool, ttl: Duration) -> Self {
-        Self { enabled, ttl, seen: Arc::default() }
+        Self {
+            enabled,
+            ttl,
+            seen: Arc::default(),
+        }
     }
 
     /// No database access at all: users must already exist (and `is_active` is not checked).
@@ -84,7 +82,10 @@ pub fn identity(claims: &Claims) -> Identity {
         .map(str::trim)
         .map(str::to_lowercase)
         .filter(|e| e.len() <= 320 && !e.chars().any(char::is_whitespace))
-        .filter(|e| e.split_once('@').is_some_and(|(l, d)| !l.is_empty() && d.contains('.')));
+        .filter(|e| {
+            e.split_once('@')
+                .is_some_and(|(l, d)| !l.is_empty() && d.contains('.'))
+        });
     let name = claims
         .name
         .as_deref()
@@ -124,7 +125,10 @@ async fn insert_if_missing(
     claims: &Claims,
     id: &Identity,
 ) -> Result<bool, sqlx::Error> {
-    let name = id.name.clone().unwrap_or_else(|| default_name(claims.sub, id.email.as_deref()));
+    let name = id
+        .name
+        .clone()
+        .unwrap_or_else(|| default_name(claims.sub, id.email.as_deref()));
     let attempt = |email: String| {
         let name = name.clone();
         async move {
@@ -172,10 +176,11 @@ async fn sync(pool: &PgPool, claims: &Claims) -> Result<Outcome, sqlx::Error> {
         return Ok(Outcome::Active);
     }
 
-    let row = sqlx::query("SELECT role::text AS role, is_active, display_name FROM users WHERE id = $1")
-        .bind(claims.sub)
-        .fetch_one(pool)
-        .await?;
+    let row =
+        sqlx::query("SELECT role::text AS role, is_active, display_name FROM users WHERE id = $1")
+            .bind(claims.sub)
+            .fetch_one(pool)
+            .await?;
     if !row.try_get::<bool, _>("is_active")? {
         return Ok(Outcome::Inactive);
     }
@@ -256,18 +261,42 @@ mod tests {
 
     #[test]
     fn email_is_trimmed_lowercased_and_validated() {
-        assert_eq!(identity(&claims(Some("  Jane.Doe@Corp.Example "), None)).email.as_deref(), Some("jane.doe@corp.example"));
+        assert_eq!(
+            identity(&claims(Some("  Jane.Doe@Corp.Example "), None))
+                .email
+                .as_deref(),
+            Some("jane.doe@corp.example")
+        );
         for bad in ["", "nope", "@corp.example", "a@b", "a b@corp.example"] {
             assert_eq!(identity(&claims(Some(bad), None)).email, None, "{bad:?}");
         }
-        assert_eq!(identity(&claims(Some(&format!("{}@corp.example", "a".repeat(400))), None)).email, None);
+        assert_eq!(
+            identity(&claims(
+                Some(&format!("{}@corp.example", "a".repeat(400))),
+                None
+            ))
+            .email,
+            None
+        );
     }
 
     #[test]
     fn name_is_cleaned_and_capped() {
-        assert_eq!(identity(&claims(None, Some("  Jane\u{0}\n Doe "))).name.as_deref(), Some("Jane Doe"));
+        assert_eq!(
+            identity(&claims(None, Some("  Jane\u{0}\n Doe ")))
+                .name
+                .as_deref(),
+            Some("Jane Doe")
+        );
         assert_eq!(identity(&claims(None, Some("   "))).name, None);
-        assert_eq!(identity(&claims(None, Some(&"x".repeat(500)))).name.unwrap().chars().count(), 200);
+        assert_eq!(
+            identity(&claims(None, Some(&"x".repeat(500))))
+                .name
+                .unwrap()
+                .chars()
+                .count(),
+            200
+        );
     }
 
     #[test]
@@ -286,7 +315,10 @@ mod tests {
         assert!(!p.is_fresh(id, Role::Member));
         p.remember(id, Role::Member);
         assert!(p.is_fresh(id, Role::Member));
-        assert!(!p.is_fresh(id, Role::Admin), "a different role must force a resync");
+        assert!(
+            !p.is_fresh(id, Role::Admin),
+            "a different role must force a resync"
+        );
         std::thread::sleep(Duration::from_millis(60));
         assert!(!p.is_fresh(id, Role::Member), "entries expire");
         p.remember(id, Role::Member);

@@ -60,14 +60,18 @@ pub async fn seed_rules(e: impl PgExecutor<'_> + Copy) -> Result<(), sqlx::Error
 }
 
 pub async fn load_rules(e: impl PgExecutor<'_>) -> Result<Vec<RuleRow>, sqlx::Error> {
-    let rows = sqlx::query(&format!("SELECT {RULE_COLUMNS} FROM detection_rules ORDER BY code"))
-        .fetch_all(e)
-        .await?;
+    let rows = sqlx::query(&format!(
+        "SELECT {RULE_COLUMNS} FROM detection_rules ORDER BY code"
+    ))
+    .fetch_all(e)
+    .await?;
     rows.iter().map(rule_row).collect()
 }
 
 pub fn rule_configs(rows: &[RuleRow]) -> HashMap<String, RuleConfig> {
-    rows.iter().map(|r| (r.code.clone(), r.config.clone())).collect()
+    rows.iter()
+        .map(|r| (r.code.clone(), r.config.clone()))
+        .collect()
 }
 
 pub async fn load_iocs(e: impl PgExecutor<'_>) -> Result<IocSet, sqlx::Error> {
@@ -253,7 +257,9 @@ pub async fn persist_assessment(
         let rule = rules
             .iter()
             .find(|r| r.code == signal.rule)
-            .ok_or_else(|| anyhow::anyhow!("rule {} is not present in detection_rules", signal.rule))?;
+            .ok_or_else(|| {
+                anyhow::anyhow!("rule {} is not present in detection_rules", signal.rule)
+            })?;
         insert_signal(&mut *conn, assessment_id, rule, signal).await?;
     }
     Ok(assessment_id)
@@ -382,7 +388,10 @@ pub async fn load_messages(
     rows.iter()
         .map(|r| {
             let dir: Option<String> = r.try_get("direction")?;
-            Ok(ContextMessage { inbound: dir.as_deref() == Some("INBOUND"), body: r.try_get("body")? })
+            Ok(ContextMessage {
+                inbound: dir.as_deref() == Some("INBOUND"),
+                body: r.try_get("body")?,
+            })
         })
         .collect()
 }
