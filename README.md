@@ -9,7 +9,7 @@ Axum 0.7 · sqlx 0.8(PostgreSQL, 런타임 쿼리) · tokio · jsonwebtoken(HS25
 ## 구조
 ```
 migrations/0001_init.sql   스키마 (enum, 인덱스, 보관기간 컬럼)
-src/detection/             Rule trait + 규칙 10개 (metadata / request / ioc / image), Engine
+src/detection/             Rule trait + 규칙 13개 (metadata / request / ioc / image / content / sequence), Engine
 src/scoring.rs             점수 합산·등급·권장 조치
 src/domain.rs              enum, 입력 DTO, 검증, URL 추출
 src/db.rs                  모든 SQL (enum은 text로 바인딩 후 SQL에서 캐스팅)
@@ -111,6 +111,16 @@ JWT는 `{ "sub": <uuid>, "role": "MEMBER|ANALYST|ADMIN", "exp": <unix>, "email"?
 `ALERT_WEBHOOK_URL`을 지정하면 HIGH 이상 신고의 평가가 끝났을 때 Slack 호환 JSON을 POST합니다(5초 타임아웃, 실패해도 평가는 영향 없음).
 페이로드에는 id·등급·점수·규칙 코드만 담고 계정 핸들, 요약, 메시지 원문은 넣지 않습니다.
 
+## 계정 메타데이터 규칙 (`META_*`)
+- **계정 나이는 최초 접촉 시점(`first_contact_at`) 기준**으로 계산합니다. 가짜 계정은 접촉 직전에 만들어지므로, 평가 시점 기준으로 재면
+  신고가 늦어지거나 재평가할수록 나이가 늘어 `META_NEW_ACCOUNT`·`META_CLAIM_MISMATCH`가 꺼지고 같은 신고의 결과도 시간에 따라 달라집니다.
+  `first_contact_at`이 없거나 미래 시각이면 평가 시점을 쓰며, 근거(`evidence.age_basis`)에 `first_contact`/`evaluation`이 남습니다.
+  기존 신고를 재평가하면 접촉 시점이 있는 신고는 점수가 바뀔 수 있습니다(대개 올라감).
+- **직함(`META_CLAIM_MISMATCH`)**: 임원·관리직 영어/한국어 직함을 확장했습니다(`vice president`, `partner`, `본부장`, `부장` 등).
+  `manager`/`매니저`는 약한 신호라 `assistant`·`junior`·`인턴` 같은 표지가 있으면 제외합니다. 키릴 유사 문자·제로폭 문자로 숨긴 직함도 읽습니다.
+- **`META_FOLLOW_IMBALANCE` (새 규칙, 가중치 10)**: 팔로잉 500명 이상이면서 팔로워의 10배 이상인 계정. 2년 넘은 계정은 제외합니다
+  (`min_following`·`ratio`·`max_age_days`는 `PUT /rules/:code`로 조정). 기존 DB에는 재시작 시 이 규칙만 추가되고, 이미 조정한 다른 규칙의 가중치는 바뀌지 않습니다.
+
 ## 규칙 추가
 1. `src/detection/`에 `Rule`을 구현한 구조체 추가
 2. `all_rules()`와 `RULE_SPECS`에 등록 (둘의 코드가 일치하는지는 테스트가 검증)
@@ -118,9 +128,9 @@ JWT는 `{ "sub": <uuid>, "role": "MEMBER|ANALYST|ADMIN", "exp": <unix>, "email"?
 
 ## 테스트
 ```bash
-cargo test    # 단위 41 + HTTP 스모크 6 (DB 불필요)
+cargo test    # 단위 50 + HTTP 스모크 6 + 시퀀스 말뭉치 1 (DB 불필요)
 
-# 실제 PostgreSQL이 필요한 통합 테스트 9개 포함 (테스트마다 새 DB를 만들어 격리)
+# 실제 PostgreSQL이 필요한 통합 테스트 10개 포함 (테스트마다 새 DB를 만들어 격리)
 DATABASE_URL=postgres://user:pass@localhost:5432/postgres cargo test --features db-tests
 ```
 통합 테스트(`tests/db_integration.rs`)가 검증하는 것: 신고→큐→평가→감사 로그, 워커 6개 동시 실행 시 중복 평가 없음(`SKIP LOCKED`),

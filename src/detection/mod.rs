@@ -26,6 +26,8 @@ use crate::scoring::{self, Signal};
 /// Everything a rule may look at. Rules are pure functions of this context.
 pub struct RuleContext<'a> {
     pub now: DateTime<Utc>,
+    /// When the reporter says the account first contacted them, if known.
+    pub contact_at: Option<DateTime<Utc>>,
     /// Normalised handle of the reported account.
     pub handle: &'a str,
     pub snapshot: &'a SnapshotInput,
@@ -39,6 +41,17 @@ pub struct RuleContext<'a> {
     pub messages: &'a [ContextMessage],
     /// How many *other* reported accounts sent a near-identical inbound message template.
     pub template_reuse_accounts: u32,
+}
+
+impl RuleContext<'_> {
+    /// The moment account age should be measured at: the first contact, because a fake account is
+    /// usually created shortly *before* it approaches someone, not shortly before it is reported.
+    /// Measuring at evaluation time would make the verdict drift as the report ages (a 5-day-old
+    /// account reported four months later would look 125 days old) and make re-assessment
+    /// non-reproducible. A contact time in the future is ignored.
+    pub fn reference_time(&self) -> DateTime<Utc> {
+        self.contact_at.filter(|c| *c <= self.now).unwrap_or(self.now)
+    }
 }
 
 /// The part of a stored message that rules may inspect.
@@ -147,6 +160,15 @@ pub const RULE_SPECS: &[RuleSpec] = &[
         params_json: r#"{"max_posts":3,"max_followers":100}"#,
     },
     RuleSpec {
+        code: "META_FOLLOW_IMBALANCE",
+        category: "METADATA",
+        description: "Follows a very large number of accounts but has almost no followers",
+        explanation_template: "{following}명을 팔로우하지만 팔로워는 {followers}명뿐 (대량 팔로우 패턴)",
+        weight: 10.0,
+        is_critical: false,
+        params_json: r#"{"min_following":500,"ratio":10,"max_age_days":730}"#,
+    },
+    RuleSpec {
         code: "REQ_FILE_INSTALL",
         category: "REQUEST",
         description: "Asked to install or run a file, or sent an attachment",
@@ -238,6 +260,7 @@ fn all_rules() -> Vec<Box<dyn Rule>> {
         Box::new(metadata::NewAccount),
         Box::new(metadata::ClaimMismatch),
         Box::new(metadata::LowActivityHighClaim),
+        Box::new(metadata::FollowImbalance),
         Box::new(request::FileInstall),
         Box::new(request::CodingTestExternal),
         Box::new(request::ChannelMove),
@@ -350,6 +373,7 @@ mod tests {
         handle: String,
         messages: Vec<ContextMessage>,
         template_reuse: u32,
+        contact_at: Option<DateTime<Utc>>,
     }
 
     impl Fixture {
@@ -370,12 +394,14 @@ mod tests {
                 handle: "someone".into(),
                 messages: vec![],
                 template_reuse: 0,
+                contact_at: None,
             }
         }
 
         fn eval(&self, engine: &Engine) -> Evaluation {
             engine.evaluate(&RuleContext {
                 now: Utc::now(),
+                contact_at: self.contact_at,
                 handle: &self.handle,
                 snapshot: &self.snapshot,
                 request_types: &self.request_types,
@@ -497,6 +523,62 @@ mod tests {
         cfg.params = serde_json::json!({ "min_stages": 2 });
         let engine = Engine::new(&HashMap::from([("SEQ_GROOMING_TO_PAYLOAD".to_string(), cfg)]));
         assert_eq!(codes(&f.eval(&engine)), vec!["SEQ_GROOMING_TO_PAYLOAD"]);
+    }
+
+    #[test]
+    fn account_age_is_measured_at_first_contact_not_at_evaluation() {
+        let now = Utc::now();
+        let mut f = Fixture::benign();
+        f.snapshot.account_created_at = Some(now - Duration::days(130));
+
+        // Judged today it is 130 days old: outside the 90-day window.
+        assert!(!codes(&f.eval(&Engine::with_defaults())).contains(&"META_NEW_ACCOUNT"));
+
+        // But it was only 5 days old when it first reached out, which is what matters.
+        f.contact_at = Some(now - Duration::days(125));
+        let e = f.eval(&Engine::with_defaults());
+        let hit = e.signals.iter().find(|s| s.rule == "META_NEW_ACCOUNT").expect("should fire");
+        assert_eq!(hit.evidence["account_age_days"], 5);
+        assert_eq!(hit.evidence["age_basis"], "first_contact");
+    }
+
+    #[test]
+    fn a_contact_time_in_the_future_is_ignored() {
+        let now = Utc::now();
+        let mut f = Fixture::benign();
+        f.snapshot.account_created_at = Some(now - Duration::days(5));
+        f.contact_at = Some(now + Duration::days(10));
+        let e = f.eval(&Engine::with_defaults());
+        let hit = e.signals.iter().find(|s| s.rule == "META_NEW_ACCOUNT").expect("should fire");
+        assert_eq!(hit.evidence["age_basis"], "evaluation");
+        assert_eq!(hit.evidence["account_age_days"], 5);
+    }
+
+    #[test]
+    fn follow_imbalance_needs_mass_following_few_followers_and_a_non_established_account() {
+        let fires = |f: &Fixture| codes(&f.eval(&Engine::with_defaults())).contains(&"META_FOLLOW_IMBALANCE");
+        let mut f = Fixture::benign();
+        f.snapshot.account_created_at = Some(Utc::now() - Duration::days(200));
+        f.snapshot.following_count = Some(2000);
+        f.snapshot.followers_count = Some(40);
+        assert!(fires(&f));
+
+        f.snapshot.followers_count = Some(400); // only 5:1
+        assert!(!fires(&f));
+        f.snapshot.followers_count = Some(40);
+        f.snapshot.following_count = Some(300); // below the absolute floor
+        assert!(!fires(&f));
+        f.snapshot.following_count = None; // unknown is not suspicious
+        assert!(!fires(&f));
+
+        // A long-established account that follows far more than follow it back is common.
+        f.snapshot.following_count = Some(2000);
+        f.snapshot.account_created_at = Some(Utc::now() - Duration::days(365 * 5));
+        assert!(!fires(&f));
+        // Zero followers still needs the absolute floor and ratio.
+        f.snapshot.account_created_at = Some(Utc::now() - Duration::days(30));
+        f.snapshot.followers_count = Some(0);
+        assert!(fires(&f));
     }
 
     #[test]

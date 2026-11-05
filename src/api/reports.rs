@@ -56,6 +56,7 @@ fn run_engine(
 ) -> Evaluation {
     engine.evaluate(&RuleContext {
         now: Utc::now(),
+        contact_at: body.first_contact_at,
         handle,
         snapshot: &body.snapshot,
         request_types: &body.request_types,

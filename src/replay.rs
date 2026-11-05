@@ -86,6 +86,7 @@ pub fn evaluate(
 ) -> Evaluation {
     engine.evaluate(&RuleContext {
         now: chrono::Utc::now(),
+        contact_at: inputs.stored.first_contact_at,
         handle: &inputs.stored.handle,
         snapshot: &inputs.snapshot,
         request_types: &inputs.stored.request_types,

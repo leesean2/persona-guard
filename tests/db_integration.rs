@@ -293,6 +293,44 @@ async fn reports_sharing_a_profile_image_are_clustered(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = "./migrations")]
+async fn queued_evaluation_measures_account_age_at_the_reported_first_contact(pool: PgPool) {
+    let (st, app) = setup(pool).await;
+    let now = chrono::Utc::now();
+    let reporter = Uuid::new_v4();
+
+    let signals_of = |report_id: Uuid| {
+        let app = app.clone();
+        async move {
+            let (code, r) =
+                call(&app, Method::GET, &format!("/reports/{report_id}"), &bearer(reporter, Role::Member), None).await;
+            assert_eq!(code, StatusCode::OK, "{r}");
+            r["assessment"]["signals"]
+                .as_array()
+                .expect("assessed")
+                .iter()
+                .map(|s| s["rule"].as_str().unwrap().to_string())
+                .collect::<Vec<_>>()
+        }
+    };
+
+    // Account created 130 days ago, first contact 5 days after that, reported "today".
+    let mut with_contact = report_body("@made_for_the_job", "0a0a0a0a0a0a0a0a");
+    with_contact["snapshot"]["account_created_at"] = json!((now - chrono::Duration::days(130)).to_rfc3339());
+    with_contact["first_contact_at"] = json!((now - chrono::Duration::days(125)).to_rfc3339());
+    let (with_id, _) = create_report_with(&app, &st, reporter, with_contact).await;
+
+    // Same account data but no contact time: it can only be judged as of today (130 days old).
+    let mut without_contact = report_body("@made_for_the_job_2", "0b0b0b0b0b0b0b0b");
+    without_contact["snapshot"]["account_created_at"] = json!((now - chrono::Duration::days(130)).to_rfc3339());
+    let (without_id, _) = create_report_with(&app, &st, reporter, without_contact).await;
+
+    while queue::run_one(&st).await.unwrap() {}
+
+    assert!(signals_of(with_id).await.contains(&"META_NEW_ACCOUNT".to_string()));
+    assert!(!signals_of(without_id).await.contains(&"META_NEW_ACCOUNT".to_string()));
+}
+
+#[sqlx::test(migrations = "./migrations")]
 async fn deactivated_users_are_blocked_and_role_follows_the_token(pool: PgPool) {
     let (_st, app) = setup(pool.clone()).await;
     let user = Uuid::new_v4();
