@@ -1,0 +1,24 @@
+name: Dependency audit
+
+# Checks Cargo.lock against the RustSec advisory database. It also runs weekly: new advisories
+# are published without any commit to this repository.
+on:
+  push:
+    branches: [main]
+    paths: ["Cargo.toml", "Cargo.lock", ".github/workflows/audit.yml"]
+  pull_request:
+    paths: ["Cargo.toml", "Cargo.lock", ".github/workflows/audit.yml"]
+  schedule:
+    - cron: "17 3 * * 1"
+  workflow_dispatch:
+
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-audit
+      # Fails on known vulnerabilities. Unmaintained/yanked crates are reported as warnings only.
+      - run: cargo audit
