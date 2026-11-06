@@ -37,9 +37,6 @@ fn rule_row(r: &PgRow) -> Result<RuleRow, sqlx::Error> {
     })
 }
 
-const RULE_COLUMNS: &str =
-    "id, code, version, weight::float8 AS weight, is_critical, params, is_active";
-
 pub async fn seed_rules(e: impl PgExecutor<'_> + Copy) -> Result<(), sqlx::Error> {
     for s in RULE_SPECS {
         sqlx::query(
@@ -62,9 +59,12 @@ pub async fn seed_rules(e: impl PgExecutor<'_> + Copy) -> Result<(), sqlx::Error
 }
 
 pub async fn load_rules(e: impl PgExecutor<'_>) -> Result<Vec<RuleRow>, sqlx::Error> {
-    let rows = sqlx::query(&format!(
-        "SELECT {RULE_COLUMNS} FROM detection_rules ORDER BY code"
-    ))
+    // A literal on purpose: sqlx 0.9 only takes `&'static str` SQL (see `SqlSafeStr`), and the
+    // only dynamic SQL this crate had was this column list spliced in with `format!`.
+    let rows = sqlx::query(
+        "SELECT id, code, version, weight::float8 AS weight, is_critical, params, is_active
+         FROM detection_rules ORDER BY code",
+    )
     .fetch_all(e)
     .await?;
     rows.iter().map(rule_row).collect()

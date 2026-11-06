@@ -4,8 +4,8 @@
 //! `aws_lc_rs` features, or a [`CryptoProvider`] installed by the application. Tokens here are
 //! HS256 with a shared secret (see `auth`), and nothing else is ever accepted, so the built-in
 //! backends would only add code we do not want: `rust_crypto` builds the `rsa` crate (affected
-//! by RUSTSEC-2023-0071, which `.cargo/audit.toml` ignores only because `rsa` is *not* built),
-//! and `aws_lc_rs` builds a C library.
+//! by RUSTSEC-2023-0071 with no fixed release, so `cargo audit` would fail), and `aws_lc_rs`
+//! builds a C library.
 //!
 //! This provider implements exactly HMAC-SHA256 with the RustCrypto `hmac`/`sha2` crates (already
 //! in the build through sqlx), the same way jsonwebtoken's own `rust_crypto` backend does, with a
@@ -18,7 +18,8 @@
 
 use std::sync::Once;
 
-use hmac::{Hmac, Mac};
+// hmac 0.13: key construction (`new_from_slice`) lives on `KeyInit`.
+use hmac::{Hmac, KeyInit, Mac};
 use jsonwebtoken::crypto::{CryptoProvider, JwtSigner, JwtVerifier, KeyUtils};
 use jsonwebtoken::errors::{ErrorKind, Result};
 use jsonwebtoken::{Algorithm, AlgorithmFamily, DecodingKey, EncodingKey};
