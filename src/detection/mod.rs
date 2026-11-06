@@ -13,6 +13,7 @@ mod lookalike;
 mod metadata;
 mod normalize;
 mod request;
+mod sender;
 pub mod sequence;
 
 use std::collections::{HashMap, HashSet};
@@ -56,6 +57,57 @@ impl RuleContext<'_> {
             .filter(|c| *c <= self.now)
             .unwrap_or(self.now)
     }
+
+    /// Every domain the domain rules should look at, in [`host_of`] form (lower-case, punycode):
+    /// the hosts of all links, plus the domain the contact sent e-mail from. A look-alike or
+    /// threat-intel domain is just as telling in a sender address as in a link.
+    pub fn hosts(&self) -> Vec<(String, HostSource)> {
+        let mut hosts: Vec<(String, HostSource)> = self
+            .urls
+            .iter()
+            .filter_map(|u| host_of(u))
+            .map(|h| (h, HostSource::Link))
+            .collect();
+        if let Some(d) = self
+            .snapshot
+            .sender_email_domain
+            .as_deref()
+            .and_then(host_of)
+        {
+            hosts.push((d, HostSource::SenderEmail));
+        }
+        hosts.sort();
+        hosts.dedup();
+        hosts
+    }
+}
+
+/// Where a domain inspected by a domain rule came from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum HostSource {
+    Link,
+    SenderEmail,
+}
+
+impl HostSource {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Link => "LINK",
+            Self::SenderEmail => "SENDER_EMAIL",
+        }
+    }
+
+    /// "링크 도메인" / "발신 이메일 도메인" / both, for explanations.
+    pub fn label(sources: impl IntoIterator<Item = HostSource>) -> &'static str {
+        let mut s: Vec<HostSource> = sources.into_iter().collect();
+        s.sort();
+        s.dedup();
+        match s.as_slice() {
+            [Self::SenderEmail] => "발신 이메일 도메인",
+            [Self::Link, Self::SenderEmail] => "링크·발신 이메일 도메인",
+            _ => "링크 도메인",
+        }
+    }
 }
 
 /// The part of a stored message that rules may inspect.
@@ -98,7 +150,12 @@ pub fn host_of(raw: &str) -> Option<String> {
 
 /// Rule parameters that hold a list of domains. They are validated on write so that a typo
 /// (`acmecom`) is rejected instead of silently protecting or allowing nothing.
-const DOMAIN_LIST_PARAMS: &[&str] = &["protected_domains", "allow_domains", "trusted_domains"];
+const DOMAIN_LIST_PARAMS: &[&str] = &[
+    "protected_domains",
+    "allow_domains",
+    "trusted_domains",
+    "free_mail_domains",
+];
 const MAX_DOMAIN_LIST: usize = 200;
 
 /// A domain as written by an admin (`Acme.com`, `https://acme.com/`, `acme.com.`) in the form
@@ -231,6 +288,25 @@ pub const RULE_SPECS: &[RuleSpec] = &[
         params_json: r#"{"days":180}"#,
     },
     RuleSpec {
+        code: "META_SENDER_DOMAIN_LOOKALIKE",
+        category: "METADATA",
+        description: "Sender e-mail domain imitates the domain of the company the contact claims",
+        explanation_template:
+            "발신 이메일 도메인 {sender}이(가) 주장하는 회사 도메인 {company}을(를) 흉내 냄 ({kind})",
+        weight: 35.0,
+        is_critical: false,
+        params_json: r#"{"max_distance":1,"min_len":6,"allow_domains":[]}"#,
+    },
+    RuleSpec {
+        code: "META_SENDER_DOMAIN_MISMATCH",
+        category: "METADATA",
+        description: "Claims a company but writes from a free mailbox or an unrelated domain",
+        explanation_template: "회사를 주장하지만 발신 이메일 도메인 {sender}은(는) 그 회사 것이 아님 ({kind})",
+        weight: 15.0,
+        is_critical: false,
+        params_json: r#"{"allow_domains":[],"free_mail_domains":[]}"#,
+    },
+    RuleSpec {
         code: "META_LOW_ACTIVITY_HIGH_CLAIM",
         category: "METADATA",
         description: "Very little public activity despite professional claims",
@@ -288,8 +364,8 @@ pub const RULE_SPECS: &[RuleSpec] = &[
     RuleSpec {
         code: "IOC_DOMAIN_MATCH",
         category: "IOC",
-        description: "A link points to a domain on the threat-intelligence list",
-        explanation_template: "링크 도메인 {domains}이(가) 위협 지표와 일치",
+        description: "A link or the sender e-mail domain is on the threat-intelligence list",
+        explanation_template: "{source} {domains}이(가) 위협 지표와 일치",
         weight: 100.0,
         is_critical: true,
         params_json: "{}",
@@ -297,8 +373,8 @@ pub const RULE_SPECS: &[RuleSpec] = &[
     RuleSpec {
         code: "IOC_DOMAIN_LOOKALIKE",
         category: "IOC",
-        description: "A link's domain imitates a domain on the threat-intelligence list",
-        explanation_template: "링크 도메인 {host}이(가) 위협 지표 {ioc}와 유사 ({kind})",
+        description: "A link or sender domain imitates a domain on the threat-intelligence list",
+        explanation_template: "{source} {host}이(가) 위협 지표 {ioc}와 유사 ({kind})",
         weight: 35.0,
         is_critical: false,
         params_json: r#"{"max_distance":1,"min_len":6,"allow_domains":[]}"#,
@@ -306,9 +382,8 @@ pub const RULE_SPECS: &[RuleSpec] = &[
     RuleSpec {
         code: "NET_BRAND_LOOKALIKE",
         category: "NETWORK",
-        description: "A link's domain imitates one of the organisation's protected domains",
-        explanation_template:
-            "링크 도메인 {host}이(가) 보호 대상 도메인 {protected}을(를) 사칭 ({kind})",
+        description: "A link or sender domain imitates one of the organisation's protected domains",
+        explanation_template: "{source} {host}이(가) 보호 대상 도메인 {protected}을(를) 사칭 ({kind})",
         weight: 35.0,
         is_critical: false,
         params_json: r#"{"protected_domains":[],"max_distance":1,"min_len":6,"allow_domains":[]}"#,
@@ -359,6 +434,8 @@ fn all_rules() -> Vec<Box<dyn Rule>> {
     vec![
         Box::new(metadata::NewAccount),
         Box::new(metadata::ClaimMismatch),
+        Box::new(sender::SenderDomainLookalike),
+        Box::new(sender::SenderDomainMismatch),
         Box::new(metadata::LowActivityHighClaim),
         Box::new(metadata::FollowImbalance),
         Box::new(request::FileInstall),
@@ -858,6 +935,131 @@ mod tests {
         let mut cfg = spec_for("NET_BRAND_LOOKALIKE").unwrap().default_config();
         cfg.params = params;
         Engine::new(&HashMap::from([("NET_BRAND_LOOKALIKE".to_string(), cfg)]))
+    }
+
+    /// `(rule, kind)` of every META_SENDER_* signal for the given identity.
+    fn sender_hits(
+        sender: Option<&str>,
+        company_domain: Option<&str>,
+        company: Option<&str>,
+    ) -> Vec<(String, String)> {
+        let mut f = Fixture::benign();
+        f.snapshot.sender_email_domain = sender.map(String::from);
+        f.snapshot.claimed_company_domain = company_domain.map(String::from);
+        f.snapshot.claimed_company = company.map(String::from);
+        f.eval(&Engine::with_defaults())
+            .signals
+            .into_iter()
+            .filter(|s| s.rule.starts_with("META_SENDER_"))
+            .map(|s| (s.rule, s.evidence["kind"].as_str().unwrap().to_string()))
+            .collect()
+    }
+
+    #[test]
+    fn sender_domain_rules_separate_imitation_from_weak_mismatch() {
+        let hit = |rule: &str, kind: &str| vec![(rule.to_string(), kind.to_string())];
+        let acme = Some("acme-corp.com");
+
+        // consistent identities are never reported
+        assert!(sender_hits(Some("acme-corp.com"), acme, Some("Acme")).is_empty());
+        assert!(sender_hits(Some("careers.acme-corp.com"), acme, None).is_empty());
+        assert!(sender_hits(Some("acme-corp.com"), Some("www.acme-corp.com"), None).is_empty());
+        assert!(sender_hits(None, acme, Some("Acme")).is_empty());
+        // hiring platforms send on a recruiter's behalf
+        assert!(sender_hits(Some("us.greenhouse.io"), acme, Some("Acme")).is_empty());
+
+        // imitation of the claimed domain: strong rule only
+        let strong = "META_SENDER_DOMAIN_LOOKALIKE";
+        assert_eq!(
+            sender_hits(Some("acme-c0rp.com"), acme, None),
+            hit(strong, "CONFUSABLE")
+        );
+        assert_eq!(
+            sender_hits(Some("acme-corp-careers.net"), acme, None),
+            hit(strong, "EMBEDDED_LABEL")
+        );
+        assert_eq!(
+            sender_hits(Some("acme-corp.com.evil.example"), acme, None),
+            hit(strong, "EMBEDDED_SUBDOMAIN")
+        );
+
+        // weak mismatches
+        let weak = "META_SENDER_DOMAIN_MISMATCH";
+        assert_eq!(
+            sender_hits(Some("acme-corp.co.kr"), acme, None),
+            hit(weak, "TLD_SWAP")
+        );
+        assert_eq!(
+            sender_hits(Some("randomhr.io"), acme, None),
+            hit(weak, "OTHER_DOMAIN")
+        );
+        assert_eq!(
+            sender_hits(Some("gmail.com"), None, Some("Acme")),
+            hit(weak, "FREE_MAIL")
+        );
+        assert_eq!(
+            sender_hits(Some("naver.com"), acme, None),
+            hit(weak, "FREE_MAIL")
+        );
+
+        // nothing to compare against
+        assert!(sender_hits(Some("gmail.com"), None, None).is_empty());
+        assert!(sender_hits(Some("randomhr.io"), None, Some("Acme")).is_empty());
+    }
+
+    #[test]
+    fn sender_lookalike_alone_is_medium_and_mismatch_alone_stays_low() {
+        let level = |sender: &str| {
+            let mut f = Fixture::benign();
+            f.snapshot.sender_email_domain = Some(sender.into());
+            f.snapshot.claimed_company_domain = Some("acme-corp.com".into());
+            f.eval(&Engine::with_defaults()).level
+        };
+        assert_eq!(level("acme-c0rp.com"), RiskLevel::Medium);
+        assert_eq!(level("gmail.com"), RiskLevel::Low);
+    }
+
+    #[test]
+    fn domain_rules_also_check_the_sender_domain() {
+        let mut f = Fixture::benign();
+        f.iocs.domains.insert("evil-hr.example".into());
+        f.snapshot.sender_email_domain = Some("mail.evil-hr.example".into());
+        let e = f.eval(&Engine::with_defaults());
+        let m = e
+            .signals
+            .iter()
+            .find(|s| s.rule == "IOC_DOMAIN_MATCH")
+            .expect("sender domain on the IOC list");
+        assert!(
+            m.explanation.contains("발신 이메일 도메인"),
+            "{}",
+            m.explanation
+        );
+        assert_eq!(m.evidence["sender_email_matched"], true);
+        assert_eq!(e.level, RiskLevel::Critical);
+
+        let engine = brand_engine(serde_json::json!({ "protected_domains": ["acme-corp.com"] }));
+        let mut f = Fixture::benign();
+        f.snapshot.sender_email_domain = Some("acme-c0rp.com".into());
+        let s = f
+            .eval(&engine)
+            .signals
+            .into_iter()
+            .find(|s| s.rule == "NET_BRAND_LOOKALIKE")
+            .expect("sender imitates a protected domain");
+        assert_eq!(s.evidence["matches"][0]["source"], "SENDER_EMAIL");
+        // a link keeps its own label
+        assert!(brand_hit(&engine, "https://acme-c0rp.com/x")
+            .unwrap()
+            .explanation
+            .starts_with("링크 도메인"));
+
+        // Claiming to be us while writing from a look-alike of our domain: both rules, HIGH.
+        f.snapshot.claimed_company_domain = Some("acme-corp.com".into());
+        let e = f.eval(&engine);
+        assert!(codes(&e).contains(&"META_SENDER_DOMAIN_LOOKALIKE"));
+        assert!(codes(&e).contains(&"NET_BRAND_LOOKALIKE"));
+        assert_eq!(e.level, RiskLevel::High);
     }
 
     fn brand_hit(engine: &Engine, url: &str) -> Option<Signal> {

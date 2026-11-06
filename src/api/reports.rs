@@ -139,9 +139,9 @@ pub async fn create(
     State(st): State<AppState>,
     Auth(claims): Auth,
     Query(params): Query<CreateParams>,
-    Json(body): Json<CreateReport>,
+    Json(mut body): Json<CreateReport>,
 ) -> Result<(StatusCode, Json<Value>), AppError> {
-    body.validate()?;
+    body.normalize()?;
     let handle = normalize_handle(&body.handle);
     let urls = body.all_urls();
     let retention_until = Utc::now() + Duration::days(st.retention_days);
@@ -215,10 +215,10 @@ pub async fn create(
 pub async fn preview(
     State(st): State<AppState>,
     Auth(claims): Auth,
-    Json(body): Json<CreateReport>,
+    Json(mut body): Json<CreateReport>,
 ) -> Result<Json<AssessmentOut>, AppError> {
     claims.role.require(Role::Analyst)?;
-    body.validate()?;
+    body.normalize()?;
     let handle = normalize_handle(&body.handle);
     let urls = body.all_urls();
 

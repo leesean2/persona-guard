@@ -13,7 +13,7 @@ use serde_json::json;
 
 use super::ioc::{is_allowed, lookalike_params, MAX_REPORTED};
 use super::lookalike::{classify, display_host, Kind};
-use super::{host_of, Hit, Rule, RuleConfig, RuleContext};
+use super::{Hit, HostSource, Rule, RuleConfig, RuleContext};
 
 pub struct BrandLookalike;
 
@@ -36,36 +36,38 @@ impl Rule for BrandLookalike {
         let params = lookalike_params(cfg);
         let allow = cfg.param_domains("allow_domains");
 
-        let mut hosts: Vec<String> = ctx
-            .urls
-            .iter()
-            .filter_map(|u| host_of(u))
-            .map(|h| display_host(&h))
+        let mut hosts: Vec<(String, HostSource)> = ctx
+            .hosts()
+            .into_iter()
+            .map(|(h, src)| (display_host(&h), src))
             .collect();
         hosts.sort();
         hosts.dedup();
 
-        let found: Vec<(String, String, Kind)> = hosts
+        let found: Vec<(String, String, Kind, HostSource)> = hosts
             .into_iter()
-            .filter(|h| !is_genuine(h, &protected) && !is_allowed(h, &allow))
-            .filter_map(|h| {
+            .filter(|(h, _)| !is_genuine(h, &protected) && !is_allowed(h, &allow))
+            .filter_map(|(h, src)| {
                 protected
                     .iter()
                     .find_map(|p| classify(&h, p, &params).map(|k| (p.clone(), k)))
-                    .map(|(p, k)| (h, p, k))
+                    .map(|(p, k)| (h, p, k, src))
             })
             .collect();
-        let (host, brand, kind) = found.first()?;
+        let (host, brand, kind, src) = found.first()?;
         Some(Hit {
             explanation: format!(
-                "링크 도메인 {host}이(가) 보호 대상 도메인 {brand}을(를) 사칭 ({})",
+                "{} {host}이(가) 보호 대상 도메인 {brand}을(를) 사칭 ({})",
+                HostSource::label([*src]),
                 kind.describe()
             ),
             evidence: json!({
                 "matches": found
                     .iter()
                     .take(MAX_REPORTED)
-                    .map(|(h, p, k)| json!({ "host": h, "protected": p, "kind": k.as_str() }))
+                    .map(|(h, p, k, s)| json!({
+                        "host": h, "protected": p, "kind": k.as_str(), "source": s.as_str(),
+                    }))
                     .collect::<Vec<_>>(),
             }),
         })

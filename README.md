@@ -9,7 +9,7 @@ Axum 0.7 · sqlx 0.8(PostgreSQL, 런타임 쿼리) · tokio · jsonwebtoken(HS25
 ## 구조
 ```
 migrations/0001_init.sql   스키마 (enum, 인덱스, 보관기간 컬럼)
-src/detection/             Rule trait + 규칙 15개 (metadata / request / ioc / brand / image / content / sequence), Engine
+src/detection/             Rule trait + 규칙 17개 (metadata / sender / request / ioc / brand / image / content / sequence), Engine
 src/scoring.rs             점수 합산·등급·권장 조치
 src/domain.rs              enum, 입력 DTO, 검증, URL 추출
 src/db.rs                  모든 SQL (enum은 text로 바인딩 후 SQL에서 캐스팅)
@@ -150,8 +150,31 @@ JWT는 `{ "sub": <uuid>, "role": "MEMBER|ANALYST|ADMIN", "exp": <unix>, "email"?
 - **`META_FOLLOW_IMBALANCE` (새 규칙, 가중치 10)**: 팔로잉 500명 이상이면서 팔로워의 10배 이상인 계정. 2년 넘은 계정은 제외합니다
   (`min_following`·`ratio`·`max_age_days`는 `PUT /rules/:code`로 조정). 기존 DB에는 재시작 시 이 규칙만 추가되고, 이미 조정한 다른 규칙의 가중치는 바뀌지 않습니다.
 
+## 발신자 신원 (`snapshot.sender_email_domain`, `snapshot.claimed_company_domain`)
+대화 내용만으로는 진짜 채용 담당자와 가짜를 가를 수 없지만, **어느 도메인에서 연락했는지**는 가를 수 있는 경우가 많습니다. 신고의 `snapshot`에 두 값을 받습니다(둘 다 선택).
+```json
+"snapshot": { "claimed_company": "Acme", "sender_email_domain": "jane@acme-c0rp.com", "claimed_company_domain": "acme-corp.com" }
+```
+- `sender_email_domain`: 상대가 메일을 보낸 주소의 도메인. **도메인만 저장합니다.** 편의상 전체 주소를 보내도 `@` 앞부분은 입력 단계에서 버립니다.
+  플랫폼이 `EMAIL`이면 핸들(주소)에서 자동으로 채웁니다. 이 경우 핸들 자체는 기존처럼 계정 식별자로 저장됩니다.
+- `claimed_company_domain`: 상대가 주장하는 회사의 공식 도메인(서명·프로필에 적힌 것, 또는 신고자가 확인한 것). URL로 써도 됩니다.
+- 둘 다 도메인 형식이 아니면 400입니다. 다른 프로필 정보처럼 스냅샷에 저장되어 **보관기간이 지나면 함께 파기**됩니다(마이그레이션 0005).
+
+| 규칙 | 가중치 | 발동 조건 |
+|---|---|---|
+| `META_SENDER_DOMAIN_LOOKALIKE` | 35 | 발신 도메인이 주장하는 회사 도메인을 **흉내 냄**: `acme-c0rp.com`(혼동 문자), `acme-corp-careers.net`(단어 덧붙임), `acme-corp.com.evil.example`(하위 도메인 위장). 단독으로 MEDIUM |
+| `META_SENDER_DOMAIN_MISMATCH` | 15 | 회사를 주장하지만 **무료 메일**(gmail·outlook·naver·daum 등, `FREE_MAIL`)이거나, 회사 도메인과 **무관한 도메인**이거나, 이름은 같고 **최상위 도메인만 다름**(`acme-corp.co.kr` ↔ `acme-corp.com`). 단독으로 LOW |
+
+- 같은 등록 도메인(`careers.acme-corp.com` ↔ `acme-corp.com`)은 일치로 봅니다. 증거에는 두 도메인과 유형(`kind`)만 남습니다.
+- **약한 신호로 둔 이유**: 진짜 헤드헌터도 자기 에이전시 도메인이나 개인 메일로 연락하고, 다국적 회사는 나라별 도메인을 씁니다. 최상위 도메인만 다른 경우를 강한 규칙에서 뺀 것도 같은 이유입니다.
+- 채용 플랫폼(`linkedin.com`, `greenhouse.io`, `lever.co`, `workable.com`, `ashbyhq.com`)이 대신 보낸 메일은 불일치로 보지 않습니다. 거래하는 에이전시 등은 규칙 파라미터 `allow_domains`로, 무료 메일 서비스는 `free_mail_domains`로 더할 수 있습니다.
+- 회사 이름만 있고 도메인이 없으면 무료 메일 여부만 판단합니다(그 외 도메인은 비교할 대상이 없음).
+- **기존 도메인 규칙도 발신 도메인을 봅니다.** `IOC_DOMAIN_MATCH`·`IOC_DOMAIN_LOOKALIKE`·`NET_BRAND_LOOKALIKE`가 링크 호스트와 함께 발신 도메인을 검사하고, 설명에 "링크 도메인"/"발신 이메일 도메인"을, 근거에 `source`(`LINK`/`SENDER_EMAIL`)를 남깁니다.
+  예를 들어 `hr@acme-c0rp.com`이 우리 회사(`protected_domains`)를 사칭하면 링크가 없어도 잡힙니다.
+- 상대가 우리 회사를 주장하면서 우리 도메인을 흉내 낸 주소로 연락하면 `META_SENDER_DOMAIN_LOOKALIKE`와 `NET_BRAND_LOOKALIKE`가 함께 발동해 HIGH가 됩니다. 같은 사실을 두 번 세는 셈이지만, 자기 조직 사칭은 가장 위험한 경우라 의도적으로 그대로 둡니다.
+
 ## IOC 도메인 규칙
-- **`IOC_DOMAIN_MATCH`(치명)**: 신고의 링크 호스트가 IOC 도메인과 같거나 그 하위 도메인이면 발동합니다. 호스트 끝의 점(`evil.example.`, `evil.example%2e`)은
+- **`IOC_DOMAIN_MATCH`(치명)**: 신고의 링크 호스트 또는 발신 이메일 도메인이 IOC 도메인과 같거나 그 하위 도메인이면 발동합니다. 호스트 끝의 점(`evil.example.`, `evil.example%2e`)은
   같은 서버를 가리키므로 제거한 뒤 비교합니다(이전에는 점 하나로 이 규칙을 피할 수 있었습니다).
 - **`IOC_DOMAIN_LOOKALIKE`(가중치 35, 치명 아님)**: IOC와 *일치하지는 않지만 흉내 낸* 도메인입니다. 퍼지 매칭이라 단독으로는 MEDIUM에 머물고, 판단은 분석가가 합니다.
   근거(`evidence.matches[]`)에 호스트·대응 IOC·유형이 남습니다.
@@ -196,9 +219,9 @@ PUT /api/v1/rules/SEQ_GROOMING_TO_PAYLOAD
 
 ## 테스트
 ```bash
-cargo test    # 단위 78 + HTTP 스모크 7 + 시퀀스 말뭉치 1 (DB 불필요)
+cargo test    # 단위 84 + HTTP 스모크 7 + 시퀀스 말뭉치 1 (DB 불필요)
 
-# 실제 PostgreSQL이 필요한 통합 테스트 28개 포함 (db_integration 13 + alert_delivery 15) (테스트마다 새 DB를 만들어 격리)
+# 실제 PostgreSQL이 필요한 통합 테스트 29개 포함 (db_integration 14 + alert_delivery 15) (테스트마다 새 DB를 만들어 격리)
 DATABASE_URL=postgres://user:pass@localhost:5432/postgres cargo test --features db-tests
 ```
 통합 테스트(`tests/db_integration.rs`)가 검증하는 것: 신고→큐→평가→감사 로그, 워커 6개 동시 실행 시 중복 평가 없음(`SKIP LOCKED`),

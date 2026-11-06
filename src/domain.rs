@@ -96,6 +96,32 @@ pub struct SnapshotInput {
     pub claimed_location: Option<String>,
     /// Perceptual hash of the profile picture, computed client-side or by a collector.
     pub profile_image_hash: Option<String>,
+    /// Domain of the e-mail address the contact wrote from (`recruiter@acme-corp.com` →
+    /// `acme-corp.com`). Only the domain is kept: a full address may be sent for convenience, but
+    /// the part before `@` is dropped on input (see [`CreateReport::normalize`]).
+    #[serde(default)]
+    pub sender_email_domain: Option<String>,
+    /// The official domain of the company the contact claims to work for, as stated by the
+    /// contact (signature, profile) or looked up by the reporter.
+    #[serde(default)]
+    pub claimed_company_domain: Option<String>,
+}
+
+/// The domain of an e-mail address or a bare domain, normalised like rule domain lists.
+/// `None` for empty input; `Err` for something that is not a domain.
+fn domain_field(raw: &Option<String>, field: &str) -> Result<Option<String>, AppError> {
+    let Some(raw) = raw.as_deref().map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok(None);
+    };
+    if raw.len() > 320 {
+        return Err(AppError::bad_request(format!(
+            "snapshot.{field} is too long"
+        )));
+    }
+    let domain = raw.rsplit_once('@').map_or(raw, |(_, d)| d);
+    crate::detection::normalize_domain(domain)
+        .map(Some)
+        .ok_or_else(|| AppError::bad_request(format!("snapshot.{field} must be a domain")))
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -146,6 +172,25 @@ impl CreateReport {
         Ok(())
     }
 
+    /// Validates the report and normalises the sender-identity fields in place:
+    /// both domains are reduced to their normalised domain (never the full address), and for an
+    /// `EMAIL` contact the sender domain defaults to the domain of the handle.
+    pub fn normalize(&mut self) -> Result<(), AppError> {
+        self.validate()?;
+        if self.snapshot.sender_email_domain.is_none() && self.platform == Platform::Email {
+            if let Some((_, d)) = self.handle.trim().rsplit_once('@') {
+                self.snapshot.sender_email_domain = Some(d.to_string());
+            }
+        }
+        self.snapshot.sender_email_domain =
+            domain_field(&self.snapshot.sender_email_domain, "sender_email_domain")?;
+        self.snapshot.claimed_company_domain = domain_field(
+            &self.snapshot.claimed_company_domain,
+            "claimed_company_domain",
+        )?;
+        Ok(())
+    }
+
     /// Explicit urls plus any http(s) urls mentioned in the summary, de-duplicated.
     pub fn all_urls(&self) -> Vec<String> {
         let mut urls = self.urls.clone();
@@ -186,6 +231,70 @@ pub fn extract_urls(text: &str) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn report(platform: &str, handle: &str, snapshot: serde_json::Value) -> CreateReport {
+        serde_json::from_value(serde_json::json!({
+            "platform": platform, "handle": handle, "channel": "EMAIL",
+            "summary": "contact", "snapshot": snapshot,
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn sender_identity_keeps_only_the_domain() {
+        let mut r = report(
+            "LINKEDIN",
+            "someone",
+            serde_json::json!({
+                "sender_email_domain": "Jane.Doe@Acme-Corp.com",
+                "claimed_company_domain": "https://www.acme-corp.com/",
+            }),
+        );
+        r.normalize().unwrap();
+        assert_eq!(
+            r.snapshot.sender_email_domain.as_deref(),
+            Some("acme-corp.com")
+        );
+        assert_eq!(
+            r.snapshot.claimed_company_domain.as_deref(),
+            Some("www.acme-corp.com")
+        );
+        // the local part never survives normalisation
+        assert!(!format!("{:?}", r.snapshot).contains("jane"));
+    }
+
+    #[test]
+    fn email_contacts_take_the_sender_domain_from_the_handle() {
+        let mut r = report("EMAIL", "hr@acme-c0rp.com", serde_json::json!({}));
+        r.normalize().unwrap();
+        assert_eq!(
+            r.snapshot.sender_email_domain.as_deref(),
+            Some("acme-c0rp.com")
+        );
+        // an explicit value wins, and other platforms are not guessed from the handle
+        let mut r = report("LINKEDIN", "a@b.example", serde_json::json!({}));
+        r.normalize().unwrap();
+        assert_eq!(r.snapshot.sender_email_domain, None);
+    }
+
+    #[test]
+    fn invalid_sender_identity_is_rejected() {
+        for bad in ["not a domain", "jane@", "acmecom", "@"] {
+            let mut r = report(
+                "LINKEDIN",
+                "someone",
+                serde_json::json!({ "sender_email_domain": bad }),
+            );
+            assert!(r.normalize().is_err(), "{bad} should be rejected");
+        }
+        let mut blank = report(
+            "LINKEDIN",
+            "someone",
+            serde_json::json!({ "claimed_company_domain": "  " }),
+        );
+        blank.normalize().unwrap();
+        assert_eq!(blank.snapshot.claimed_company_domain, None);
+    }
 
     #[test]
     fn handle_is_normalised() {

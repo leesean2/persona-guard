@@ -2,7 +2,7 @@ use serde_json::json;
 
 use super::lookalike::{classify, display_host, Kind, Params};
 use super::sequence::TRUSTED_HOSTS;
-use super::{host_of, Hit, Rule, RuleConfig, RuleContext};
+use super::{Hit, HostSource, Rule, RuleConfig, RuleContext};
 
 /// Domains that are never treated as an imitation, even when a threat-intel entry resembles them.
 /// The usual case is an IOC that is itself a typosquat of one of these: the genuine site must not
@@ -59,17 +59,25 @@ impl Rule for DomainMatch {
     }
 
     fn evaluate(&self, ctx: &RuleContext<'_>, _cfg: &RuleConfig) -> Option<Hit> {
-        let mut matched: Vec<String> = ctx
-            .urls
-            .iter()
-            .filter_map(|u| host_of(u))
-            .filter_map(|h| ctx.iocs.match_domain(&h))
+        let found: Vec<(String, HostSource)> = ctx
+            .hosts()
+            .into_iter()
+            .filter_map(|(h, src)| ctx.iocs.match_domain(&h).map(|d| (d, src)))
             .collect();
+        let mut matched: Vec<String> = found.iter().map(|(d, _)| d.clone()).collect();
         matched.sort();
         matched.dedup();
+        let sources: Vec<HostSource> = found.iter().map(|(_, s)| *s).collect();
         (!matched.is_empty()).then(|| Hit {
-            explanation: format!("링크 도메인 {}이(가) 위협 지표와 일치", matched.join(", ")),
-            evidence: json!({ "matched_domains": matched }),
+            explanation: format!(
+                "{} {}이(가) 위협 지표와 일치",
+                HostSource::label(sources.iter().copied()),
+                matched.join(", ")
+            ),
+            evidence: json!({
+                "matched_domains": matched,
+                "sender_email_matched": sources.contains(&HostSource::SenderEmail),
+            }),
         })
     }
 }
@@ -93,37 +101,39 @@ impl Rule for DomainLookalike {
         // Sorted so the reported pairing never depends on hash-set iteration order.
         let mut iocs: Vec<String> = ctx.iocs.domains.iter().map(|d| display_host(d)).collect();
         iocs.sort();
-        let mut hosts: Vec<(String, String)> = ctx
-            .urls
-            .iter()
-            .filter_map(|u| host_of(u))
+        let mut hosts: Vec<(String, HostSource)> = ctx
+            .hosts()
+            .into_iter()
             // An exact IOC match is the other rule's (critical) finding.
-            .filter(|h| ctx.iocs.match_domain(h).is_none())
-            .map(|h| (display_host(&h), h))
+            .filter(|(h, _)| ctx.iocs.match_domain(h).is_none())
+            .map(|(h, src)| (display_host(&h), src))
             .collect();
         hosts.sort();
         hosts.dedup();
 
-        let mut found: Vec<(String, String, Kind)> = Vec::new();
-        for (shown, _) in hosts.iter().filter(|(shown, _)| !is_allowed(shown, &allow)) {
+        let mut found: Vec<(String, String, Kind, HostSource)> = Vec::new();
+        for (shown, src) in hosts.iter().filter(|(shown, _)| !is_allowed(shown, &allow)) {
             if let Some((ioc, kind)) = iocs
                 .iter()
                 .find_map(|ioc| classify(shown, ioc, &params).map(|k| (ioc, k)))
             {
-                found.push((shown.clone(), ioc.clone(), kind));
+                found.push((shown.clone(), ioc.clone(), kind, *src));
             }
         }
-        let (host, ioc, kind) = found.first()?;
+        let (host, ioc, kind, src) = found.first()?;
         Some(Hit {
             explanation: format!(
-                "링크 도메인 {host}이(가) 위협 지표 {ioc}와 유사 ({})",
+                "{} {host}이(가) 위협 지표 {ioc}와 유사 ({})",
+                HostSource::label([*src]),
                 kind.describe()
             ),
             evidence: json!({
                 "matches": found
                     .iter()
                     .take(MAX_REPORTED)
-                    .map(|(h, i, k)| json!({ "host": h, "ioc": i, "kind": k.as_str() }))
+                    .map(|(h, i, k, s)| json!({
+                        "host": h, "ioc": i, "kind": k.as_str(), "source": s.as_str(),
+                    }))
                     .collect::<Vec<_>>(),
             }),
         })

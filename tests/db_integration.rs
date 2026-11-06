@@ -856,3 +856,76 @@ async fn other_members_cannot_see_a_report_and_ioc_forces_critical(pool: PgPool)
     .unwrap();
     assert_eq!(level, "CRITICAL");
 }
+
+#[sqlx::test(migrations = "./migrations")]
+async fn sender_identity_is_stored_as_a_domain_and_survives_reassessment(pool: PgPool) {
+    let (st, app) = setup(pool).await;
+    let reporter = Uuid::new_v4();
+    let analyst = bearer(Uuid::new_v4(), Role::Analyst);
+
+    // An e-mail contact: the sender domain comes from the handle, the claimed domain from the
+    // signature. Neither the local part nor the full address may be stored.
+    let mut body = report_body("Jane.Doe@acme-c0rp.com", "0c0c0c0c0c0c0c0c");
+    body["platform"] = json!("EMAIL");
+    body["snapshot"]["claimed_company_domain"] = json!("https://www.acme-corp.com/");
+    let (report_id, _) = create_report_with(&app, &st, reporter, body).await;
+    while queue::run_one(&st).await.unwrap() {}
+
+    let (sender, company): (Option<String>, Option<String>) = sqlx::query_as(
+        "SELECT s.sender_email_domain, s.claimed_company_domain
+         FROM reports r JOIN account_snapshots s ON s.id = r.snapshot_id WHERE r.id = $1",
+    )
+    .bind(report_id)
+    .fetch_one(&st.pool)
+    .await
+    .unwrap();
+    assert_eq!(sender.as_deref(), Some("acme-c0rp.com"));
+    assert_eq!(company.as_deref(), Some("www.acme-corp.com"));
+
+    // The queued evaluation and a later re-assessment (which reloads the snapshot) agree.
+    let (code, r) = call(
+        &app,
+        Method::GET,
+        &format!("/reports/{report_id}"),
+        &bearer(reporter, Role::Member),
+        None,
+    )
+    .await;
+    assert_eq!(code, StatusCode::OK, "{r}");
+    let rules = |signals: &Value| -> Vec<String> {
+        signals
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|s| s["rule"].as_str().unwrap().to_string())
+            .collect()
+    };
+    let lookalike = "META_SENDER_DOMAIN_LOOKALIKE".to_string();
+    assert!(
+        rules(&r["assessment"]["signals"]).contains(&lookalike),
+        "{r}"
+    );
+    let (code, r) = call(
+        &app,
+        Method::POST,
+        &format!("/reports/{report_id}/reassess"),
+        &analyst,
+        None,
+    )
+    .await;
+    assert!(code.is_success(), "{code} {r}");
+    assert!(rules(&r["signals"]).contains(&lookalike), "{r}");
+
+    // Something that is not a domain is rejected up front.
+    let mut bad = report_body("@someone", "0d0d0d0d0d0d0d0d");
+    bad["snapshot"]["sender_email_domain"] = json!("not a domain");
+    let (code, _) = call(
+        &app,
+        Method::POST,
+        "/reports",
+        &bearer(reporter, Role::Member),
+        Some(bad),
+    )
+    .await;
+    assert_eq!(code, StatusCode::BAD_REQUEST);
+}
