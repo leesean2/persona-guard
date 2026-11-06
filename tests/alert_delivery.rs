@@ -90,6 +90,7 @@ fn state(pool: PgPool, webhook: Option<String>) -> AppState {
     AppState {
         pool,
         jwt_secret: SECRET.into(),
+        oidc: None,
         retention_days: 90,
         webhook_url: webhook,
         http: persona_guard::notify::http_client(),

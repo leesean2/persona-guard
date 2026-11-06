@@ -23,6 +23,7 @@ fn app() -> Router {
     api::router(AppState {
         pool,
         jwt_secret: SECRET.into(),
+        oidc: None,
         retention_days: 90,
         webhook_url: None,
         http: persona_guard::notify::http_client(),

@@ -23,7 +23,7 @@ tests/api_smoke.rs         DB 없이 도는 HTTP 테스트(인증·권한·입�
 ## 실행
 ```bash
 export DATABASE_URL=postgres://user:pass@localhost:5432/persona_guard
-export JWT_SECRET=<32자 이상>
+export JWT_SECRET=<32자 이상>    # HS256 공유 비밀. 사내 SSO(OIDC_ISSUER)를 쓰면 생략 가능
 export BIND_ADDR=127.0.0.1:8080   # 기본 0.0.0.0:8080
 export RETENTION_DAYS=90          # 기본 90
 export EVAL_WORKERS=2             # 이 프로세스의 평가 워커 수(기본 2, 0이면 큐에 넣기만 함)
@@ -34,7 +34,11 @@ export RDAP_BOOTSTRAP_URL=https://data.iana.org/rdap/dns.json   # 기본값. htt
 cargo run --release
 ```
 시작 시 마이그레이션을 적용하고 `RULE_SPECS`의 기본 규칙을 `detection_rules`에 시드합니다(이미 있으면 건드리지 않음).
-JWT는 `{ "sub": <uuid>, "role": "MEMBER|ANALYST|ADMIN", "exp": <unix>, "email"?: …, "name"?: … }` 형식이며, 사내 SSO가 발급한다고 가정합니다.
+인증 토큰은 두 가지를 받습니다(토큰의 `alg`로 경로가 정해지며, 그 밖의 알고리즘과 `none`은 거부).
+- **HS256 공유 비밀**(`JWT_SECRET`): `{ "sub": <uuid>, "role": "MEMBER|ANALYST|ADMIN", "exp": <unix>, "email"?: …, "name"?: … }`. 가장 단순하지만 비밀을 SSO와 서버가 나눠 가져야 합니다.
+- **사내 SSO(OIDC)**(`OIDC_ISSUER`): RS256/ES256 토큰을 SSO의 공개 키(JWKS)로 검증합니다. 아래 "사내 SSO 연동" 참고.
+
+`JWT_SECRET`과 `OIDC_ISSUER` 중 하나는 반드시 있어야 하고, 둘 다 있으면 양쪽 토큰을 받습니다(전환 기간용). `JWT_SECRET`이 비어 있으면 HS256은 완전히 꺼집니다(빈 비밀로 서명한 위조 토큰도 거부).
 
 ## 사용자 자동 생성 (SSO)
 `users` 행을 미리 만들 필요가 없습니다. 검증된 토큰으로 처음 요청이 오면 `sub`를 id로 하는 행을 만들고(감사 로그 `PROVISION_USER`), 이후에는 토큰을 따라갑니다.
@@ -44,6 +48,36 @@ JWT는 `{ "sub": <uuid>, "role": "MEMBER|ANALYST|ADMIN", "exp": <unix>, "email"?
 - 성공한 동기화는 메모리에 기억해서 요청마다 DB를 조회하지 않습니다. 인스턴스를 여러 개 띄우면 각자 기억하므로 TTL이 곧 최대 지연입니다.
 - 케이스 담당자는 **한 번이라도 SSO로 접속한** 분석가·관리자만 지정할 수 있습니다(`users`에 행이 있어야 하므로).
 - `AUTO_PROVISION_USERS=false`면 이전 방식(행을 직접 관리)으로 돌아가며, 이때는 `is_active`도 검사하지 않습니다.
+
+## 사내 SSO 연동 (OIDC)
+온프레미스처럼 자사 SSO(Keycloak, AD FS 등)를 쓰는 환경에서는 SSO가 비대칭 키로 서명한 토큰을 발급합니다. 서버는 SSO가 공개한 키(JWKS)로 서명을 검증하므로 **비밀을 공유하지 않습니다.**
+
+| 환경 변수 | 설명 |
+|---|---|
+| `OIDC_ISSUER` | 토큰의 `iss`와 정확히 같은 값. https만 허용. 이 변수가 있어야 SSO가 켜집니다 |
+| `OIDC_AUDIENCE` | 토큰의 `aud`에 있어야 하는 값(IdP에 등록한 이 앱의 클라이언트 ID). **필수** |
+| `OIDC_JWKS_URL` | 공개 키 목록 주소. 비우면 `<issuer>/.well-known/openid-configuration`의 `jwks_uri`를 쓰고, 그 문서의 `issuer`가 `OIDC_ISSUER`와 다르면 거부 |
+| `OIDC_ROLE_CLAIM` | 사용자의 그룹/역할이 든 클레임(기본 `roles`). `realm_access.roles`처럼 점으로 중첩 경로를 쓰고, URL 모양 클레임 이름도 그대로 씁니다. 배열이나 쉼표/공백으로 구분한 문자열 |
+| `OIDC_ADMIN_ROLES`, `OIDC_ANALYST_ROLES` | 쉼표로 구분한 그룹 이름. 일치하면 ADMIN/ANALYST(ADMIN 우선), **그 밖은 모두 MEMBER**. 이름은 대소문자까지 정확히 비교 |
+| `OIDC_LEEWAY_SECS` | `exp`/`nbf` 시계 오차 허용(기본 60, 최대 300) |
+| `OIDC_CA_FILE` | SSO의 TLS 인증서를 발급한 사설 CA의 PEM 파일(공인 CA면 불필요) |
+
+```bash
+export OIDC_ISSUER=https://sso.corp.example/realms/main
+export OIDC_AUDIENCE=persona-guard
+export OIDC_ROLE_CLAIM=realm_access.roles          # Keycloak 기본. 다른 IdP는 해당 클레임 이름으로
+export OIDC_ADMIN_ROLES=persona-guard-admins
+export OIDC_ANALYST_ROLES=persona-guard-analysts
+export OIDC_CA_FILE=/etc/persona-guard/corp-ca.pem
+```
+- **무엇을 검증하나**: 서명(RS256/ES256만), `iss`, `aud`, `exp`, `nbf`, `sub`. 하나라도 없거나 틀리면 401입니다.
+  RSA 키는 2048비트 이상, EC는 P-256만 받고, 용도가 `sig`가 아니거나 `alg`가 다른 키는 쓰지 않습니다. 서명 검증은 이미 빌드에 있는 `ring`이 하며, 취약점 경고가 있는 `rsa` 크레이트는 쓰지 않습니다.
+- **토큰이 가리키는 키는 믿지 않습니다.** 헤더의 `jku`·`jwk`·`x5u`는 무시하고, 관리자가 설정한 JWKS 주소만 씁니다. 키 종류와 알고리즘이 맞지 않으면(공개 키를 HMAC 비밀로 쓰는 공격 등) 거부합니다.
+- **키 캐시**: 10분간 재사용하고, 모르는 `kid`(키 교체)가 오면 다시 가져오되 **30초에 한 번**만 합니다(임의의 `kid`로 IdP를 괴롭힐 수 없음). IdP가 죽어도 24시간 안에 가져온 키로는 계속 검증하지만, 모르는 키는 거부합니다(열어 주지 않음). 시작할 때 한 번 가져와 주소·CA 오류를 로그에 바로 남깁니다.
+- **사용자 id**: `sub`가 UUID면 그대로, 아니면 발급자와 함께 해시한 안정적인 UUID를 씁니다. 같은 사람은 항상 같은 `users` 행이고, 발급자가 다르면 섞이지 않습니다. `email`/`name`(없으면 `preferred_username`)은 사용자 행을 채우는 데만 씁니다. **HS256에서 SSO로 옮기면 `sub`가 달라 사용자 행이 새로 생깁니다**(기존 신고는 이전 행에 남음).
+- **역할은 토큰이 기준**: 위 그룹 이름으로 매핑하고, 바뀌면 다음 요청에 동기화됩니다. 그룹이 없으면 MEMBER이므로, IdP에 그룹을 만들어 분석가·관리자에게만 붙이세요.
+- **한계**: 토큰 폐기(로그아웃, 계정 정지)는 토큰이 만료될 때까지 반영되지 않습니다. 즉시 차단은 `users.is_active=false`(최대 `USER_SYNC_TTL_SECS` 안에 반영)로 하고, 토큰 수명은 짧게(예: 10~15분) 발급하세요.
+- **검증 범위**: 공개 규격(OIDC·JWKS)에 따라 구현했고, `openssl`이 독립적으로 서명한 RS256·ES256 토큰과 가짜 IdP 서버(발견, 키 교체, 재조회 제한, 장애)로 시험했습니다. **실제 사내 IdP로는 아직 시험하지 못했으므로**, 연결할 때 `iss`·`aud` 값과 역할 클레임 이름을 해당 IdP의 토큰 내용에서 먼저 확인하세요(JWT를 디코딩해 보면 됩니다).
 
 ## API (`/api/v1`)
 | Method | Path | 권한 |
@@ -280,10 +314,10 @@ make check                 # 같은 명령의 별칭 (fmt, fmt-fix, lint, test, 
 
 ## 테스트
 ```bash
-cargo test    # 단위 99 + HTTP 스모크 7 + 시퀀스 말뭉치 1 (DB·네트워크 불필요)
+cargo test    # 단위 112 + HTTP 스모크 7 + 시퀀스 말뭉치 1 (DB·네트워크 불필요)
 cargo test real_registries -- --ignored --nocapture   # 실제 IANA·등록 기관 조회 수동 점검 (인터넷 필요)
 
-# 실제 PostgreSQL이 필요한 통합 테스트 33개 포함 (db_integration 17 + alert_delivery 16) (테스트마다 새 DB를 만들어 격리)
+# 실제 PostgreSQL이 필요한 통합 테스트 43개 포함 (db_integration 19 + alert_delivery 16 + oidc_flow 8, oidc_flow는 DB 없이 가짜 SSO 서버로 도는 시험) (테스트마다 새 DB를 만들어 격리)
 # RDAP는 테스트 안에 띄운 가짜 등록 기관으로 검증합니다(인터넷 불필요)
 DATABASE_URL=postgres://user:pass@localhost:5432/postgres cargo test --features db-tests
 ```

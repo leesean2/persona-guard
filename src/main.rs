@@ -58,9 +58,27 @@ async fn main() -> anyhow::Result<()> {
     db::seed_rules(&pool).await?;
     retention::spawn(pool.clone());
 
+    // Company SSO: build the verifier (bad CA file or URL fails startup) and fetch the signing
+    // keys once, so a wrong address shows up in the log now rather than as a login error later.
+    let oidc = match cfg.oidc.clone() {
+        Some(c) => {
+            let o = std::sync::Arc::new(persona_guard::oidc::Oidc::new(c)?);
+            o.warm().await;
+            Some(o)
+        }
+        None => None,
+    };
+    if oidc.is_some() && !cfg.jwt_secret.is_empty() {
+        tracing::warn!(
+            "both OIDC and JWT_SECRET are set: HS256 shared-secret tokens are still accepted; \
+             unset JWT_SECRET once company SSO works"
+        );
+    }
+
     let state = AppState {
         pool,
         jwt_secret: cfg.jwt_secret,
+        oidc,
         retention_days: cfg.retention_days,
         webhook_url: cfg.webhook_url,
         http: persona_guard::notify::http_client(),

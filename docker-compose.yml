@@ -1,5 +1,6 @@
 # Local development stack. Secrets come from your shell or a .env file (git-ignored):
 #   JWT_SECRET=<32+ random chars> POSTGRES_PASSWORD=<password> docker compose up --build
+# With company SSO (OIDC) set OIDC_ISSUER / OIDC_AUDIENCE instead; JWT_SECRET is then optional.
 services:
   db:
     image: postgres:16-alpine
@@ -24,11 +25,25 @@ services:
         condition: service_healthy
     environment:
       DATABASE_URL: postgres://persona:${POSTGRES_PASSWORD}@db:5432/persona_guard
-      JWT_SECRET: ${JWT_SECRET:?set JWT_SECRET (32+ chars)}
+      # HS256 shared secret (32+ chars). Optional when OIDC_ISSUER is set; the app refuses to
+      # start with neither.
+      JWT_SECRET: ${JWT_SECRET:-}
+      # Company SSO over OpenID Connect (see README, "사내 SSO 연동"). Empty = off.
+      OIDC_ISSUER: ${OIDC_ISSUER:-}
+      OIDC_AUDIENCE: ${OIDC_AUDIENCE:-}
+      OIDC_JWKS_URL: ${OIDC_JWKS_URL:-}
+      OIDC_ROLE_CLAIM: ${OIDC_ROLE_CLAIM:-}
+      OIDC_ADMIN_ROLES: ${OIDC_ADMIN_ROLES:-}
+      OIDC_ANALYST_ROLES: ${OIDC_ANALYST_ROLES:-}
+      OIDC_LEEWAY_SECS: ${OIDC_LEEWAY_SECS:-}
+      OIDC_CA_FILE: ${OIDC_CA_FILE:-}
       RETENTION_DAYS: ${RETENTION_DAYS:-90}
       EVAL_WORKERS: ${EVAL_WORKERS:-2}
       AUTO_PROVISION_USERS: ${AUTO_PROVISION_USERS:-true}
       ALERT_WEBHOOK_URL: ${ALERT_WEBHOOK_URL:-}
+    # A private CA for the SSO's TLS certificate: mount the PEM and point OIDC_CA_FILE at it.
+    # volumes:
+    #   - ./corp-ca.pem:/etc/persona-guard/corp-ca.pem:ro
     ports:
       - "127.0.0.1:${APP_PORT:-8080}:8080"
     restart: unless-stopped

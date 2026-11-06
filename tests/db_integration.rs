@@ -25,6 +25,7 @@ fn state(pool: PgPool) -> AppState {
     AppState {
         pool,
         jwt_secret: SECRET.into(),
+        oidc: None,
         retention_days: 90,
         webhook_url: None,
         http: persona_guard::notify::http_client(),
@@ -1524,4 +1525,203 @@ async fn labels_signal_feedback_review_sampling_stats_and_export(pool: PgPool) {
         .await
         .unwrap();
     assert_eq!(left, 0);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn company_sso_tokens_authenticate_map_roles_and_keep_the_other_paths_closed(pool: PgPool) {
+    use persona_guard::oidc::{
+        subject_uuid,
+        testkit::{jwks, EcKey},
+        Oidc, OidcConfig,
+    };
+    use std::sync::Arc;
+
+    const ISS: &str = "https://sso.corp.example";
+    let key = EcKey::generate("sso-1");
+    let oidc = Oidc::insecure_for_tests(OidcConfig {
+        issuer: ISS.into(),
+        audience: "persona-guard".into(),
+        jwks_url: Some("http://127.0.0.1:9/jwks".into()),
+        role_claim: "realm_access.roles".into(),
+        admin_roles: vec!["pg-admins".into()],
+        analyst_roles: vec!["pg-analysts".into()],
+        leeway_secs: 5,
+        ca_file: None,
+    })
+    .unwrap();
+    oidc.seed(&jwks(&[key.jwk()])).await;
+
+    db::seed_rules(&pool).await.unwrap();
+    let mut st = state(pool);
+    st.oidc = Some(Arc::new(oidc));
+    let app = api::router(st.clone());
+
+    let sso = |sub: &str, roles: Value| {
+        let t = key.token(&json!({
+            "iss": ISS, "aud": "persona-guard", "sub": sub,
+            "exp": chrono::Utc::now().timestamp() + 3600,
+            "email": format!("{sub}@corp.example"), "preferred_username": sub,
+            "realm_access": { "roles": roles },
+        }));
+        format!("Bearer {t}")
+    };
+    let status_of = |auth: String, path: &'static str| {
+        let app = app.clone();
+        async move { call(&app, Method::GET, path, &auth, None).await.0 }
+    };
+
+    // An analyst by group: allowed on analyst endpoints, forbidden on admin ones.
+    assert_eq!(
+        status_of(sso("carol", json!(["pg-analysts"])), "/stats/queue").await,
+        StatusCode::OK
+    );
+    assert_eq!(
+        status_of(sso("carol", json!(["pg-analysts"])), "/audit-logs").await,
+        StatusCode::FORBIDDEN
+    );
+    // The user row was created from the token, keyed by the hashed subject.
+    let (role, email): (String, String) =
+        sqlx::query_as("SELECT role::text, email FROM users WHERE id = $1")
+            .bind(subject_uuid(ISS, "carol"))
+            .fetch_one(&st.pool)
+            .await
+            .unwrap();
+    assert_eq!(
+        (role.as_str(), email.as_str()),
+        ("ANALYST", "carol@corp.example")
+    );
+
+    // No matching group: a plain member. The role follows the token on the very next request.
+    assert_eq!(
+        status_of(sso("carol", json!(["staff"])), "/stats/queue").await,
+        StatusCode::FORBIDDEN
+    );
+    let role: String = sqlx::query_scalar("SELECT role::text FROM users WHERE id = $1")
+        .bind(subject_uuid(ISS, "carol"))
+        .fetch_one(&st.pool)
+        .await
+        .unwrap();
+    assert_eq!(role, "MEMBER");
+    // An admin group wins.
+    assert_eq!(
+        status_of(
+            sso("dave", json!(["pg-admins", "pg-analysts"])),
+            "/audit-logs"
+        )
+        .await,
+        StatusCode::OK
+    );
+
+    // Everything else is a 401: a stranger's key, a missing token, the shared-secret path (not
+    // configured here: `jwt_secret` is empty), and a token of the wrong audience.
+    let stranger = EcKey::generate("sso-1");
+    let forged = format!(
+        "Bearer {}",
+        stranger.token(&json!({ "iss": ISS, "aud": "persona-guard", "sub": "eve",
+                                "exp": chrono::Utc::now().timestamp() + 3600 }))
+    );
+    assert_eq!(
+        status_of(forged, "/stats/queue").await,
+        StatusCode::UNAUTHORIZED
+    );
+    let wrong_aud = format!(
+        "Bearer {}",
+        key.token(&json!({ "iss": ISS, "aud": "another-app", "sub": "eve",
+                           "exp": chrono::Utc::now().timestamp() + 3600 }))
+    );
+    assert_eq!(
+        status_of(wrong_aud, "/stats/queue").await,
+        StatusCode::UNAUTHORIZED
+    );
+    let mut no_secret = st.clone();
+    no_secret.jwt_secret = String::new();
+    let app_no_secret = api::router(no_secret);
+    let hs256 = bearer(Uuid::new_v4(), Role::Admin); // signed with the (unset) shared secret
+    let (code, _) = call(&app_no_secret, Method::GET, "/stats/queue", &hs256, None).await;
+    assert_eq!(
+        code,
+        StatusCode::UNAUTHORIZED,
+        "HS256 is off when no secret is configured"
+    );
+    // The real danger of an unset secret: HMAC accepts an empty key, so a token signed with ""
+    // would verify against "". It must be refused because HS256 is switched off, not merely
+    // because the signature happens to differ.
+    persona_guard::jwt_crypto::install();
+    let forged_with_empty_secret = format!(
+        "Bearer {}",
+        encode(
+            &Header::default(),
+            &Claims {
+                sub: Uuid::new_v4(),
+                role: Role::Admin,
+                exp: (chrono::Utc::now().timestamp() + 3600) as usize,
+                email: None,
+                name: None,
+            },
+            &EncodingKey::from_secret(b""),
+        )
+        .unwrap()
+    );
+    let (code, _) = call(
+        &app_no_secret,
+        Method::GET,
+        "/audit-logs",
+        &forged_with_empty_secret,
+        None,
+    )
+    .await;
+    assert_eq!(
+        code,
+        StatusCode::UNAUTHORIZED,
+        "a token signed with an empty secret must not work"
+    );
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn shared_secret_tokens_still_work_next_to_company_sso_and_sso_tokens_need_sso(pool: PgPool) {
+    use persona_guard::oidc::{testkit::EcKey, Oidc, OidcConfig};
+    use std::sync::Arc;
+
+    let (st, app) = setup(pool).await;
+    // HS256 with SSO *not* configured: an ES256 token is refused, the shared secret works.
+    let key = EcKey::generate("k");
+    let es = format!(
+        "Bearer {}",
+        key.token(
+            &json!({ "iss": "https://sso.corp.example", "aud": "a", "sub": "x",
+                           "exp": chrono::Utc::now().timestamp() + 3600 })
+        )
+    );
+    let (code, _) = call(&app, Method::GET, "/stats/queue", &es, None).await;
+    assert_eq!(code, StatusCode::UNAUTHORIZED);
+    let analyst = bearer(Uuid::new_v4(), Role::Analyst);
+    assert_eq!(
+        call(&app, Method::GET, "/stats/queue", &analyst, None)
+            .await
+            .0,
+        StatusCode::OK
+    );
+
+    // With SSO configured as well, the shared-secret path is unchanged.
+    let mut both = st.clone();
+    both.oidc = Some(Arc::new(
+        Oidc::insecure_for_tests(OidcConfig {
+            issuer: "https://sso.corp.example".into(),
+            audience: "a".into(),
+            jwks_url: Some("http://127.0.0.1:9/jwks".into()),
+            role_claim: "roles".into(),
+            admin_roles: vec![],
+            analyst_roles: vec![],
+            leeway_secs: 0,
+            ca_file: None,
+        })
+        .unwrap(),
+    ));
+    let app_both = api::router(both);
+    assert_eq!(
+        call(&app_both, Method::GET, "/stats/queue", &analyst, None)
+            .await
+            .0,
+        StatusCode::OK
+    );
 }

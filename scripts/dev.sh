@@ -10,7 +10,8 @@
 #   scripts/dev.sh check      fmt + lint + test + db-test (what CI runs)
 #
 # The source is copied into the container, so `target/` and build output never touch your
-# working tree; compiled artefacts live in the `pg-target` Docker volume and are reused.
+# working tree; compiled artefacts live in the `pg-target` Docker volume and are reused (the
+# dependencies; the crate itself is rebuilt on every run).
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
@@ -36,7 +37,11 @@ docker_run() {
 }
 
 # Copy the tree (without target/ and .git/) to a scratch directory inside the container.
-COPY='mkdir /work && tar -C /src --exclude=./target --exclude=./.git -cf - . | tar -C /work -xf - && cd /work'
+# `-m` stamps the copied files with the current time. Without it they keep the host's modification
+# times, and cargo (which compares mtimes) can take a *stale build* in the shared target volume for
+# up to date: e.g. after a mutated copy of a file was built there, the original, older-looking
+# file would reuse the mutant's binary.
+COPY='mkdir /work && tar -C /src --exclude=./target --exclude=./.git -cf - . | tar -C /work -xmf - && cd /work'
 COMPONENTS='rustup component add clippy rustfmt >/dev/null 2>&1'
 
 fmt()  { docker_run -v "$HOST_DIR:/src:ro" -- "$COPY && $COMPONENTS && cargo fmt --check && echo 'fmt: ok'"; }
