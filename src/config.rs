@@ -1,9 +1,14 @@
 use anyhow::{Context, Result};
 
+use crate::oidc::OidcConfig;
+
 #[derive(Debug, Clone)]
 pub struct Config {
     pub database_url: String,
+    /// HS256 shared secret; empty = HS256 tokens are not accepted (OIDC only).
     pub jwt_secret: String,
+    /// Company SSO over OpenID Connect (RS256/ES256 verified against the IdP's JWKS).
+    pub oidc: Option<OidcConfig>,
     pub bind_addr: String,
     pub retention_days: i64,
     pub webhook_url: Option<String>,
@@ -21,10 +26,19 @@ pub struct Config {
 
 impl Config {
     pub fn from_env() -> Result<Self> {
-        let jwt_secret = std::env::var("JWT_SECRET").context("JWT_SECRET is required")?;
-        if jwt_secret.len() < 32 {
-            anyhow::bail!("JWT_SECRET must be at least 32 characters");
-        }
+        let oidc = oidc_from(|k| std::env::var(k).ok())?;
+        // HS256 shared secret: required unless company SSO is configured. When both are set,
+        // both kinds of token are accepted (a migration aid; unset JWT_SECRET once SSO works).
+        let jwt_secret = match std::env::var("JWT_SECRET") {
+            Ok(s) if !s.is_empty() => {
+                if s.len() < 32 {
+                    anyhow::bail!("JWT_SECRET must be at least 32 characters");
+                }
+                s
+            }
+            _ if oidc.is_some() => String::new(),
+            _ => anyhow::bail!("JWT_SECRET is required (or configure OIDC_ISSUER)"),
+        };
         let webhook_url = std::env::var("ALERT_WEBHOOK_URL")
             .ok()
             .filter(|u| !u.trim().is_empty());
@@ -83,11 +97,139 @@ impl Config {
             webhook_url,
             database_url: std::env::var("DATABASE_URL").context("DATABASE_URL is required")?,
             jwt_secret,
+            oidc,
             bind_addr: std::env::var("BIND_ADDR").unwrap_or_else(|_| "0.0.0.0:8080".into()),
             retention_days: std::env::var("RETENTION_DAYS")
                 .ok()
                 .and_then(|v| v.parse().ok())
                 .unwrap_or(90),
         })
+    }
+}
+
+/// `OIDC_*` settings. `None` when `OIDC_ISSUER` is not set; any other `OIDC_*` setting without it
+/// is an error, so a typo cannot silently leave SSO off.
+fn oidc_from(get: impl Fn(&str) -> Option<String>) -> Result<Option<OidcConfig>> {
+    let get = |k: &str| {
+        get(k)
+            .map(|v| v.trim().to_owned())
+            .filter(|v| !v.is_empty())
+    };
+    let list = |k: &str| -> Vec<String> {
+        get(k)
+            .map(|v| {
+                v.split(',')
+                    .map(|p| p.trim().to_owned())
+                    .filter(|p| !p.is_empty())
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    let Some(issuer) = get("OIDC_ISSUER") else {
+        for k in [
+            "OIDC_AUDIENCE",
+            "OIDC_JWKS_URL",
+            "OIDC_ROLE_CLAIM",
+            "OIDC_ADMIN_ROLES",
+            "OIDC_ANALYST_ROLES",
+            "OIDC_LEEWAY_SECS",
+            "OIDC_CA_FILE",
+        ] {
+            if get(k).is_some() {
+                anyhow::bail!("{k} is set but OIDC_ISSUER is not");
+            }
+        }
+        return Ok(None);
+    };
+    if !issuer.starts_with("https://") {
+        anyhow::bail!("OIDC_ISSUER must be an https url");
+    }
+    let audience = get("OIDC_AUDIENCE").context("OIDC_AUDIENCE is required with OIDC_ISSUER")?;
+    let jwks_url = get("OIDC_JWKS_URL");
+    if jwks_url
+        .as_ref()
+        .is_some_and(|u| !u.starts_with("https://"))
+    {
+        anyhow::bail!("OIDC_JWKS_URL must be an https url");
+    }
+    let leeway_secs = match get("OIDC_LEEWAY_SECS") {
+        Some(v) => v
+            .parse::<u64>()
+            .ok()
+            .filter(|n| *n <= 300)
+            .context("OIDC_LEEWAY_SECS must be between 0 and 300")?,
+        None => 60,
+    };
+    Ok(Some(OidcConfig {
+        issuer,
+        audience,
+        jwks_url,
+        role_claim: get("OIDC_ROLE_CLAIM").unwrap_or_else(|| "roles".into()),
+        admin_roles: list("OIDC_ADMIN_ROLES"),
+        analyst_roles: list("OIDC_ANALYST_ROLES"),
+        leeway_secs,
+        ca_file: get("OIDC_CA_FILE").map(Into::into),
+    }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashMap;
+
+    fn parse(pairs: &[(&str, &str)]) -> Result<Option<OidcConfig>> {
+        let m: HashMap<String, String> = pairs
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect();
+        oidc_from(|k| m.get(k).cloned())
+    }
+
+    #[test]
+    fn oidc_is_off_without_an_issuer_and_a_stray_setting_is_an_error() {
+        assert!(parse(&[]).unwrap().is_none());
+        let err = parse(&[("OIDC_AUDIENCE", "x")]).unwrap_err().to_string();
+        assert!(err.contains("OIDC_AUDIENCE"), "{err}");
+        assert!(parse(&[("OIDC_ADMIN_ROLES", "a")]).is_err());
+    }
+
+    #[test]
+    fn oidc_settings_are_parsed_and_validated() {
+        let c = parse(&[
+            ("OIDC_ISSUER", " https://sso.corp.example/realms/main "),
+            ("OIDC_AUDIENCE", "persona-guard"),
+            ("OIDC_ROLE_CLAIM", "realm_access.roles"),
+            ("OIDC_ADMIN_ROLES", "pg-admins, security-leads ,"),
+            ("OIDC_ANALYST_ROLES", "pg-analysts"),
+        ])
+        .unwrap()
+        .unwrap();
+        assert_eq!(c.issuer, "https://sso.corp.example/realms/main");
+        assert_eq!(c.jwks_url, None);
+        assert_eq!(c.role_claim, "realm_access.roles");
+        assert_eq!(c.admin_roles, ["pg-admins", "security-leads"]);
+        assert_eq!((c.leeway_secs, c.ca_file), (60, None));
+
+        let base = [
+            ("OIDC_ISSUER", "https://sso.corp.example"),
+            ("OIDC_AUDIENCE", "a"),
+        ];
+        let with = |extra: (&'static str, &'static str)| {
+            let mut v = base.to_vec();
+            v.push(extra);
+            parse(&v)
+        };
+        assert!(with(("OIDC_JWKS_URL", "http://sso.corp.example/jwks")).is_err());
+        assert!(with(("OIDC_LEEWAY_SECS", "301")).is_err());
+        assert!(with(("OIDC_LEEWAY_SECS", "x")).is_err());
+        assert!(parse(&[
+            ("OIDC_ISSUER", "http://sso.corp.example"),
+            ("OIDC_AUDIENCE", "a")
+        ])
+        .is_err());
+        assert!(
+            parse(&[("OIDC_ISSUER", "https://sso.corp.example")]).is_err(),
+            "audience is required"
+        );
     }
 }

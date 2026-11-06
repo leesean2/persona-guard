@@ -2,13 +2,14 @@ use axum::{
     extract::FromRequestParts,
     http::{header::AUTHORIZATION, request::Parts},
 };
-use jsonwebtoken::{decode, Algorithm, DecodingKey, Validation};
+use jsonwebtoken::{decode, decode_header, Algorithm, DecodingKey, Validation};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::{domain::Role, error::AppError, AppState};
 
-/// Claims issued by the company SSO / identity provider (HS256 shared secret in the MVP).
+/// Claims of an authenticated user. HS256 tokens carry them directly (shared secret, the MVP);
+/// OIDC tokens are mapped onto them (see `oidc`).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Claims {
     pub sub: Uuid,
@@ -21,6 +22,22 @@ pub struct Claims {
     pub name: Option<String>,
 }
 
+/// Checks a bearer token. The token's algorithm picks the path, never its contents: HS256 is
+/// verified with the shared secret (and only when one is configured), RS256/ES256 with the SSO's
+/// published keys (and only when SSO is configured). Anything else, including `none`, is refused.
+pub async fn authenticate(state: &AppState, token: &str) -> Result<Claims, AppError> {
+    let header = decode_header(token).map_err(|_| AppError::Unauthorized)?;
+    match header.alg {
+        Algorithm::HS256 if !state.jwt_secret.is_empty() => verify(token, &state.jwt_secret),
+        Algorithm::RS256 | Algorithm::ES256 => match &state.oidc {
+            Some(oidc) => oidc.verify(token).await,
+            None => Err(AppError::Unauthorized),
+        },
+        _ => Err(AppError::Unauthorized),
+    }
+}
+
+/// HS256 token signed with the shared secret.
 pub fn verify(token: &str, secret: &str) -> Result<Claims, AppError> {
     crate::jwt_crypto::install();
     decode::<Claims>(
@@ -49,7 +66,7 @@ impl FromRequestParts<AppState> for Auth {
             .and_then(|v| v.to_str().ok())
             .and_then(|v| v.strip_prefix("Bearer "))
             .ok_or(AppError::Unauthorized)?;
-        let claims = verify(token, &state.jwt_secret)?;
+        let claims = authenticate(state, token).await?;
         crate::provision::ensure(state, &claims).await?;
         Ok(Auth(claims))
     }

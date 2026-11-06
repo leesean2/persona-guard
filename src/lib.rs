@@ -15,6 +15,7 @@ pub mod domaincheck;
 pub mod error;
 pub mod jwt_crypto;
 pub mod notify;
+pub mod oidc;
 pub mod provision;
 pub mod queue;
 pub mod replay;
@@ -27,7 +28,10 @@ use sqlx::PgPool;
 #[derive(Clone)]
 pub struct AppState {
     pub pool: PgPool,
+    /// HS256 shared secret; empty = HS256 tokens are refused (company SSO only).
     pub jwt_secret: String,
+    /// Company SSO (OIDC, RS256/ES256 via JWKS); `None` = only HS256 tokens are accepted.
+    pub oidc: Option<std::sync::Arc<oidc::Oidc>>,
     pub retention_days: i64,
     /// Slack-compatible incoming webhook for HIGH/CRITICAL alerts; `None` disables alerts.
     pub webhook_url: Option<String>,

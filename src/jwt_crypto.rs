@@ -1,16 +1,22 @@
-//! HS256-only crypto backend for `jsonwebtoken`.
+//! Crypto backend for `jsonwebtoken`: sign HS256, verify HS256 / RS256 / ES256.
 //!
 //! Since version 10, jsonwebtoken needs a crypto backend: either one of its `rust_crypto` /
-//! `aws_lc_rs` features, or a [`CryptoProvider`] installed by the application. Tokens here are
-//! HS256 with a shared secret (see `auth`), and nothing else is ever accepted, so the built-in
-//! backends would only add code we do not want: `rust_crypto` builds the `rsa` crate (affected
-//! by RUSTSEC-2023-0071 with no fixed release, so `cargo audit` would fail), and `aws_lc_rs`
-//! builds a C library.
+//! `aws_lc_rs` features, or a [`CryptoProvider`] installed by the application. The built-in
+//! backends would add code we do not want: `rust_crypto` builds the `rsa` crate (affected by
+//! RUSTSEC-2023-0071 with no fixed release, so `cargo audit` would fail), and `aws_lc_rs` builds
+//! a C library.
 //!
-//! This provider implements exactly HMAC-SHA256 with the RustCrypto `hmac`/`sha2` crates (already
-//! in the build through sqlx), the same way jsonwebtoken's own `rust_crypto` backend does, with a
-//! constant-time comparison (`Mac::verify_slice`). Every other algorithm is refused here as well
-//! as by `Validation`, and JWK helpers are not supported.
+//! * **HS256** (shared-secret tokens, see `auth`): HMAC-SHA256 with the RustCrypto `hmac`/`sha2`
+//!   crates (already in the build through sqlx), constant-time comparison (`Mac::verify_slice`).
+//!   This is also the only algorithm that can be *signed*, which tests use.
+//! * **RS256 / ES256, verification only** (company SSO over OIDC, see `oidc`): the signature check
+//!   is `ring`, which rustls already builds, so no extra crate and no `rsa`. RSA keys must have
+//!   2048..8192-bit moduli; ES256 keys must be P-256 points. A key is used only for its own
+//!   algorithm family, so an RSA *public* key can never be used as an HMAC secret (the classic
+//!   algorithm-confusion attack).
+//!
+//! Every other algorithm is refused here, as well as by `Validation`, and JWK helpers are not
+//! supported.
 //!
 //! **Order matters:** jsonwebtoken fixes its process-wide provider the first time a token is
 //! encoded or decoded. [`install`] must run before that; `auth::verify` and `main` call it, and
@@ -22,7 +28,8 @@ use std::sync::Once;
 use hmac::{Hmac, KeyInit, Mac};
 use jsonwebtoken::crypto::{CryptoProvider, JwtSigner, JwtVerifier, KeyUtils};
 use jsonwebtoken::errors::{ErrorKind, Result};
-use jsonwebtoken::{Algorithm, AlgorithmFamily, DecodingKey, EncodingKey};
+use jsonwebtoken::{Algorithm, AlgorithmFamily, DecodingKey, DecodingKeyKind, EncodingKey};
+use ring::signature::{UnparsedPublicKey, ECDSA_P256_SHA256_FIXED, RSA_PKCS1_2048_8192_SHA256};
 use sha2::Sha256;
 use signature::{Signer, Verifier};
 
@@ -73,16 +80,115 @@ fn signer(alg: &Algorithm, key: &EncodingKey) -> Result<Box<dyn JwtSigner>> {
     Ok(Box::new(Hs256Signer(mac)))
 }
 
-fn verifier(alg: &Algorithm, key: &DecodingKey) -> Result<Box<dyn JwtVerifier>> {
-    if *alg != Algorithm::HS256 {
-        return Err(ErrorKind::InvalidAlgorithm.into());
+// ---- RS256 / ES256 verification with ring ------------------------------------------------------
+
+/// DER length octets.
+fn der_len(len: usize, out: &mut Vec<u8>) {
+    if len < 0x80 {
+        out.push(len as u8);
+    } else if len < 0x100 {
+        out.extend([0x81, len as u8]);
+    } else {
+        out.extend([0x82, (len >> 8) as u8, len as u8]);
     }
-    if key.family() != AlgorithmFamily::Hmac {
+}
+
+/// A positive ASN.1 INTEGER from big-endian magnitude bytes (leading zeros stripped, one `0x00`
+/// added when the top bit is set, as DER requires).
+fn der_uint(magnitude: &[u8], out: &mut Vec<u8>) {
+    let start = magnitude
+        .iter()
+        .position(|b| *b != 0)
+        .unwrap_or(magnitude.len());
+    let m = &magnitude[start..];
+    let pad = m.first().is_none_or(|b| b & 0x80 != 0);
+    out.push(0x02);
+    der_len(m.len() + usize::from(pad), out);
+    if pad {
+        out.push(0);
+    }
+    out.extend_from_slice(m);
+}
+
+/// PKCS#1 `RSAPublicKey ::= SEQUENCE { modulus INTEGER, publicExponent INTEGER }`, the format
+/// ring's RSA verification takes.
+fn rsa_public_key_der(n: &[u8], e: &[u8]) -> Vec<u8> {
+    let mut body = Vec::with_capacity(n.len() + e.len() + 12);
+    der_uint(n, &mut body);
+    der_uint(e, &mut body);
+    let mut out = Vec::with_capacity(body.len() + 4);
+    out.push(0x30);
+    der_len(body.len(), &mut out);
+    out.extend_from_slice(&body);
+    out
+}
+
+struct RingVerifier {
+    alg: Algorithm,
+    scheme: &'static dyn ring::signature::VerificationAlgorithm,
+    public_key: Vec<u8>,
+}
+
+impl Verifier<Vec<u8>> for RingVerifier {
+    fn verify(&self, msg: &[u8], sig: &Vec<u8>) -> std::result::Result<(), signature::Error> {
+        UnparsedPublicKey::new(self.scheme, &self.public_key)
+            .verify(msg, sig)
+            .map_err(|_| signature::Error::new())
+    }
+}
+
+impl JwtVerifier for RingVerifier {
+    fn algorithm(&self) -> Algorithm {
+        self.alg
+    }
+}
+
+fn rsa_verifier(key: &DecodingKey) -> Result<Box<dyn JwtVerifier>> {
+    if key.family() != AlgorithmFamily::Rsa {
         return Err(ErrorKind::InvalidKeyFormat.into());
     }
-    let mac = HmacSha256::new_from_slice(key.try_get_as_bytes()?)
-        .map_err(|_| ErrorKind::InvalidKeyFormat)?;
-    Ok(Box::new(Hs256Verifier(mac)))
+    let public_key = match key.kind() {
+        DecodingKeyKind::RsaModulusExponent { n, e } => rsa_public_key_der(n, e),
+        DecodingKeyKind::SecretOrDer(der) => der.clone(),
+    };
+    Ok(Box::new(RingVerifier {
+        alg: Algorithm::RS256,
+        scheme: &RSA_PKCS1_2048_8192_SHA256,
+        public_key,
+    }))
+}
+
+fn ec_verifier(key: &DecodingKey) -> Result<Box<dyn JwtVerifier>> {
+    if key.family() != AlgorithmFamily::Ec {
+        return Err(ErrorKind::InvalidKeyFormat.into());
+    }
+    // An uncompressed P-256 point: 0x04 || x (32 bytes) || y (32 bytes). ring checks that it lies
+    // on the curve; any other length (P-384, P-521, compressed) is refused here.
+    let point = key.try_get_as_bytes()?;
+    if point.len() != 65 || point[0] != 0x04 {
+        return Err(ErrorKind::InvalidEcdsaKey.into());
+    }
+    Ok(Box::new(RingVerifier {
+        alg: Algorithm::ES256,
+        scheme: &ECDSA_P256_SHA256_FIXED,
+        public_key: point.to_vec(),
+    }))
+}
+
+fn verifier(alg: &Algorithm, key: &DecodingKey) -> Result<Box<dyn JwtVerifier>> {
+    match alg {
+        Algorithm::HS256 => {
+            if key.family() != AlgorithmFamily::Hmac {
+                return Err(ErrorKind::InvalidKeyFormat.into());
+            }
+            let mac = HmacSha256::new_from_slice(key.try_get_as_bytes()?)
+                .map_err(|_| ErrorKind::InvalidKeyFormat)?;
+            Ok(Box::new(Hs256Verifier(mac)))
+        }
+        Algorithm::RS256 => rsa_verifier(key),
+        Algorithm::ES256 => ec_verifier(key),
+        _ => Err(ErrorKind::InvalidAlgorithm.into()),
+    }
 }
 
 static PROVIDER: CryptoProvider = CryptoProvider {
@@ -92,7 +198,7 @@ static PROVIDER: CryptoProvider = CryptoProvider {
     key_utils: KeyUtils::new_unimplemented(),
 };
 
-/// Installs the HS256 provider as jsonwebtoken's process-wide backend. Idempotent.
+/// Installs this provider as jsonwebtoken's process-wide backend. Idempotent.
 ///
 /// Panics if jsonwebtoken already fixed a different provider, which happens only when a token
 /// was encoded or decoded before this call: failing loudly beats every token check panicking.
@@ -214,6 +320,80 @@ mod tests {
             &EncodingKey::from_secret(SECRET)
         )
         .is_err());
+    }
+
+    #[test]
+    fn a_key_is_only_ever_used_for_its_own_algorithm_family() {
+        // The classic confusion attack: sign HS256 with the *public* key bytes of an RSA/EC key.
+        // The verifier must not take a public key as an HMAC secret, nor an HMAC secret as a
+        // public key, nor an EC key for RSA.
+        let rsa = DecodingKey::from_rsa_raw_components(&[0xC1; 256], &[1, 0, 1]);
+        let mut point = vec![0x04];
+        point.extend([7u8; 64]);
+        let ec = DecodingKey::from_ec_der(&point);
+        let secret = DecodingKey::from_secret(SECRET);
+
+        assert!(
+            verifier(&Algorithm::HS256, &rsa).is_err(),
+            "RSA key as HMAC secret"
+        );
+        assert!(
+            verifier(&Algorithm::HS256, &ec).is_err(),
+            "EC key as HMAC secret"
+        );
+        assert!(
+            verifier(&Algorithm::RS256, &secret).is_err(),
+            "secret as RSA key"
+        );
+        assert!(
+            verifier(&Algorithm::RS256, &ec).is_err(),
+            "EC key as RSA key"
+        );
+        assert!(
+            verifier(&Algorithm::ES256, &secret).is_err(),
+            "secret as EC key"
+        );
+        assert!(
+            verifier(&Algorithm::ES256, &rsa).is_err(),
+            "RSA key as EC key"
+        );
+        // matching families are accepted (the signature itself is checked on use)
+        assert!(verifier(&Algorithm::RS256, &rsa).is_ok());
+        assert!(verifier(&Algorithm::ES256, &ec).is_ok());
+        // an EC point of the wrong size (P-384 is 97 bytes) or format is refused
+        assert!(verifier(&Algorithm::ES256, &DecodingKey::from_ec_der(&[4u8; 97])).is_err());
+        assert!(verifier(&Algorithm::ES256, &DecodingKey::from_ec_der(&[2u8; 33])).is_err());
+        // algorithms beyond the three are refused even with a fitting key
+        for alg in [
+            Algorithm::RS384,
+            Algorithm::PS256,
+            Algorithm::ES384,
+            Algorithm::EdDSA,
+        ] {
+            assert!(
+                verifier(&alg, &rsa).is_err() && verifier(&alg, &ec).is_err(),
+                "{alg:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn rsa_public_key_der_matches_the_asn1_rules() {
+        // modulus with the top bit set needs a 0x00 pad; a leading zero in the input is dropped
+        assert_eq!(
+            rsa_public_key_der(&[0x00, 0x80, 0x01], &[1, 0, 1]),
+            [0x30, 0x0A, 0x02, 0x03, 0x00, 0x80, 0x01, 0x02, 0x03, 0x01, 0x00, 0x01]
+        );
+        // no pad when the top bit is clear
+        assert_eq!(
+            rsa_public_key_der(&[0x7F, 0x01], &[3]),
+            [0x30, 0x07, 0x02, 0x02, 0x7F, 0x01, 0x02, 0x01, 0x03]
+        );
+        // a 2048-bit modulus (256 bytes, top bit set) -> long-form lengths
+        let der = rsa_public_key_der(&[0xFF; 256], &[1, 0, 1]);
+        assert_eq!(&der[..4], [0x30, 0x82, 0x01, 0x0A]);
+        assert_eq!(&der[4..8], [0x02, 0x82, 0x01, 0x01]);
+        assert_eq!(der.len(), 4 + 4 + 1 + 256 + 5);
     }
 
     /// Minimal base64url (no padding) decoder for the known-answer test, so the check does not
