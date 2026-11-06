@@ -18,7 +18,7 @@ db-tests = []
 
 [dependencies]
 anyhow = "1"
-axum = "0.7"
+axum = "0.8"
 chrono = { version = "0.4", features = ["serde"] }
 # HMAC-SHA256 for the HS256-only jsonwebtoken backend (src/jwt_crypto.rs). Both are already in the
 # build through sqlx's PostgreSQL authentication; naming them here adds no crate.

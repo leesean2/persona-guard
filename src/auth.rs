@@ -1,5 +1,4 @@
 use axum::{
-    async_trait,
     extract::FromRequestParts,
     http::{header::AUTHORIZATION, request::Parts},
 };
@@ -36,7 +35,7 @@ pub fn verify(token: &str, secret: &str) -> Result<Claims, AppError> {
 /// Extractor: rejects the request with 401 unless a valid bearer token is present.
 pub struct Auth(pub Claims);
 
-#[async_trait]
+// axum 0.8: the extractor traits use native `async fn`, no `#[async_trait]`.
 impl FromRequestParts<AppState> for Auth {
     type Rejection = AppError;
 
