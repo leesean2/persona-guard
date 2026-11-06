@@ -20,6 +20,7 @@ use serde_json::json;
 use super::ioc::lookalike_params;
 use super::lookalike::{classify, display_host, split_registrable, Kind};
 use super::{Hit, Rule, RuleConfig, RuleContext};
+use crate::domain::DomainSource;
 
 /// Free mailbox providers. Admins can add more with the `free_mail_domains` parameter.
 const FREE_MAIL: &[&str] = &[
@@ -88,6 +89,23 @@ fn allowed(sender: &str, cfg: &RuleConfig) -> bool {
             .any(|d| under(sender, d))
 }
 
+/// Provenance of the claimed company domain for evidence (`VERIFIED` / `CONTACT` / null).
+pub(super) fn source_json(ctx: &RuleContext<'_>) -> serde_json::Value {
+    json!(ctx
+        .snapshot
+        .claimed_company_domain_source
+        .map(|s| s.as_str()))
+}
+
+/// Explanation suffix saying what the company domain is worth as a reference.
+pub(super) fn source_note(ctx: &RuleContext<'_>) -> &'static str {
+    match ctx.snapshot.claimed_company_domain_source {
+        Some(DomainSource::Verified) => " [회사 도메인: 신고자가 공식 사이트에서 확인]",
+        Some(DomainSource::Contact) => " [회사 도메인: 상대가 밝힌 값, 미확인]",
+        None => "",
+    }
+}
+
 /// `(sender, claimed company domain)` as display hosts.
 fn identity(ctx: &RuleContext<'_>) -> Option<(String, Option<String>)> {
     let sender = display_host(ctx.snapshot.sender_email_domain.as_deref()?);
@@ -117,12 +135,14 @@ impl Rule for SenderDomainLookalike {
             classify(&sender, &company, &lookalike_params(cfg)).filter(|k| *k != Kind::TldSwap)?;
         Some(Hit {
             explanation: format!(
-                "발신 이메일 도메인 {sender}이(가) 주장하는 회사 도메인 {company}을(를) 흉내 냄 ({})",
-                kind.describe()
+                "발신 이메일 도메인 {sender}이(가) 주장하는 회사 도메인 {company}을(를) 흉내 냄 ({}){}",
+                kind.describe(),
+                source_note(ctx)
             ),
             evidence: json!({
                 "sender_domain": sender,
                 "claimed_company_domain": company,
+                "claimed_company_domain_source": source_json(ctx),
                 "kind": kind.as_str(),
             }),
         })
@@ -175,11 +195,13 @@ impl Rule for SenderDomainMismatch {
         };
         Some(Hit {
             explanation: format!(
-                "회사를 주장하지만 발신 이메일 도메인 {sender}은(는) 그 회사 것이 아님 ({describe})"
+                "회사를 주장하지만 발신 이메일 도메인 {sender}은(는) 그 회사 것이 아님 ({describe}){}",
+                if company.is_some() { source_note(ctx) } else { "" }
             ),
             evidence: json!({
                 "sender_domain": sender,
                 "claimed_company_domain": company,
+                "claimed_company_domain_source": source_json(ctx),
                 "kind": kind,
             }),
         })

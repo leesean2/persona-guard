@@ -872,19 +872,22 @@ async fn sender_identity_is_stored_as_a_domain_and_survives_reassessment(pool: P
     let mut body = report_body("Jane.Doe@acme-c0rp.com", "0c0c0c0c0c0c0c0c");
     body["platform"] = json!("EMAIL");
     body["snapshot"]["claimed_company_domain"] = json!("https://www.acme-corp.com/");
+    body["snapshot"]["claimed_company_domain_source"] = json!("VERIFIED");
     let (report_id, _) = create_report_with(&app, &st, reporter, body).await;
     while queue::run_one(&st).await.unwrap() {}
 
-    let (sender, company): (Option<String>, Option<String>) = sqlx::query_as(
-        "SELECT s.sender_email_domain, s.claimed_company_domain
-         FROM reports r JOIN account_snapshots s ON s.id = r.snapshot_id WHERE r.id = $1",
-    )
-    .bind(report_id)
-    .fetch_one(&st.pool)
-    .await
-    .unwrap();
+    let (sender, company, source): (Option<String>, Option<String>, Option<String>) =
+        sqlx::query_as(
+            "SELECT s.sender_email_domain, s.claimed_company_domain, s.claimed_company_domain_source
+             FROM reports r JOIN account_snapshots s ON s.id = r.snapshot_id WHERE r.id = $1",
+        )
+        .bind(report_id)
+        .fetch_one(&st.pool)
+        .await
+        .unwrap();
     assert_eq!(sender.as_deref(), Some("acme-c0rp.com"));
     assert_eq!(company.as_deref(), Some("www.acme-corp.com"));
+    assert_eq!(source.as_deref(), Some("VERIFIED"));
 
     // The queued evaluation and a later re-assessment (which reloads the snapshot) agree.
     let (code, r) = call(
@@ -919,6 +922,17 @@ async fn sender_identity_is_stored_as_a_domain_and_survives_reassessment(pool: P
     .await;
     assert!(code.is_success(), "{code} {r}");
     assert!(rules(&r["signals"]).contains(&lookalike), "{r}");
+    // the provenance survives the snapshot round trip and reaches the evidence
+    let signal = r["signals"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["rule"] == lookalike.as_str())
+        .unwrap();
+    assert_eq!(
+        signal["evidence"]["claimed_company_domain_source"], "VERIFIED",
+        "{signal}"
+    );
 
     // Something that is not a domain is rejected up front.
     let mut bad = report_body("@someone", "0d0d0d0d0d0d0d0d");

@@ -105,7 +105,22 @@ pub struct SnapshotInput {
     /// contact (signature, profile) or looked up by the reporter.
     #[serde(default)]
     pub claimed_company_domain: Option<String>,
+    /// Where `claimed_company_domain` came from. A domain the contact named proves nothing on its
+    /// own (an attacker names their own look-alike); one the reporter looked up on the company's
+    /// official site does. Shown in the evidence of the identity rules; it does not change scores.
+    #[serde(default)]
+    pub claimed_company_domain_source: Option<DomainSource>,
 }
+
+text_enum!(
+    /// Provenance of `claimed_company_domain`: `VERIFIED` = the reporter checked it on the
+    /// company's official website; `CONTACT` = as stated by the contact (signature, profile,
+    /// message).
+    DomainSource {
+        Verified => "VERIFIED",
+        Contact => "CONTACT",
+    }
+);
 
 /// The domain of an e-mail address or a bare domain, normalised like rule domain lists.
 /// `None` for empty input; `Err` for something that is not a domain.
@@ -188,6 +203,13 @@ impl CreateReport {
             &self.snapshot.claimed_company_domain,
             "claimed_company_domain",
         )?;
+        if self.snapshot.claimed_company_domain_source.is_some()
+            && self.snapshot.claimed_company_domain.is_none()
+        {
+            return Err(AppError::bad_request(
+                "snapshot.claimed_company_domain_source needs snapshot.claimed_company_domain",
+            ));
+        }
         Ok(())
     }
 
@@ -294,6 +316,33 @@ mod tests {
         );
         blank.normalize().unwrap();
         assert_eq!(blank.snapshot.claimed_company_domain, None);
+    }
+
+    #[test]
+    fn claimed_domain_source_is_validated() {
+        let mut ok = report(
+            "LINKEDIN",
+            "someone",
+            serde_json::json!({ "claimed_company_domain": "acme.com", "claimed_company_domain_source": "VERIFIED" }),
+        );
+        ok.normalize().unwrap();
+        assert_eq!(
+            ok.snapshot.claimed_company_domain_source,
+            Some(DomainSource::Verified)
+        );
+        // a source without a domain is meaningless
+        let mut orphan = report(
+            "LINKEDIN",
+            "someone",
+            serde_json::json!({ "claimed_company_domain_source": "CONTACT" }),
+        );
+        assert!(orphan.normalize().is_err());
+        // unknown values are rejected when the request is parsed
+        assert!(serde_json::from_value::<CreateReport>(serde_json::json!({
+            "platform": "LINKEDIN", "handle": "x", "channel": "EMAIL", "summary": "s",
+            "snapshot": { "claimed_company_domain": "acme.com", "claimed_company_domain_source": "TRUST_ME" },
+        }))
+        .is_err());
     }
 
     #[test]
