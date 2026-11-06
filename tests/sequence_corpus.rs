@@ -150,6 +150,22 @@ fn attacks() -> Vec<Conv> {
             "카톡 아이디 남겨드릴게요",
             "면접용 화상회의 프로그램을 아래 링크에서 받아서 설치해주세요 https://meet-kr.online/setup",
         ])),
+        // Stage-4 payload classes (probe 4): build targets, macro documents, downloaders.
+        ("git pull + make setup", inbound(&[
+            "Hi, I'm with a crypto exchange and your profile is a great fit",
+            "Can we move to Telegram? @kai_hr",
+            "Pull the latest from our repo with git pull, then run make setup and tell me what you see",
+        ])),
+        ("korean macro document", inbound(&[
+            "좋은 채용 제안이 있어 연락드렸습니다",
+            "디스코드로 자료 보내드릴게요",
+            "첨부한 견적서.docm 파일 열고 상단의 콘텐츠 사용 버튼을 눌러주세요",
+        ])),
+        ("macOS fake update package", inbound(&[
+            "Congrats, you passed the screening",
+            "We'll talk on Signal from now on",
+            "Your Zoom is outdated, download ZoomUpdate.pkg from https://zoom-update.example and open it",
+        ])),
         // Variants that must keep firing after code-host links and "download" were tightened.
         ("code-host link with 'run' only", inbound(&[
             "Hi, I came across your profile, we are hiring",
@@ -245,6 +261,22 @@ fn benign() -> Vec<Conv> {
             "프로필을 보고 연락드렸습니다. 채용 담당자입니다",
             "카카오톡으로 연락 주세요",
             "공고 상세는 https://recruit.acme.co.kr/post/77 에서 다운로드할 수 있습니다",
+        ])),
+        // Traps for the stage-4 vocabulary (probe 4).
+        ("'make sure' / 'make an offer'", inbound(&[
+            "I'm a recruiter, your experience is a match",
+            "Signal is easiest for me",
+            "Make sure your calendar is free on Friday, we will make an offer soon",
+        ])),
+        ("git pull request review", inbound(&[
+            "Great work on the integration, impressed",
+            "Our team is on WhatsApp",
+            "Could you do a git pull request review? https://github.com/partner/repo/pull/12",
+        ])),
+        ("figma desktop app", inbound(&[
+            "Hi, I'm a recruiter and your portfolio caught my eye",
+            "Happy to chat on WhatsApp",
+            "Here's the Figma file https://www.figma.com/file/x - install the desktop app if the browser is slow",
         ])),
         ("only my own messages contain the words", vec![
             (false, "I was impressed by your background".to_string()),

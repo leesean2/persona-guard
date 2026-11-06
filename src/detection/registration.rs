@@ -19,7 +19,17 @@
 use chrono::{DateTime, Utc};
 use serde_json::json;
 
+use super::sender::{source_json, source_note};
 use super::{identity_domains, DomainStatus, Hit, IdentityRole, Rule, RuleConfig, RuleContext};
+
+/// The provenance note, only when the flagged domain is (also) the claimed company domain.
+fn company_note(ctx: &RuleContext<'_>, roles: &[IdentityRole]) -> &'static str {
+    if roles.contains(&IdentityRole::ClaimedCompany) {
+        source_note(ctx)
+    } else {
+        ""
+    }
+}
 
 fn roles_json(roles: &[IdentityRole]) -> Vec<&'static str> {
     roles.iter().map(|r| r.as_str()).collect()
@@ -53,14 +63,16 @@ impl Rule for DomainUnregistered {
         let (domain, roles) = found.first()?;
         Some(Hit {
             explanation: format!(
-                "{} {domain}은(는) 등록 기관에 존재하지 않는 도메인",
-                IdentityRole::label(roles)
+                "{} {domain}은(는) 등록 기관에 존재하지 않는 도메인{}",
+                IdentityRole::label(roles),
+                company_note(ctx, roles)
             ),
             evidence: json!({
                 "domains": found
                     .iter()
                     .map(|(d, r)| json!({ "domain": d, "roles": roles_json(r) }))
                     .collect::<Vec<_>>(),
+                "claimed_company_domain_source": source_json(ctx),
             }),
         })
     }
@@ -97,8 +109,9 @@ impl Rule for DomainNew {
         };
         Some(Hit {
             explanation: format!(
-                "{} {domain}은(는) {when} 신규 도메인 (기준 {limit}일 미만)",
-                IdentityRole::label(roles)
+                "{} {domain}은(는) {when} 신규 도메인 (기준 {limit}일 미만){}",
+                IdentityRole::label(roles),
+                company_note(ctx, roles)
             ),
             evidence: json!({
                 "domains": found
@@ -110,6 +123,7 @@ impl Rule for DomainNew {
                     .collect::<Vec<_>>(),
                 "limit_days": limit,
                 "age_basis": age_basis(ctx),
+                "claimed_company_domain_source": source_json(ctx),
             }),
         })
     }

@@ -1245,6 +1245,54 @@ mod tests {
     }
 
     #[test]
+    fn claimed_domain_provenance_is_shown_but_does_not_change_the_score() {
+        use crate::domain::DomainSource;
+        let eval = |source: Option<DomainSource>| {
+            let mut f = Fixture::benign();
+            f.snapshot.claimed_company = Some("Acme".into());
+            f.snapshot.sender_email_domain = Some("acme-c0rp.com".into());
+            f.snapshot.claimed_company_domain = Some("acme-corp.com".into());
+            f.snapshot.claimed_company_domain_source = source;
+            f.domain_checks
+                .insert("acme-c0rp.com".into(), registered(12));
+            f.eval(&Engine::with_defaults())
+        };
+        let none = eval(None);
+        let verified = eval(Some(DomainSource::Verified));
+        let contact = eval(Some(DomainSource::Contact));
+        assert_eq!(none.score, verified.score);
+        assert_eq!(none.score, contact.score);
+
+        let lookalike = |e: &Evaluation| {
+            e.signals
+                .iter()
+                .find(|s| s.rule == "META_SENDER_DOMAIN_LOOKALIKE")
+                .cloned()
+                .expect("look-alike sender")
+        };
+        assert_eq!(
+            lookalike(&verified).evidence["claimed_company_domain_source"],
+            "VERIFIED"
+        );
+        assert!(lookalike(&verified)
+            .explanation
+            .contains("공식 사이트에서 확인"));
+        assert!(lookalike(&contact).explanation.contains("상대가 밝힌 값"));
+        assert!(lookalike(&none).evidence["claimed_company_domain_source"].is_null());
+        // NET_DOMAIN_NEW is about the sender domain here, so it carries no company note
+        let new = verified
+            .signals
+            .iter()
+            .find(|s| s.rule == "NET_DOMAIN_NEW")
+            .unwrap();
+        assert!(
+            !new.explanation.contains("공식 사이트"),
+            "{}",
+            new.explanation
+        );
+    }
+
+    #[test]
     fn domain_age_is_measured_at_first_contact_and_undecided_answers_are_quiet() {
         let mut f = Fixture::benign();
         f.snapshot.claimed_company_domain = Some("careers.acme-corp.com".into());

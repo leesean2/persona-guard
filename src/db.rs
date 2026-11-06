@@ -12,7 +12,7 @@ use crate::{
     detection::{
         ContextMessage, DomainCheck, DomainChecks, DomainStatus, IocSet, RuleConfig, RULE_SPECS,
     },
-    domain::{Platform, RequestType, SnapshotInput},
+    domain::{DomainSource, Platform, RequestType, SnapshotInput},
     scoring::Signal,
 };
 
@@ -146,8 +146,9 @@ pub async fn insert_snapshot(
         "INSERT INTO account_snapshots
            (account_id, account_created_at, followers_count, following_count, post_count,
             bio_text, claimed_company, claimed_title, claimed_location, profile_image_hash,
-            retention_until, sender_email_domain, claimed_company_domain)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)
+            retention_until, sender_email_domain, claimed_company_domain,
+            claimed_company_domain_source)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)
          RETURNING id",
     )
     .bind(account_id)
@@ -163,6 +164,7 @@ pub async fn insert_snapshot(
     .bind(retention_until)
     .bind(&s.sender_email_domain)
     .bind(&s.claimed_company_domain)
+    .bind(s.claimed_company_domain_source.map(|x| x.as_str()))
     .fetch_one(e)
     .await
 }
@@ -343,13 +345,14 @@ pub async fn load_snapshot(
     let row = sqlx::query(
         "SELECT account_created_at, followers_count, following_count, post_count, bio_text,
                 claimed_company, claimed_title, claimed_location, profile_image_hash,
-                sender_email_domain, claimed_company_domain
+                sender_email_domain, claimed_company_domain, claimed_company_domain_source
          FROM account_snapshots WHERE id = $1",
     )
     .bind(snapshot_id)
     .fetch_optional(e)
     .await?;
     let Some(r) = row else { return Ok(None) };
+    let source: Option<String> = r.try_get("claimed_company_domain_source")?;
     Ok(Some(SnapshotInput {
         account_created_at: r.try_get("account_created_at")?,
         followers_count: r.try_get("followers_count")?,
@@ -362,6 +365,7 @@ pub async fn load_snapshot(
         profile_image_hash: r.try_get("profile_image_hash")?,
         sender_email_domain: r.try_get("sender_email_domain")?,
         claimed_company_domain: r.try_get("claimed_company_domain")?,
+        claimed_company_domain_source: source.as_deref().and_then(DomainSource::parse),
     }))
 }
 

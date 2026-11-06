@@ -101,6 +101,9 @@ JWT는 `{ "sub": <uuid>, "role": "MEMBER|ANALYST|ADMIN", "exp": <unix>, "email"?
   - ASCII 키워드는 단어 경계로 비교합니다(`install`은 `installation`에 반응하지 않음). `move to`·`switch to` 같은 일반 문구는 채널 이동으로 보지 않습니다.
   - 파일/링크 요청은 세 갈래로 판단합니다.
     - **강한 신호**: `git clone`, `npm install`, `.exe`/`.ps1`/`.zip`, 터미널 붙여넣기 유도 등. 단독으로 인정합니다.
+      빌드 대상(`git pull`, `run make`, `make setup`·`install`·`build`·`run`·`dev`·`start`·`all`; "git pull request"·"make sure"는 제외), 매크로 문서(`.docm`·`.xlsm`·`.pptm`·`.dotm`, "enable content", "콘텐츠 사용"·"매크로 사용"),
+      PowerShell 다운로드 실행(`iwr`·`iex`·`Invoke-WebRequest`), `wget`, 악용되는 Windows 도구(`msiexec`·`certutil`·`bitsadmin`·`mshta`·`rundll32`·`regsvr32`), 설치 패키지(`.pkg`·`.msix`·`.appx`)도 포함합니다.
+      협업 앱(Figma·Miro·Slack·Notion·Canva·Loom)의 링크는 신뢰 목록에 있어 "데스크톱 앱 설치" 안내가 오탐이 되지 않습니다. 누구나 파일을 올릴 수 있는 Dropbox·Google Drive 등은 신뢰하지 않습니다.
     - **코드 호스팅 링크**(`github.com`, `gitlab.com`, `bitbucket.org`, `codeberg.org`): 링크만으로는 인정하지 않고, 같은 메시지에 `clone`·`run`·`install`·`실행`·`받아` 같은 **행동 요청**이 있을 때만 인정합니다. 동료가 "설계 문서는 이 저장소에 있어요"라며 공유하는 링크가 오탐이 되지 않도록 하기 위함입니다.
     - **약한 신호**는 둘로 나뉩니다. *실행 계열*(`install`, `execute`, `run it`, `코딩 테스트`, `과제`, `설치` 등)은 같은 메시지에 신뢰 목록(`TRUSTED_HOSTS`) 밖의 링크나 단축 URL이 있으면 인정합니다.
       *내려받기 계열*(`download`, `다운로드`)은 더 엄격해서, 링크가 **목적지를 숨기거나 위장**해야 합니다: 단축 URL, IP 주소, 평문 `http://`, punycode(`xn--`), 저가 TLD(`.top`, `.xyz`, `.click` 등). 채용 담당자가 자기 회사 사이트 옆에 "PDF를 다운로드하세요"라고 쓰는 정상 대화가 오탐이 되지 않도록 하기 위함입니다.
@@ -111,6 +114,8 @@ JWT는 `{ "sub": <uuid>, "role": "MEMBER|ANALYST|ADMIN", "exp": <unix>, "email"?
     - **신뢰 여부는 원문 호스트로 판단합니다.** 정규화는 키릴 문자를 라틴 문자로 바꾸므로, 이전에는 `lіnkedin.com`(키릴 `і`)이 진짜 `linkedin.com`으로 신뢰되어 "run it"·"download" 요청을 놓쳤습니다. 지금은 원문에서 읽은 호스트(punycode)로 판단하고, 전각 문자로 숨긴 링크는 정규화한 텍스트에서도 찾습니다.
   - 라벨링한 대화 말뭉치(`tests/sequence_corpus.rs`)로 회귀를 막습니다. 개선 전 정밀도 0.38·재현율 0.46 → 개선 후 1.00/1.00이지만, 말뭉치를 직접 작성했으므로 낙관적인 수치입니다.
     처음 보는 표현 12건으로 따로 확인했을 때는 공격 5/6 탐지, 정상 2/6 오탐이었습니다. 그 오탐 두 가지("회사 도메인 링크 + download", "동료가 공유한 github.com 저장소")는 위의 코드 호스팅·내려받기 규칙으로 줄였고, 말뭉치에 회귀 케이스로 들어 있습니다. 이후 처음 보는 대화로 두 차례 더 검증했고(위 판정 조건 참고), 각 검증 세트는 해당 변경 전에 작성해 결과를 보고 고치지 않았습니다.
+    네 번째 검증 세트(공격 14, 진짜 외부 접촉 14)는 위 강한 신호 확장 전에 작성해 고정하고(체크섬), 확장 목록도 실행 전에 정했습니다: 공격 8/14 → 13/14, 오탐 3/14 → 1/14.
+    남은 놓침은 "VS Code에서 폴더를 열고 Trust를 누르라"(작업 자동 실행 악용), 남은 오탐은 "HP 공식 사이트에서 프린터 드라이버 설치"입니다. 같은 사람이 같은 세션에 작성했으므로 낙관적인 수치입니다.
 - **군집 (`src/cluster.rs`)**: 같은 프로필 이미지 / 유사 템플릿 / 같은 회사를 주장하며 24시간 내 생성된 계정을 묶고,
   서로 이어지면 군집을 병합합니다. 신고·메시지 추가·재평가 때 갱신됩니다.
 - 메시지를 추가해도 평가는 자동으로 다시 돌지 않습니다. 새 규칙 신호는 `POST /reports/:id/reassess` 후 반영됩니다.
@@ -162,6 +167,8 @@ JWT는 `{ "sub": <uuid>, "role": "MEMBER|ANALYST|ADMIN", "exp": <unix>, "email"?
 - `sender_email_domain`: 상대가 메일을 보낸 주소의 도메인. **도메인만 저장합니다.** 편의상 전체 주소를 보내도 `@` 앞부분은 입력 단계에서 버립니다.
   플랫폼이 `EMAIL`이면 핸들(주소)에서 자동으로 채웁니다. 이 경우 핸들 자체는 기존처럼 계정 식별자로 저장됩니다.
 - `claimed_company_domain`: 상대가 주장하는 회사의 공식 도메인(서명·프로필에 적힌 것, 또는 신고자가 확인한 것). URL로 써도 됩니다.
+- `claimed_company_domain_source`(선택): 그 도메인의 출처. `VERIFIED`(신고자가 회사 공식 사이트에서 직접 확인) 또는 `CONTACT`(상대가 밝힌 값). 상대가 밝힌 도메인은 공격자가 고른 값일 수 있어 그 자체로는 아무것도 증명하지 않습니다.
+  **점수는 바꾸지 않고**, 신원 규칙(`META_SENDER_*`, `NET_DOMAIN_*`)의 근거(`claimed_company_domain_source`)와 설명에 표시만 합니다. 도메인 없이 출처만 보내면 400입니다(마이그레이션 0008). 해석 방법은 [분석가 확인 절차](docs/analyst-guide.md)에 있습니다.
 - 둘 다 도메인 형식이 아니면 400입니다. 다른 프로필 정보처럼 스냅샷에 저장되어 **보관기간이 지나면 함께 파기**됩니다(마이그레이션 0005).
 
 | 규칙 | 가중치 | 발동 조건 |
@@ -258,7 +265,7 @@ make check                 # 같은 명령의 별칭 (fmt, fmt-fix, lint, test, 
 
 ## 테스트
 ```bash
-cargo test    # 단위 95 + HTTP 스모크 7 + 시퀀스 말뭉치 1 (DB·네트워크 불필요)
+cargo test    # 단위 98 + HTTP 스모크 7 + 시퀀스 말뭉치 1 (DB·네트워크 불필요)
 cargo test real_registries -- --ignored --nocapture   # 실제 IANA·등록 기관 조회 수동 점검 (인터넷 필요)
 
 # 실제 PostgreSQL이 필요한 통합 테스트 32개 포함 (db_integration 16 + alert_delivery 16) (테스트마다 새 DB를 만들어 격리)
