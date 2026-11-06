@@ -12,7 +12,9 @@ mod ioc;
 mod lookalike;
 mod metadata;
 mod normalize;
+mod registration;
 mod request;
+mod sender;
 pub mod sequence;
 
 use std::collections::{HashMap, HashSet};
@@ -43,6 +45,109 @@ pub struct RuleContext<'a> {
     pub messages: &'a [ContextMessage],
     /// How many *other* reported accounts sent a near-identical inbound message template.
     pub template_reuse_accounts: u32,
+    /// Registry facts about the identity domains (see [`identity_domains`]), keyed by
+    /// [`registrable_domain`]. Looked up before evaluation; empty when lookups are disabled.
+    pub domain_checks: &'a DomainChecks,
+}
+
+/// What the domain registry says about a registered domain.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DomainStatus {
+    Registered,
+    /// The authoritative registry answered that the domain does not exist.
+    NotFound,
+    /// No answer that decides it (lookup failed, TLD without RDAP service, ...). Never a signal.
+    Unknown,
+}
+
+impl DomainStatus {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Registered => "REGISTERED",
+            Self::NotFound => "NOT_FOUND",
+            Self::Unknown => "UNKNOWN",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        match s {
+            "REGISTERED" => Some(Self::Registered),
+            "NOT_FOUND" => Some(Self::NotFound),
+            "UNKNOWN" => Some(Self::Unknown),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct DomainCheck {
+    pub status: DomainStatus,
+    /// Registration date from the registry, when it publishes one.
+    pub registered_at: Option<DateTime<Utc>>,
+    pub checked_at: DateTime<Utc>,
+}
+
+pub type DomainChecks = HashMap<String, DomainCheck>;
+
+/// The domain a registry knows about, in ASCII (`careers.acme.co.kr` → `acme.co.kr`,
+/// `аcme.com` → `xn--cme-8cd.com`). `None` for IP addresses and single labels.
+pub fn registrable_domain(domain: &str) -> Option<String> {
+    let host = host_of(domain)?;
+    if host.parse::<std::net::IpAddr>().is_ok() {
+        return None;
+    }
+    let r = lookalike::split_registrable(&host)?;
+    Some(format!("{}.{}", r.name, r.suffix))
+}
+
+/// Which identity claim a domain came from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum IdentityRole {
+    SenderEmail,
+    ClaimedCompany,
+}
+
+impl IdentityRole {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::SenderEmail => "SENDER_EMAIL",
+            Self::ClaimedCompany => "CLAIMED_COMPANY",
+        }
+    }
+
+    fn label(roles: &[IdentityRole]) -> &'static str {
+        match roles {
+            [Self::SenderEmail] => "발신 이메일 도메인",
+            [Self::ClaimedCompany] => "주장하는 회사 도메인",
+            _ => "발신·회사 도메인",
+        }
+    }
+}
+
+/// Registered domains of the reported identity worth a registry lookup, with where each came
+/// from. Hiring platforms and free mailboxes are skipped: their age says nothing about the contact.
+pub fn identity_domains(s: &SnapshotInput) -> Vec<(String, Vec<IdentityRole>)> {
+    let mut out: Vec<(String, Vec<IdentityRole>)> = Vec::new();
+    let claims = [
+        (s.sender_email_domain.as_deref(), IdentityRole::SenderEmail),
+        (
+            s.claimed_company_domain.as_deref(),
+            IdentityRole::ClaimedCompany,
+        ),
+    ];
+    for (domain, role) in claims {
+        let Some(d) = domain.and_then(registrable_domain) else {
+            continue;
+        };
+        if sender::is_shared_mail_domain(&d) {
+            continue;
+        }
+        match out.iter_mut().find(|(x, _)| *x == d) {
+            Some((_, roles)) => roles.push(role),
+            None => out.push((d, vec![role])),
+        }
+    }
+    out
 }
 
 impl RuleContext<'_> {
@@ -55,6 +160,57 @@ impl RuleContext<'_> {
         self.contact_at
             .filter(|c| *c <= self.now)
             .unwrap_or(self.now)
+    }
+
+    /// Every domain the domain rules should look at, in [`host_of`] form (lower-case, punycode):
+    /// the hosts of all links, plus the domain the contact sent e-mail from. A look-alike or
+    /// threat-intel domain is just as telling in a sender address as in a link.
+    pub fn hosts(&self) -> Vec<(String, HostSource)> {
+        let mut hosts: Vec<(String, HostSource)> = self
+            .urls
+            .iter()
+            .filter_map(|u| host_of(u))
+            .map(|h| (h, HostSource::Link))
+            .collect();
+        if let Some(d) = self
+            .snapshot
+            .sender_email_domain
+            .as_deref()
+            .and_then(host_of)
+        {
+            hosts.push((d, HostSource::SenderEmail));
+        }
+        hosts.sort();
+        hosts.dedup();
+        hosts
+    }
+}
+
+/// Where a domain inspected by a domain rule came from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum HostSource {
+    Link,
+    SenderEmail,
+}
+
+impl HostSource {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Link => "LINK",
+            Self::SenderEmail => "SENDER_EMAIL",
+        }
+    }
+
+    /// "링크 도메인" / "발신 이메일 도메인" / both, for explanations.
+    pub fn label(sources: impl IntoIterator<Item = HostSource>) -> &'static str {
+        let mut s: Vec<HostSource> = sources.into_iter().collect();
+        s.sort();
+        s.dedup();
+        match s.as_slice() {
+            [Self::SenderEmail] => "발신 이메일 도메인",
+            [Self::Link, Self::SenderEmail] => "링크·발신 이메일 도메인",
+            _ => "링크 도메인",
+        }
     }
 }
 
@@ -98,7 +254,12 @@ pub fn host_of(raw: &str) -> Option<String> {
 
 /// Rule parameters that hold a list of domains. They are validated on write so that a typo
 /// (`acmecom`) is rejected instead of silently protecting or allowing nothing.
-const DOMAIN_LIST_PARAMS: &[&str] = &["protected_domains", "allow_domains"];
+const DOMAIN_LIST_PARAMS: &[&str] = &[
+    "protected_domains",
+    "allow_domains",
+    "trusted_domains",
+    "free_mail_domains",
+];
 const MAX_DOMAIN_LIST: usize = 200;
 
 /// A domain as written by an admin (`Acme.com`, `https://acme.com/`, `acme.com.`) in the form
@@ -231,6 +392,25 @@ pub const RULE_SPECS: &[RuleSpec] = &[
         params_json: r#"{"days":180}"#,
     },
     RuleSpec {
+        code: "META_SENDER_DOMAIN_LOOKALIKE",
+        category: "METADATA",
+        description: "Sender e-mail domain imitates the domain of the company the contact claims",
+        explanation_template:
+            "발신 이메일 도메인 {sender}이(가) 주장하는 회사 도메인 {company}을(를) 흉내 냄 ({kind})",
+        weight: 35.0,
+        is_critical: false,
+        params_json: r#"{"max_distance":1,"min_len":6,"allow_domains":[]}"#,
+    },
+    RuleSpec {
+        code: "META_SENDER_DOMAIN_MISMATCH",
+        category: "METADATA",
+        description: "Claims a company but writes from a free mailbox or an unrelated domain",
+        explanation_template: "회사를 주장하지만 발신 이메일 도메인 {sender}은(는) 그 회사 것이 아님 ({kind})",
+        weight: 15.0,
+        is_critical: false,
+        params_json: r#"{"allow_domains":[],"free_mail_domains":[]}"#,
+    },
+    RuleSpec {
         code: "META_LOW_ACTIVITY_HIGH_CLAIM",
         category: "METADATA",
         description: "Very little public activity despite professional claims",
@@ -288,8 +468,8 @@ pub const RULE_SPECS: &[RuleSpec] = &[
     RuleSpec {
         code: "IOC_DOMAIN_MATCH",
         category: "IOC",
-        description: "A link points to a domain on the threat-intelligence list",
-        explanation_template: "링크 도메인 {domains}이(가) 위협 지표와 일치",
+        description: "A link or the sender e-mail domain is on the threat-intelligence list",
+        explanation_template: "{source} {domains}이(가) 위협 지표와 일치",
         weight: 100.0,
         is_critical: true,
         params_json: "{}",
@@ -297,8 +477,8 @@ pub const RULE_SPECS: &[RuleSpec] = &[
     RuleSpec {
         code: "IOC_DOMAIN_LOOKALIKE",
         category: "IOC",
-        description: "A link's domain imitates a domain on the threat-intelligence list",
-        explanation_template: "링크 도메인 {host}이(가) 위협 지표 {ioc}와 유사 ({kind})",
+        description: "A link or sender domain imitates a domain on the threat-intelligence list",
+        explanation_template: "{source} {host}이(가) 위협 지표 {ioc}와 유사 ({kind})",
         weight: 35.0,
         is_critical: false,
         params_json: r#"{"max_distance":1,"min_len":6,"allow_domains":[]}"#,
@@ -306,12 +486,29 @@ pub const RULE_SPECS: &[RuleSpec] = &[
     RuleSpec {
         code: "NET_BRAND_LOOKALIKE",
         category: "NETWORK",
-        description: "A link's domain imitates one of the organisation's protected domains",
-        explanation_template:
-            "링크 도메인 {host}이(가) 보호 대상 도메인 {protected}을(를) 사칭 ({kind})",
+        description: "A link or sender domain imitates one of the organisation's protected domains",
+        explanation_template: "{source} {host}이(가) 보호 대상 도메인 {protected}을(를) 사칭 ({kind})",
         weight: 35.0,
         is_critical: false,
         params_json: r#"{"protected_domains":[],"max_distance":1,"min_len":6,"allow_domains":[]}"#,
+    },
+    RuleSpec {
+        code: "NET_DOMAIN_UNREGISTERED",
+        category: "NETWORK",
+        description: "The sender or claimed company domain does not exist at its registry",
+        explanation_template: "{role} {domain}은(는) 등록 기관에 존재하지 않는 도메인",
+        weight: 30.0,
+        is_critical: false,
+        params_json: "{}",
+    },
+    RuleSpec {
+        code: "NET_DOMAIN_NEW",
+        category: "NETWORK",
+        description: "The sender or claimed company domain was registered shortly before first contact",
+        explanation_template: "{role} {domain}은(는) 등록 {days}일 된 신규 도메인 (기준 {limit}일 미만)",
+        weight: 30.0,
+        is_critical: false,
+        params_json: r#"{"max_age_days":180}"#,
     },
     RuleSpec {
         code: "IOC_HANDLE_MATCH",
@@ -343,11 +540,11 @@ pub const RULE_SPECS: &[RuleSpec] = &[
     RuleSpec {
         code: "SEQ_GROOMING_TO_PAYLOAD",
         category: "BEHAVIOR",
-        description: "Conversation follows rapport → channel move → file/link request",
+        description: "Conversation moves to another channel, then asks to run/download something (rapport optional)",
         explanation_template: "대화 흐름이 단계 순서와 일치: {stages}",
         weight: 20.0,
         is_critical: false,
-        params_json: r#"{"min_stages":3}"#,
+        params_json: r#"{"min_stages":2,"trusted_domains":[]}"#,
     },
 ];
 
@@ -359,6 +556,8 @@ fn all_rules() -> Vec<Box<dyn Rule>> {
     vec![
         Box::new(metadata::NewAccount),
         Box::new(metadata::ClaimMismatch),
+        Box::new(sender::SenderDomainLookalike),
+        Box::new(sender::SenderDomainMismatch),
         Box::new(metadata::LowActivityHighClaim),
         Box::new(metadata::FollowImbalance),
         Box::new(request::FileInstall),
@@ -368,6 +567,8 @@ fn all_rules() -> Vec<Box<dyn Rule>> {
         Box::new(ioc::DomainMatch),
         Box::new(ioc::DomainLookalike),
         Box::new(brand::BrandLookalike),
+        Box::new(registration::DomainUnregistered),
+        Box::new(registration::DomainNew),
         Box::new(ioc::HandleMatch),
         Box::new(image::HashReuse),
         Box::new(content::TemplateReuse),
@@ -482,6 +683,7 @@ mod tests {
         messages: Vec<ContextMessage>,
         template_reuse: u32,
         contact_at: Option<DateTime<Utc>>,
+        domain_checks: DomainChecks,
     }
 
     impl Fixture {
@@ -503,6 +705,7 @@ mod tests {
                 messages: vec![],
                 template_reuse: 0,
                 contact_at: None,
+                domain_checks: DomainChecks::new(),
             }
         }
 
@@ -519,6 +722,7 @@ mod tests {
                 image_hash_seen_elsewhere: self.image_seen,
                 messages: &self.messages,
                 template_reuse_accounts: self.template_reuse,
+                domain_checks: &self.domain_checks,
             })
         }
     }
@@ -632,7 +836,7 @@ mod tests {
     }
 
     #[test]
-    fn two_stage_chain_needs_a_lowered_min_stages() {
+    fn channel_move_and_payload_fire_by_default_strict_mode_needs_rapport() {
         let mut f = Fixture::benign();
         f.messages = ["add me on telegram", "run this installer"]
             .iter()
@@ -641,17 +845,62 @@ mod tests {
                 body: b.to_string(),
             })
             .collect();
-        assert!(f.eval(&Engine::with_defaults()).signals.is_empty());
+        assert_eq!(
+            codes(&f.eval(&Engine::with_defaults())),
+            vec!["SEQ_GROOMING_TO_PAYLOAD"]
+        );
 
         let mut cfg = spec_for("SEQ_GROOMING_TO_PAYLOAD")
             .unwrap()
             .default_config();
-        cfg.params = serde_json::json!({ "min_stages": 2 });
+        cfg.params = serde_json::json!({ "min_stages": 3 });
         let engine = Engine::new(&HashMap::from([(
             "SEQ_GROOMING_TO_PAYLOAD".to_string(),
             cfg,
         )]));
-        assert_eq!(codes(&f.eval(&engine)), vec!["SEQ_GROOMING_TO_PAYLOAD"]);
+        assert!(f.eval(&engine).signals.is_empty());
+    }
+
+    #[test]
+    fn trusted_domains_exempt_the_organisations_own_links_only() {
+        let seq_engine = |trusted: serde_json::Value| {
+            let mut cfg = spec_for("SEQ_GROOMING_TO_PAYLOAD")
+                .unwrap()
+                .default_config();
+            cfg.params = serde_json::json!({ "min_stages": 2, "trusted_domains": trusted });
+            Engine::new(&HashMap::from([(
+                "SEQ_GROOMING_TO_PAYLOAD".to_string(),
+                cfg,
+            )]))
+        };
+        let fires = |engine: &Engine, link: &str| {
+            let mut f = Fixture::benign();
+            f.messages = [
+                "HR is also on WhatsApp".to_string(),
+                format!("Please install the VPN client from {link} before day one"),
+            ]
+            .into_iter()
+            .map(|body| ContextMessage {
+                inbound: true,
+                body,
+            })
+            .collect();
+            codes(&f.eval(engine)).contains(&"SEQ_GROOMING_TO_PAYLOAD")
+        };
+        let none = seq_engine(serde_json::json!([]));
+        let ours = seq_engine(serde_json::json!(["acme-corp.com"]));
+
+        assert!(fires(&none, "https://vpn.acme-corp.com/client"));
+        assert!(!fires(&ours, "https://vpn.acme-corp.com/client"));
+        assert!(!fires(&ours, "https://acme-corp.com/client"));
+        // look-alikes of the trusted domain stay untrusted
+        assert!(fires(&ours, "https://acme-c0rp.com/client"));
+        assert!(fires(
+            &ours,
+            "https://vpn.acme-corp.com.evil.example/client"
+        ));
+        // Cyrillic "а" reads as "acme-corp.com" once folded; trust is decided on the original host
+        assert!(fires(&ours, "https://vpn.\u{0430}cme-corp.com/client"));
     }
 
     #[test]
@@ -815,6 +1064,247 @@ mod tests {
         Engine::new(&HashMap::from([("NET_BRAND_LOOKALIKE".to_string(), cfg)]))
     }
 
+    /// `(rule, kind)` of every META_SENDER_* signal for the given identity.
+    fn sender_hits(
+        sender: Option<&str>,
+        company_domain: Option<&str>,
+        company: Option<&str>,
+    ) -> Vec<(String, String)> {
+        let mut f = Fixture::benign();
+        f.snapshot.sender_email_domain = sender.map(String::from);
+        f.snapshot.claimed_company_domain = company_domain.map(String::from);
+        f.snapshot.claimed_company = company.map(String::from);
+        f.eval(&Engine::with_defaults())
+            .signals
+            .into_iter()
+            .filter(|s| s.rule.starts_with("META_SENDER_"))
+            .map(|s| (s.rule, s.evidence["kind"].as_str().unwrap().to_string()))
+            .collect()
+    }
+
+    #[test]
+    fn sender_domain_rules_separate_imitation_from_weak_mismatch() {
+        let hit = |rule: &str, kind: &str| vec![(rule.to_string(), kind.to_string())];
+        let acme = Some("acme-corp.com");
+
+        // consistent identities are never reported
+        assert!(sender_hits(Some("acme-corp.com"), acme, Some("Acme")).is_empty());
+        assert!(sender_hits(Some("careers.acme-corp.com"), acme, None).is_empty());
+        assert!(sender_hits(Some("acme-corp.com"), Some("www.acme-corp.com"), None).is_empty());
+        assert!(sender_hits(None, acme, Some("Acme")).is_empty());
+        // hiring platforms send on a recruiter's behalf
+        assert!(sender_hits(Some("us.greenhouse.io"), acme, Some("Acme")).is_empty());
+
+        // imitation of the claimed domain: strong rule only
+        let strong = "META_SENDER_DOMAIN_LOOKALIKE";
+        assert_eq!(
+            sender_hits(Some("acme-c0rp.com"), acme, None),
+            hit(strong, "CONFUSABLE")
+        );
+        assert_eq!(
+            sender_hits(Some("acme-corp-careers.net"), acme, None),
+            hit(strong, "EMBEDDED_LABEL")
+        );
+        assert_eq!(
+            sender_hits(Some("acme-corp.com.evil.example"), acme, None),
+            hit(strong, "EMBEDDED_SUBDOMAIN")
+        );
+
+        // weak mismatches
+        let weak = "META_SENDER_DOMAIN_MISMATCH";
+        assert_eq!(
+            sender_hits(Some("acme-corp.co.kr"), acme, None),
+            hit(weak, "TLD_SWAP")
+        );
+        assert_eq!(
+            sender_hits(Some("randomhr.io"), acme, None),
+            hit(weak, "OTHER_DOMAIN")
+        );
+        assert_eq!(
+            sender_hits(Some("gmail.com"), None, Some("Acme")),
+            hit(weak, "FREE_MAIL")
+        );
+        assert_eq!(
+            sender_hits(Some("naver.com"), acme, None),
+            hit(weak, "FREE_MAIL")
+        );
+
+        // nothing to compare against
+        assert!(sender_hits(Some("gmail.com"), None, None).is_empty());
+        assert!(sender_hits(Some("randomhr.io"), None, Some("Acme")).is_empty());
+    }
+
+    #[test]
+    fn sender_lookalike_alone_is_medium_and_mismatch_alone_stays_low() {
+        let level = |sender: &str| {
+            let mut f = Fixture::benign();
+            f.snapshot.sender_email_domain = Some(sender.into());
+            f.snapshot.claimed_company_domain = Some("acme-corp.com".into());
+            f.eval(&Engine::with_defaults()).level
+        };
+        assert_eq!(level("acme-c0rp.com"), RiskLevel::Medium);
+        assert_eq!(level("gmail.com"), RiskLevel::Low);
+    }
+
+    #[test]
+    fn domain_rules_also_check_the_sender_domain() {
+        let mut f = Fixture::benign();
+        f.iocs.domains.insert("evil-hr.example".into());
+        f.snapshot.sender_email_domain = Some("mail.evil-hr.example".into());
+        let e = f.eval(&Engine::with_defaults());
+        let m = e
+            .signals
+            .iter()
+            .find(|s| s.rule == "IOC_DOMAIN_MATCH")
+            .expect("sender domain on the IOC list");
+        assert!(
+            m.explanation.contains("발신 이메일 도메인"),
+            "{}",
+            m.explanation
+        );
+        assert_eq!(m.evidence["sender_email_matched"], true);
+        assert_eq!(e.level, RiskLevel::Critical);
+
+        let engine = brand_engine(serde_json::json!({ "protected_domains": ["acme-corp.com"] }));
+        let mut f = Fixture::benign();
+        f.snapshot.sender_email_domain = Some("acme-c0rp.com".into());
+        let s = f
+            .eval(&engine)
+            .signals
+            .into_iter()
+            .find(|s| s.rule == "NET_BRAND_LOOKALIKE")
+            .expect("sender imitates a protected domain");
+        assert_eq!(s.evidence["matches"][0]["source"], "SENDER_EMAIL");
+        // a link keeps its own label
+        assert!(brand_hit(&engine, "https://acme-c0rp.com/x")
+            .unwrap()
+            .explanation
+            .starts_with("링크 도메인"));
+
+        // Claiming to be us while writing from a look-alike of our domain: both rules, HIGH.
+        f.snapshot.claimed_company_domain = Some("acme-corp.com".into());
+        let e = f.eval(&engine);
+        assert!(codes(&e).contains(&"META_SENDER_DOMAIN_LOOKALIKE"));
+        assert!(codes(&e).contains(&"NET_BRAND_LOOKALIKE"));
+        assert_eq!(e.level, RiskLevel::High);
+    }
+
+    fn registered(days_ago: i64) -> DomainCheck {
+        DomainCheck {
+            status: DomainStatus::Registered,
+            registered_at: Some(Utc::now() - Duration::days(days_ago)),
+            checked_at: Utc::now(),
+        }
+    }
+
+    fn check(status: DomainStatus) -> DomainCheck {
+        DomainCheck {
+            status,
+            registered_at: None,
+            checked_at: Utc::now(),
+        }
+    }
+
+    #[test]
+    fn registry_facts_defeat_a_self_consistent_fake_identity() {
+        // The attacker names acme-c0rp.com as the company domain and writes from it, so the
+        // sender rules see a perfectly consistent identity ...
+        let mut f = Fixture::benign();
+        f.snapshot.claimed_company = Some("Acme".into());
+        f.snapshot.sender_email_domain = Some("acme-c0rp.com".into());
+        f.snapshot.claimed_company_domain = Some("acme-c0rp.com".into());
+        assert!(f.eval(&Engine::with_defaults()).signals.is_empty());
+
+        // ... but the registry says the domain is 12 days old.
+        f.domain_checks
+            .insert("acme-c0rp.com".into(), registered(12));
+        let e = f.eval(&Engine::with_defaults());
+        let s = e
+            .signals
+            .iter()
+            .find(|s| s.rule == "NET_DOMAIN_NEW")
+            .expect("freshly registered domain");
+        assert_eq!(
+            s.evidence["domains"][0]["roles"],
+            serde_json::json!(["SENDER_EMAIL", "CLAIMED_COMPANY"])
+        );
+        assert!(
+            s.explanation.contains("발신·회사 도메인"),
+            "{}",
+            s.explanation
+        );
+        assert_eq!(e.level, RiskLevel::Medium);
+
+        // A claimed domain that does not exist at all.
+        f.domain_checks
+            .insert("acme-c0rp.com".into(), check(DomainStatus::NotFound));
+        assert_eq!(
+            codes(&f.eval(&Engine::with_defaults())),
+            vec!["NET_DOMAIN_UNREGISTERED"]
+        );
+    }
+
+    #[test]
+    fn domain_age_is_measured_at_first_contact_and_undecided_answers_are_quiet() {
+        let mut f = Fixture::benign();
+        f.snapshot.claimed_company_domain = Some("careers.acme-corp.com".into());
+        let new_domain = |f: &Fixture| {
+            f.eval(&Engine::with_defaults())
+                .signals
+                .into_iter()
+                .find(|s| s.rule == "NET_DOMAIN_NEW")
+        };
+
+        // 200 days old today, but only 20 days old when it first reached out 180 days ago.
+        f.domain_checks
+            .insert("acme-corp.com".into(), registered(200));
+        assert!(new_domain(&f).is_none());
+        f.contact_at = Some(Utc::now() - Duration::days(180));
+        let s = new_domain(&f).expect("young at first contact");
+        assert_eq!(s.evidence["age_basis"], "first_contact");
+        assert_eq!(s.evidence["domains"][0]["domain_age_days"], 20);
+        assert_eq!(
+            s.evidence["domains"][0]["roles"],
+            serde_json::json!(["CLAIMED_COMPANY"])
+        );
+
+        // An established domain, an undecided lookup and a registry without dates are quiet.
+        for c in [
+            registered(3650),
+            check(DomainStatus::Unknown),
+            check(DomainStatus::Registered),
+        ] {
+            f.domain_checks.insert("acme-corp.com".into(), c);
+            assert!(f
+                .eval(&Engine::with_defaults())
+                .signals
+                .iter()
+                .all(|s| !s.rule.starts_with("NET_DOMAIN")));
+        }
+    }
+
+    #[test]
+    fn only_identity_domains_worth_asking_about_are_looked_up() {
+        let s = SnapshotInput {
+            sender_email_domain: Some("gmail.com".into()),
+            claimed_company_domain: Some("www.acme.co.kr".into()),
+            ..Default::default()
+        };
+        assert_eq!(
+            identity_domains(&s),
+            vec![("acme.co.kr".to_string(), vec![IdentityRole::ClaimedCompany])]
+        );
+        assert_eq!(
+            registrable_domain("mail.recruit.acme.co.kr").as_deref(),
+            Some("acme.co.kr")
+        );
+        assert_eq!(registrable_domain("203.0.113.9"), None);
+        // IDN look-alikes are asked about in punycode, the form registries use
+        assert!(registrable_domain("\u{0430}cme.com")
+            .unwrap()
+            .starts_with("xn--"));
+    }
+
     fn brand_hit(engine: &Engine, url: &str) -> Option<Signal> {
         let mut f = Fixture::benign();
         f.urls = vec![url.into()];
@@ -896,6 +1386,7 @@ mod tests {
             serde_json::json!({ "protected_domains": [42] }),
             serde_json::json!({ "protected_domains": "acme.com" }),
             serde_json::json!({ "allow_domains": ["localhost"] }),
+            serde_json::json!({ "trusted_domains": ["acmecom"] }),
         ] {
             assert!(validate_params(&bad).is_err(), "{bad} should be rejected");
         }

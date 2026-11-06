@@ -13,8 +13,9 @@ use crate::{
     auth::Auth,
     cluster,
     db::{self, NewReport},
-    detection::{Engine, Evaluation, IocSet, RuleContext},
+    detection::{DomainChecks, Engine, Evaluation, IocSet, RuleContext},
     domain::{extract_urls, normalize_handle, CreateReport, RiskLevel, Role},
+    domaincheck,
     error::AppError,
     queue, replay,
     scoring::{recommended_actions, Signal},
@@ -54,6 +55,7 @@ fn run_engine(
     urls: &[String],
     iocs: &IocSet,
     image_seen: bool,
+    domain_checks: &DomainChecks,
 ) -> Evaluation {
     engine.evaluate(&RuleContext {
         now: Utc::now(),
@@ -68,6 +70,7 @@ fn run_engine(
         // A new report has no stored conversation yet; reassess fills these in.
         messages: &[],
         template_reuse_accounts: 0,
+        domain_checks,
     })
 }
 
@@ -139,9 +142,9 @@ pub async fn create(
     State(st): State<AppState>,
     Auth(claims): Auth,
     Query(params): Query<CreateParams>,
-    Json(body): Json<CreateReport>,
+    Json(mut body): Json<CreateReport>,
 ) -> Result<(StatusCode, Json<Value>), AppError> {
-    body.validate()?;
+    body.normalize()?;
     let handle = normalize_handle(&body.handle);
     let urls = body.all_urls();
     let retention_until = Utc::now() + Duration::days(st.retention_days);
@@ -215,10 +218,10 @@ pub async fn create(
 pub async fn preview(
     State(st): State<AppState>,
     Auth(claims): Auth,
-    Json(body): Json<CreateReport>,
+    Json(mut body): Json<CreateReport>,
 ) -> Result<Json<AssessmentOut>, AppError> {
     claims.role.require(Role::Analyst)?;
-    body.validate()?;
+    body.normalize()?;
     let handle = normalize_handle(&body.handle);
     let urls = body.all_urls();
 
@@ -229,7 +232,23 @@ pub async fn preview(
         Some(h) => db::image_hash_seen_elsewhere(&st.pool, h, Uuid::nil()).await?,
         None => false,
     };
-    let eval = run_engine(&engine, &body, &handle, &urls, &iocs, image_seen);
+    // Registry answers are public facts about domains, not report data: the preview may fill the
+    // shared lookup cache but stores nothing about the report itself.
+    let domain_checks = domaincheck::checks_for(
+        &st.pool,
+        st.domain_checker.as_deref(),
+        &replay::identity_domain_names(&body.snapshot),
+    )
+    .await?;
+    let eval = run_engine(
+        &engine,
+        &body,
+        &handle,
+        &urls,
+        &iocs,
+        image_seen,
+        &domain_checks,
+    );
     Ok(Json(AssessmentOut::from_eval(None, &eval)))
 }
 
@@ -327,9 +346,10 @@ pub async fn reassess(
     Path(id): Path<Uuid>,
 ) -> Result<Json<AssessmentOut>, AppError> {
     claims.role.require(Role::Analyst)?;
-    let inputs = replay::load_inputs(&st.pool, id)
+    let mut inputs = replay::load_inputs(&st.pool, id)
         .await?
         .ok_or(AppError::NotFound)?;
+    replay::refresh_domain_checks(&st.pool, st.domain_checker.as_deref(), &mut inputs).await?;
     let rules = db::load_rules(&st.pool).await?;
     let iocs = db::load_iocs(&st.pool).await?;
     let configs = db::rule_configs(&rules);

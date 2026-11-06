@@ -9,7 +9,9 @@ use sqlx::{postgres::PgRow, PgExecutor, Row};
 use uuid::Uuid;
 
 use crate::{
-    detection::{ContextMessage, IocSet, RuleConfig, RULE_SPECS},
+    detection::{
+        ContextMessage, DomainCheck, DomainChecks, DomainStatus, IocSet, RuleConfig, RULE_SPECS,
+    },
     domain::{Platform, RequestType, SnapshotInput},
     scoring::Signal,
 };
@@ -144,8 +146,8 @@ pub async fn insert_snapshot(
         "INSERT INTO account_snapshots
            (account_id, account_created_at, followers_count, following_count, post_count,
             bio_text, claimed_company, claimed_title, claimed_location, profile_image_hash,
-            retention_until)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)
+            retention_until, sender_email_domain, claimed_company_domain)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)
          RETURNING id",
     )
     .bind(account_id)
@@ -159,6 +161,8 @@ pub async fn insert_snapshot(
     .bind(&s.claimed_location)
     .bind(&s.profile_image_hash)
     .bind(retention_until)
+    .bind(&s.sender_email_domain)
+    .bind(&s.claimed_company_domain)
     .fetch_one(e)
     .await
 }
@@ -338,7 +342,8 @@ pub async fn load_snapshot(
 ) -> Result<Option<SnapshotInput>, sqlx::Error> {
     let row = sqlx::query(
         "SELECT account_created_at, followers_count, following_count, post_count, bio_text,
-                claimed_company, claimed_title, claimed_location, profile_image_hash
+                claimed_company, claimed_title, claimed_location, profile_image_hash,
+                sender_email_domain, claimed_company_domain
          FROM account_snapshots WHERE id = $1",
     )
     .bind(snapshot_id)
@@ -355,6 +360,8 @@ pub async fn load_snapshot(
         claimed_title: r.try_get("claimed_title")?,
         claimed_location: r.try_get("claimed_location")?,
         profile_image_hash: r.try_get("profile_image_hash")?,
+        sender_email_domain: r.try_get("sender_email_domain")?,
+        claimed_company_domain: r.try_get("claimed_company_domain")?,
     }))
 }
 
@@ -469,4 +476,61 @@ pub async fn audit_as(
     if let Err(err) = res {
         tracing::error!(error = ?err, action, "failed to write audit log");
     }
+}
+
+/// Stored registry answers for `domains` (see `domaincheck`), `UNKNOWN` included: rules ignore
+/// it, but the lookup cache needs it to avoid asking again too soon.
+pub async fn load_domain_checks(
+    e: impl PgExecutor<'_>,
+    domains: &[String],
+) -> Result<DomainChecks, sqlx::Error> {
+    if domains.is_empty() {
+        return Ok(DomainChecks::new());
+    }
+    let rows = sqlx::query(
+        "SELECT domain, status, registered_at, checked_at FROM domain_checks
+         WHERE domain = ANY($1)",
+    )
+    .bind(domains)
+    .fetch_all(e)
+    .await?;
+    let mut out = DomainChecks::new();
+    for r in rows {
+        let status: String = r.try_get("status")?;
+        let Some(status) = DomainStatus::parse(&status) else {
+            continue;
+        };
+        out.insert(
+            r.try_get("domain")?,
+            DomainCheck {
+                status,
+                registered_at: r.try_get("registered_at")?,
+                checked_at: r.try_get("checked_at")?,
+            },
+        );
+    }
+    Ok(out)
+}
+
+pub async fn upsert_domain_check(
+    e: impl PgExecutor<'_>,
+    domain: &str,
+    status: DomainStatus,
+    registered_at: Option<DateTime<Utc>>,
+    error: Option<&str>,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "INSERT INTO domain_checks (domain, status, registered_at, checked_at, error)
+         VALUES ($1, $2, $3, now(), $4)
+         ON CONFLICT (domain) DO UPDATE
+           SET status = EXCLUDED.status, registered_at = EXCLUDED.registered_at,
+               checked_at = now(), error = EXCLUDED.error",
+    )
+    .bind(domain)
+    .bind(status.as_str())
+    .bind(registered_at)
+    .bind(error)
+    .execute(e)
+    .await?;
+    Ok(())
 }

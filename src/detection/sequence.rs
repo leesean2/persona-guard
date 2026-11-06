@@ -6,6 +6,7 @@
 
 use serde_json::json;
 
+use super::lookalike::display_host;
 use super::normalize::{contains_any, fold};
 use super::{host_of, ContextMessage, Hit, Rule, RuleConfig, RuleContext};
 
@@ -30,6 +31,9 @@ const RAPPORT: &[&str] = &[
     "hiring manager",
     "we are hiring",
     "remote role",
+    "we're hiring",
+    "we’re hiring",
+    "currently hiring",
     "프로필을 보고",
     "인상 깊",
     "인상깊",
@@ -96,6 +100,10 @@ const PAYLOAD_STRONG: &[&str] = &[
     "install the attached",
     "npm install",
     "npm i",
+    "npx",
+    "pnpm dlx",
+    "yarn dlx",
+    "bunx",
     "npm start",
     "npm run",
     "yarn install",
@@ -136,10 +144,6 @@ const PAYLOAD_STRONG: &[&str] = &[
     ".iso",
     ".jar",
     ".apk",
-    "github.com",
-    "gitlab.com",
-    "bitbucket.org",
-    "codeberg.org",
     "압축",
     "터미널",
     "명령어를 붙여",
@@ -149,11 +153,33 @@ const PAYLOAD_STRONG: &[&str] = &[
     "깃 클론",
 ];
 
-/// Everyday words that only count as a payload request when the same message carries a link to an
-/// unfamiliar host (see [`has_untrusted_link`]).
-const PAYLOAD_WEAK: &[&str] = &[
+/// Code-hosting sites. A link to one is routine between colleagues, so it is a payload request only
+/// together with an action word from [`CODE_ACTION`] in the same message.
+const CODE_HOSTS: &[&str] = &["github.com", "gitlab.com", "bitbucket.org", "codeberg.org"];
+
+/// What turns a code-hosting link into a request ("clone it", "run it", "받아서 실행").
+const CODE_ACTION: &[&str] = &[
+    "clone",
+    "cloning",
+    "run",
+    "running",
+    "install",
+    "execute",
+    "build",
     "download",
     "downloading",
+    "test it",
+    "실행",
+    "받아",
+    "다운",
+    "설치",
+    "클론",
+    "빌드",
+];
+
+/// Everyday words about *running* something. They count as a payload request only when the same
+/// message carries a link to an unfamiliar host (see [`has_untrusted_link`]).
+const PAYLOAD_WEAK_EXEC: &[&str] = &[
     "install",
     "installing",
     "execute",
@@ -167,9 +193,13 @@ const PAYLOAD_WEAK: &[&str] = &[
     "코딩테스트",
     "과제",
     "설치",
-    "다운로드",
     "실행해",
 ];
+
+/// "Download" only fetches a file, and honest recruiters send their own site next to it all the
+/// time, so a plain unfamiliar https host is not enough: the link must also look evasive
+/// (see [`has_risky_link`]).
+const PAYLOAD_WEAK_FETCH: &[&str] = &["download", "downloading", "다운로드"];
 
 /// Hosts whose links are routine in genuine hiring and scheduling conversations.
 pub(super) const TRUSTED_HOSTS: &[&str] = &[
@@ -207,44 +237,136 @@ const SHORTENERS: &[&str] = &[
     "ow.ly/",
 ];
 
-fn host_is_trusted(host: &str) -> bool {
-    TRUSTED_HOSTS
-        .iter()
-        .any(|t| host == *t || host.ends_with(&format!(".{t}")))
+/// `extra` is the rule parameter `trusted_domains` (normalised by `RuleConfig::param_domains`):
+/// the organisation's own domains, so that "install the VPN client from vpn.<our domain>" is not a
+/// payload request. Exact domain or subdomain only; look-alikes are not trusted.
+fn host_is_trusted(host: &str, extra: &[String]) -> bool {
+    let matches = |host: &str, t: &str| host == t || host.ends_with(&format!(".{t}"));
+    TRUSTED_HOSTS.iter().any(|t| matches(host, t)) || {
+        let shown = display_host(host);
+        extra.iter().any(|t| matches(&shown, t))
+    }
 }
 
-/// True if the (folded) text links to a host that is not on the trusted list, or uses a URL
-/// shortener that hides the destination.
-fn has_untrusted_link(folded: &str) -> bool {
-    folded.split_whitespace().any(|raw| {
+/// Top-level domains that are cheap and heavily abused for throw-away infrastructure.
+const RISKY_TLDS: &[&str] = &[
+    "xyz", "top", "click", "icu", "zip", "mov", "tk", "ml", "ga", "cf", "gq", "work", "rest",
+    "buzz", "cyou", "monster", "sbs",
+];
+
+/// The two views of a message that link checks run on.
+///
+/// Hosts are read from both the original text (lower-cased) and the folded text, and a link is
+/// trusted only if it is trusted in *both*. `fold` maps Cyrillic/Greek look-alikes to Latin, so in
+/// the folded view `lіnkedin.com` (Cyrillic `і`) reads as the real `linkedin.com`; the original
+/// view parses it as punycode, which is neither trusted nor harmless. The folded view is still
+/// needed for links disguised with full-width or invisible characters.
+struct Text<'a> {
+    original: &'a str,
+    folded: &'a str,
+}
+
+impl Text<'_> {
+    fn links(&self) -> impl Iterator<Item = (&str, Option<String>)> {
+        links(self.original).chain(links(self.folded))
+    }
+}
+
+/// Every link in the text as `(token, host)`; `host` is `None` for shorteners that were
+/// recognised without parsing.
+fn links(text: &str) -> impl Iterator<Item = (&str, Option<String>)> {
+    text.split_whitespace().filter_map(|raw| {
         let tok = raw.trim_matches(|c: char| {
             matches!(
                 c,
                 '(' | ')' | '[' | ']' | '<' | '>' | '"' | '\'' | ',' | ';' | '.' | '!' | '?'
             )
         });
-        if SHORTENERS.iter().any(|s| {
-            tok.starts_with(s) || tok.contains(&format!("//{s}")) || tok.contains(&format!(".{s}"))
-        }) {
-            return true;
+        if is_shortener(tok) {
+            return Some((tok, None));
         }
-        (tok.contains("://") || tok.starts_with("www."))
-            && host_of(tok).is_some_and(|h| !host_is_trusted(&h))
+        if tok.contains("://") || tok.starts_with("www.") {
+            return host_of(tok).map(|h| (tok, Some(h)));
+        }
+        None
     })
 }
 
-fn is_payload(folded: &str) -> bool {
-    contains_any(folded, PAYLOAD_STRONG)
-        || (contains_any(folded, PAYLOAD_WEAK) && has_untrusted_link(folded))
+fn is_shortener(tok: &str) -> bool {
+    SHORTENERS.iter().any(|s| {
+        tok.starts_with(s) || tok.contains(&format!("//{s}")) || tok.contains(&format!(".{s}"))
+    })
 }
 
-/// Which stages (index 0..3) a message body touches.
+/// True if the text links to a host that is not on the trusted list, or uses a URL shortener that
+/// hides the destination.
+fn has_untrusted_link(text: &Text<'_>, extra: &[String]) -> bool {
+    text.links()
+        .any(|(_, host)| host.is_none_or(|h| !host_is_trusted(&h, extra)))
+}
+
+/// True if a link hides or disguises its destination: a shortener, a bare IP address, plain
+/// `http://`, punycode, or a throw-away TLD. Trusted hosts never count.
+fn has_risky_link(text: &Text<'_>, extra: &[String]) -> bool {
+    text.links().any(|(tok, host)| {
+        let Some(h) = host else { return true };
+        if host_is_trusted(&h, extra) {
+            return false;
+        }
+        let tld = h.rsplit('.').next().unwrap_or("");
+        tok.starts_with("http://")
+            || h.parse::<std::net::IpAddr>().is_ok()
+            || h.split('.').any(|l| l.starts_with("xn--"))
+            || RISKY_TLDS.contains(&tld)
+    })
+}
+
+const INTERPRETERS: &[&str] = &[
+    "node", "python", "python3", "bash", "sh", "deno", "bun", "ruby",
+];
+const SCRIPT_EXTS: &[&str] = &[".js", ".mjs", ".cjs", ".ts", ".py", ".sh", ".rb"];
+
+/// "node server.js", "python3 setup.py", "bash install.sh": an interpreter word directly followed
+/// by a script file name. Either word alone is ordinary developer talk.
+fn runs_script(folded: &str) -> bool {
+    let toks: Vec<&str> = folded
+        .split_whitespace()
+        .map(|t| t.trim_matches(|c: char| matches!(c, '`' | '"' | '\'' | '(' | ')' | ',' | ';')))
+        .collect();
+    toks.windows(2).any(|w| {
+        INTERPRETERS.contains(&w[0])
+            && SCRIPT_EXTS
+                .iter()
+                .any(|e| w[1].trim_end_matches(['.', '!', '?']).ends_with(e))
+    })
+}
+
+fn is_payload(text: &Text<'_>, extra: &[String]) -> bool {
+    let folded = text.folded;
+    contains_any(folded, PAYLOAD_STRONG)
+        || runs_script(folded)
+        || (contains_any(folded, CODE_HOSTS) && contains_any(folded, CODE_ACTION))
+        || (contains_any(folded, PAYLOAD_WEAK_EXEC) && has_untrusted_link(text, extra))
+        || (contains_any(folded, PAYLOAD_WEAK_FETCH) && has_risky_link(text, extra))
+}
+
+/// Which stages (index 0..3) a message body touches, with only the built-in trusted hosts.
 pub fn stages_of(body: &str) -> [bool; 3] {
-    let t = fold(body);
+    stages_of_with(body, &[])
+}
+
+/// [`stages_of`] that also trusts `trusted_domains` (normalised domains) for link checks.
+pub fn stages_of_with(body: &str, trusted_domains: &[String]) -> [bool; 3] {
+    let folded = fold(body);
+    let original = body.to_lowercase();
+    let text = Text {
+        original: &original,
+        folded: &folded,
+    };
     [
-        contains_any(&t, RAPPORT),
-        contains_any(&t, CHANNEL),
-        is_payload(&t),
+        contains_any(&folded, RAPPORT),
+        contains_any(&folded, CHANNEL),
+        is_payload(&text, trusted_domains),
     ]
 }
 
@@ -252,9 +374,17 @@ pub fn stages_of(body: &str) -> [bool; 3] {
 /// stage. Returns `(stage, message_index)` pairs. Skipping stages is allowed; a single message may
 /// advance several stages in order.
 pub fn best_chain(messages: &[ContextMessage]) -> Vec<(u8, usize)> {
+    best_chain_with(messages, &[])
+}
+
+/// [`best_chain`] that also trusts `trusted_domains` for link checks.
+pub fn best_chain_with(
+    messages: &[ContextMessage],
+    trusted_domains: &[String],
+) -> Vec<(u8, usize)> {
     let mut chains: [Vec<(u8, usize)>; 3] = Default::default();
     for (i, m) in messages.iter().enumerate().filter(|(_, m)| m.inbound) {
-        let present = stages_of(&m.body);
+        let present = stages_of_with(&m.body, trusted_domains);
         for s in 0..3usize {
             if !present[s] {
                 continue;
@@ -275,6 +405,21 @@ pub fn best_chain(messages: &[ContextMessage]) -> Vec<(u8, usize)> {
     chains[2].clone()
 }
 
+/// Whether a chain from [`best_chain`] is an attack shape under the `min_stages` parameter.
+///
+/// * `2` (default): a move to another channel followed by a payload request. Rapport is optional:
+///   honest recruiters open with praise just as often as attackers, so requiring it cost recall
+///   (missed openers such as "Congrats, you're shortlisted") without removing false positives.
+/// * `3`: the strict legacy shape, all three stages in order.
+///
+/// When rapport is present it still appears in the chain and in the evidence.
+pub fn chain_fires(chain: &[(u8, usize)], min_stages: usize) -> bool {
+    if min_stages >= 3 {
+        return chain.len() >= 3;
+    }
+    chain.iter().any(|(s, _)| *s == 2) && chain.iter().any(|(s, _)| *s == 3)
+}
+
 pub struct GroomingSequence;
 
 impl Rule for GroomingSequence {
@@ -283,9 +428,10 @@ impl Rule for GroomingSequence {
     }
 
     fn evaluate(&self, ctx: &RuleContext<'_>, cfg: &RuleConfig) -> Option<Hit> {
-        let min = cfg.param_i64("min_stages", 3).clamp(2, 3) as usize;
-        let chain = best_chain(ctx.messages);
-        (chain.len() >= min).then(|| {
+        let min = cfg.param_i64("min_stages", 2).clamp(2, 3) as usize;
+        let trusted = cfg.param_domains("trusted_domains");
+        let chain = best_chain_with(ctx.messages, &trusted);
+        chain_fires(&chain, min).then(|| {
             let names: Vec<&str> = chain
                 .iter()
                 .map(|(s, _)| STAGE_NAMES[*s as usize - 1])
@@ -357,6 +503,79 @@ mod tests {
         ];
         // channel→payload (2) and rapport→payload (2) tie; the DP must not do worse than 2
         assert!(best_chain(&msgs).len() >= 2);
+    }
+
+    #[test]
+    fn code_host_link_needs_an_action_word() {
+        assert!(!stages_of("see the design at https://github.com/acme/proposal")[2]);
+        assert!(stages_of("please clone https://github.com/acme/task")[2]);
+        assert!(stages_of("https://gitlab.com/x/y 받아서 실행해 주세요")[2]);
+    }
+
+    #[test]
+    fn download_needs_an_evasive_link() {
+        // an unfamiliar but ordinary https host next to "download" is not enough ...
+        assert!(!stages_of("job description: https://careers.acme-corp.com/1 download the pdf")[2]);
+        // ... a shortener, IP, plain http, punycode or throw-away TLD is
+        assert!(stages_of("download https://bit.ly/abc")[2]);
+        assert!(stages_of("download https://203.0.113.9/tool")[2]);
+        assert!(stages_of("download http://files.example.net/t")[2]);
+        assert!(stages_of("download https://xn--acme-9ua.com/t")[2]);
+        assert!(stages_of("download https://acme-career.top/t")[2]);
+        // trusted hosts are never evasive; execution words keep the looser rule
+        assert!(!stages_of("download https://www.linkedin.com/jobs/1")[2]);
+        assert!(stages_of("install it from https://careers.acme-corp.com/tool")[2]);
+    }
+
+    #[test]
+    fn interpreter_plus_script_file_is_a_payload() {
+        assert!(stages_of("then run `node server.js`")[2]);
+        assert!(stages_of("python3 setup.py and send me the output")[2]);
+        assert!(stages_of("bash install.sh")[2]);
+        // either word alone is ordinary developer talk
+        assert!(!stages_of("we use node and python on the backend")[2]);
+        assert!(!stages_of("the config lives in server.js")[2]);
+    }
+
+    #[test]
+    fn trust_is_decided_on_the_original_host_not_the_folded_one() {
+        // the real site is trusted ...
+        assert!(!stages_of("run it from https://www.linkedin.com/x")[2]);
+        // ... a Cyrillic "і" look-alike of it is not, although `fold` turns it into "linkedin.com"
+        assert!(stages_of("run it from https://www.l\u{0456}nkedin.com/x")[2]);
+        assert!(stages_of("download https://www.l\u{0456}nkedin.com/x")[2]); // punycode is risky
+                                                                             // links disguised with full-width characters are still read through the folded view
+        assert!(stages_of("download ｈｔｔｐｓ://ｂｉｔ.ｌｙ/abc")[2]);
+        // organisation domains are trusted only when passed in
+        let ours = vec!["acme-corp.com".to_string()];
+        assert!(stages_of("install it from https://vpn.acme-corp.com/c")[2]);
+        assert!(!stages_of_with("install it from https://vpn.acme-corp.com/c", &ours)[2]);
+    }
+
+    #[test]
+    fn channel_move_then_payload_fires_without_rapport() {
+        let msgs = vec![
+            inbound("Congrats, you're shortlisted for the role"),
+            inbound("join us on discord"),
+            inbound("git clone the repo and npm install"),
+        ];
+        let chain = best_chain(&msgs);
+        assert!(chain_fires(&chain, 2));
+        assert!(!chain_fires(&chain, 3)); // strict mode still wants rapport
+
+        // rapport → payload with no channel move is not enough by default
+        let no_move = vec![
+            inbound("I'm impressed by your experience"),
+            inbound("run the attached installer"),
+        ];
+        assert!(!chain_fires(&best_chain(&no_move), 2));
+
+        // a channel mentioned only after the payload does not count
+        let late = vec![
+            inbound("npm install the project"),
+            inbound("also, I'm on telegram"),
+        ];
+        assert!(!chain_fires(&best_chain(&late), 2));
     }
 
     #[test]

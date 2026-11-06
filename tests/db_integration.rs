@@ -31,6 +31,8 @@ fn state(pool: PgPool) -> AppState {
         queue_wake: Default::default(),
         // Zero TTL: every request re-checks `users.is_active`.
         provisioning: persona_guard::provision::Provisioning::new(true, Duration::ZERO),
+        // No network in tests; `registry_facts_*` installs a checker against a local fake registry.
+        domain_checker: None,
     }
 }
 
@@ -855,4 +857,265 @@ async fn other_members_cannot_see_a_report_and_ioc_forces_critical(pool: PgPool)
     .await
     .unwrap();
     assert_eq!(level, "CRITICAL");
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn sender_identity_is_stored_as_a_domain_and_survives_reassessment(pool: PgPool) {
+    let (st, app) = setup(pool).await;
+    let reporter = Uuid::new_v4();
+    let analyst = bearer(Uuid::new_v4(), Role::Analyst);
+
+    // An e-mail contact: the sender domain comes from the handle, the claimed domain from the
+    // signature. Neither the local part nor the full address may be stored.
+    let mut body = report_body("Jane.Doe@acme-c0rp.com", "0c0c0c0c0c0c0c0c");
+    body["platform"] = json!("EMAIL");
+    body["snapshot"]["claimed_company_domain"] = json!("https://www.acme-corp.com/");
+    let (report_id, _) = create_report_with(&app, &st, reporter, body).await;
+    while queue::run_one(&st).await.unwrap() {}
+
+    let (sender, company): (Option<String>, Option<String>) = sqlx::query_as(
+        "SELECT s.sender_email_domain, s.claimed_company_domain
+         FROM reports r JOIN account_snapshots s ON s.id = r.snapshot_id WHERE r.id = $1",
+    )
+    .bind(report_id)
+    .fetch_one(&st.pool)
+    .await
+    .unwrap();
+    assert_eq!(sender.as_deref(), Some("acme-c0rp.com"));
+    assert_eq!(company.as_deref(), Some("www.acme-corp.com"));
+
+    // The queued evaluation and a later re-assessment (which reloads the snapshot) agree.
+    let (code, r) = call(
+        &app,
+        Method::GET,
+        &format!("/reports/{report_id}"),
+        &bearer(reporter, Role::Member),
+        None,
+    )
+    .await;
+    assert_eq!(code, StatusCode::OK, "{r}");
+    let rules = |signals: &Value| -> Vec<String> {
+        signals
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|s| s["rule"].as_str().unwrap().to_string())
+            .collect()
+    };
+    let lookalike = "META_SENDER_DOMAIN_LOOKALIKE".to_string();
+    assert!(
+        rules(&r["assessment"]["signals"]).contains(&lookalike),
+        "{r}"
+    );
+    let (code, r) = call(
+        &app,
+        Method::POST,
+        &format!("/reports/{report_id}/reassess"),
+        &analyst,
+        None,
+    )
+    .await;
+    assert!(code.is_success(), "{code} {r}");
+    assert!(rules(&r["signals"]).contains(&lookalike), "{r}");
+
+    // Something that is not a domain is rejected up front.
+    let mut bad = report_body("@someone", "0d0d0d0d0d0d0d0d");
+    bad["snapshot"]["sender_email_domain"] = json!("not a domain");
+    let (code, _) = call(
+        &app,
+        Method::POST,
+        "/reports",
+        &bearer(reporter, Role::Member),
+        Some(bad),
+    )
+    .await;
+    assert_eq!(code, StatusCode::BAD_REQUEST);
+}
+
+/// A local stand-in for IANA's bootstrap file and one registry's RDAP service. Returns the
+/// bootstrap url and a counter of RDAP domain queries.
+async fn fake_registry() -> (String, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
+    use axum::{extract::Path, response::IntoResponse, routing::get, Json};
+    use std::sync::{atomic::AtomicUsize, atomic::Ordering, Arc};
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let hits = Arc::new(AtomicUsize::new(0));
+    let rdap_base = format!("{base}/rdap/");
+    let counter = hits.clone();
+    let app = Router::new()
+        .route(
+            "/dns.json",
+            get(move || {
+                let rdap_base = rdap_base.clone();
+                async move { Json(json!({ "services": [[["com"], [rdap_base]]] })) }
+            }),
+        )
+        .route(
+            "/rdap/domain/:domain",
+            get(move |Path(domain): Path<String>| {
+                let counter = counter.clone();
+                async move {
+                    counter.fetch_add(1, Ordering::SeqCst);
+                    let registered = |at: String| {
+                        Json(json!({ "objectClassName": "domain", "ldhName": domain,
+                            "events": [{ "eventAction": "registration", "eventDate": at }] }))
+                        .into_response()
+                    };
+                    match domain.as_str() {
+                        "acme-corp.com" => registered("2005-03-01T00:00:00Z".into()),
+                        "acme-c0rp.com" => registered(
+                            (chrono::Utc::now() - chrono::Duration::days(10)).to_rfc3339(),
+                        ),
+                        _ => StatusCode::NOT_FOUND.into_response(),
+                    }
+                }
+            }),
+        );
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    (format!("{base}/dns.json"), hits)
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn registry_facts_are_looked_up_once_cached_and_used_by_the_rules(pool: PgPool) {
+    use persona_guard::domaincheck::Checker;
+    use std::sync::{atomic::Ordering, Arc};
+
+    let (bootstrap, hits) = fake_registry().await;
+    db::seed_rules(&pool).await.unwrap();
+    let mut st = state(pool);
+    st.domain_checker = Some(Arc::new(Checker::insecure_for_tests(bootstrap)));
+    let app = api::router(st.clone());
+    let reporter = Uuid::new_v4();
+    let analyst = bearer(Uuid::new_v4(), Role::Analyst);
+
+    // Each contact names a company domain and writes from it: self-consistent identities.
+    let report = |handle: &str, hash: &str, domain: &str| {
+        let mut b = report_body(handle, hash);
+        b["snapshot"] = json!({
+            "claimed_company": "Acme",
+            "sender_email_domain": format!("hr@{domain}"),
+            "claimed_company_domain": domain,
+        });
+        b["request_types"] = json!(["COLLAB"]);
+        b["attachments_received"] = json!(false);
+        b
+    };
+    let (fake, _) = create_report_with(
+        &app,
+        &st,
+        reporter,
+        report("@fake", "1111111111111111", "acme-c0rp.com"),
+    )
+    .await;
+    let (ghost, _) = create_report_with(
+        &app,
+        &st,
+        reporter,
+        report("@ghost", "2222222222222222", "ghost-corp.com"),
+    )
+    .await;
+    let (real, _) = create_report_with(
+        &app,
+        &st,
+        reporter,
+        report("@real", "3333333333333333", "acme-corp.com"),
+    )
+    .await;
+    while queue::run_one(&st).await.unwrap() {}
+    assert_eq!(hits.load(Ordering::SeqCst), 3, "one lookup per domain");
+
+    let signals = |id: Uuid| {
+        let app = app.clone();
+        async move {
+            let (code, r) = call(
+                &app,
+                Method::GET,
+                &format!("/reports/{id}"),
+                &bearer(reporter, Role::Member),
+                None,
+            )
+            .await;
+            assert_eq!(code, StatusCode::OK, "{r}");
+            r["assessment"]["signals"]
+                .as_array()
+                .expect("assessed")
+                .iter()
+                .map(|s| s["rule"].as_str().unwrap().to_string())
+                .collect::<Vec<_>>()
+        }
+    };
+    let net = |rules: Vec<String>| {
+        rules
+            .into_iter()
+            .filter(|r| r.starts_with("NET_DOMAIN"))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(net(signals(fake).await), vec!["NET_DOMAIN_NEW"]);
+    assert_eq!(net(signals(ghost).await), vec!["NET_DOMAIN_UNREGISTERED"]);
+    assert!(net(signals(real).await).is_empty());
+
+    let status: String =
+        sqlx::query_scalar("SELECT status FROM domain_checks WHERE domain = 'ghost-corp.com'")
+            .fetch_one(&st.pool)
+            .await
+            .unwrap();
+    assert_eq!(status, "NOT_FOUND");
+
+    // Re-assessment reuses the stored answer; rule simulation never asks the registry.
+    let reassess = |app: Router, id: Uuid| {
+        let analyst = analyst.clone();
+        async move {
+            let (code, r) = call(
+                &app,
+                Method::POST,
+                &format!("/reports/{id}/reassess"),
+                &analyst,
+                None,
+            )
+            .await;
+            assert!(code.is_success(), "{code} {r}");
+            r["signals"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|s| s["rule"].as_str().unwrap().to_string())
+                .collect::<Vec<_>>()
+        }
+    };
+    assert_eq!(
+        net(reassess(app.clone(), fake).await),
+        vec!["NET_DOMAIN_NEW"]
+    );
+    let (code, sim) = call(
+        &app,
+        Method::POST,
+        "/rules/simulate",
+        &analyst,
+        Some(json!({ "overrides": { "NET_DOMAIN_NEW": { "params": { "max_age_days": 5 } } } })),
+    )
+    .await;
+    assert_eq!(code, StatusCode::OK, "{sim}");
+    assert_eq!(hits.load(Ordering::SeqCst), 3, "no new lookups");
+
+    // When the stored answer is due for a refresh and the registry is unreachable, the known
+    // answer stays: an outage must not make a fresh lure domain look harmless.
+    sqlx::query("UPDATE domain_checks SET checked_at = now() - interval '40 days'")
+        .execute(&st.pool)
+        .await
+        .unwrap();
+    let mut down = st.clone();
+    down.domain_checker = Some(Arc::new(Checker::insecure_for_tests(
+        "http://127.0.0.1:1/dns.json",
+    )));
+    assert_eq!(
+        net(reassess(api::router(down), fake).await),
+        vec!["NET_DOMAIN_NEW"]
+    );
+    let status: String =
+        sqlx::query_scalar("SELECT status FROM domain_checks WHERE domain = 'acme-c0rp.com'")
+            .fetch_one(&st.pool)
+            .await
+            .unwrap();
+    assert_eq!(status, "REGISTERED");
 }

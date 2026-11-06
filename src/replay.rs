@@ -12,9 +12,12 @@ use uuid::Uuid;
 
 use crate::{
     db::{self, StoredReport},
-    detection::{ContextMessage, Engine, Evaluation, IocSet, RuleConfig, RuleContext},
+    detection::{
+        identity_domains, ContextMessage, DomainChecks, Engine, Evaluation, IocSet, RuleConfig,
+        RuleContext,
+    },
     domain::{extract_urls, RiskLevel, SnapshotInput},
-    text,
+    domaincheck, text,
 };
 
 pub struct Inputs {
@@ -25,6 +28,30 @@ pub struct Inputs {
     pub messages: Vec<ContextMessage>,
     pub image_seen: bool,
     pub hashes: Vec<i64>,
+    /// Stored registry answers for the identity domains. `load_inputs` only reads the cache;
+    /// [`refresh_domain_checks`] asks the registry first.
+    pub domain_checks: DomainChecks,
+}
+
+/// Registered domains of the identity claims in `snapshot` that a registry lookup is worth.
+pub fn identity_domain_names(snapshot: &SnapshotInput) -> Vec<String> {
+    identity_domains(snapshot)
+        .into_iter()
+        .map(|(d, _)| d)
+        .collect()
+}
+
+/// Looks up identity domains without a fresh stored answer (when lookups are enabled) and puts
+/// the answers into `inputs`. Used where a new assessment is stored; rule simulation does not
+/// call it and works from the cache only.
+pub async fn refresh_domain_checks(
+    pool: &PgPool,
+    checker: Option<&domaincheck::Checker>,
+    inputs: &mut Inputs,
+) -> Result<(), sqlx::Error> {
+    let names = identity_domain_names(&inputs.snapshot);
+    inputs.domain_checks = domaincheck::checks_for(pool, checker, &names).await?;
+    Ok(())
 }
 
 pub async fn load_inputs(pool: &PgPool, report_id: Uuid) -> Result<Option<Inputs>, sqlx::Error> {
@@ -48,9 +75,11 @@ pub async fn load_inputs(pool: &PgPool, report_id: Uuid) -> Result<Option<Inputs
         Some(h) => db::image_hash_seen_elsewhere(pool, h, stored.account_id).await?,
         None => false,
     };
+    let domain_checks = db::load_domain_checks(pool, &identity_domain_names(&snapshot)).await?;
     Ok(Some(Inputs {
         messages: db::load_messages(pool, report_id).await?,
         hashes: db::inbound_hashes(pool, report_id).await?,
+        domain_checks,
         stored,
         snapshot,
         snapshot_missing,
@@ -98,6 +127,7 @@ pub fn evaluate(
         image_hash_seen_elsewhere: inputs.image_seen,
         messages: &inputs.messages,
         template_reuse_accounts,
+        domain_checks: &inputs.domain_checks,
     })
 }
 

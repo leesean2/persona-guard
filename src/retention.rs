@@ -42,6 +42,19 @@ pub async fn purge_finished_alerts(pool: &PgPool) -> Result<u64, sqlx::Error> {
     .rows_affected())
 }
 
+/// Registry answers are refreshed while in use; one nobody needed for a year is just clutter.
+pub const DOMAIN_CHECK_DAYS: i32 = 365;
+
+pub async fn purge_stale_domain_checks(pool: &PgPool) -> Result<u64, sqlx::Error> {
+    Ok(sqlx::query(
+        "DELETE FROM domain_checks WHERE checked_at < now() - make_interval(days => $1)",
+    )
+    .bind(DOMAIN_CHECK_DAYS)
+    .execute(pool)
+    .await?
+    .rows_affected())
+}
+
 pub fn spawn(pool: PgPool) {
     tokio::spawn(async move {
         let mut tick = tokio::time::interval(Duration::from_secs(3600));
@@ -58,6 +71,11 @@ pub fn spawn(pool: PgPool) {
                 Ok(n) if n > 0 => tracing::info!(alerts = n, "purged finished alert deliveries"),
                 Ok(_) => {}
                 Err(e) => tracing::error!(error = ?e, "alert purge failed"),
+            }
+            match purge_stale_domain_checks(&pool).await {
+                Ok(n) if n > 0 => tracing::info!(domains = n, "purged stale domain checks"),
+                Ok(_) => {}
+                Err(e) => tracing::error!(error = ?e, "domain check purge failed"),
             }
         }
     });

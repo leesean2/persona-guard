@@ -9,7 +9,8 @@ Axum 0.7 · sqlx 0.8(PostgreSQL, 런타임 쿼리) · tokio · jsonwebtoken(HS25
 ## 구조
 ```
 migrations/0001_init.sql   스키마 (enum, 인덱스, 보관기간 컬럼)
-src/detection/             Rule trait + 규칙 15개 (metadata / request / ioc / brand / image / content / sequence), Engine
+src/detection/             Rule trait + 규칙 19개 (metadata / sender / registration / request / ioc / brand / image / content / sequence), Engine
+src/domaincheck.rs         발신·회사 도메인의 등록 여부·등록일을 RDAP로 조회하고 domain_checks에 캐시
 src/scoring.rs             점수 합산·등급·권장 조치
 src/domain.rs              enum, 입력 DTO, 검증, URL 추출
 src/db.rs                  모든 SQL (enum은 text로 바인딩 후 SQL에서 캐스팅)
@@ -28,6 +29,8 @@ export RETENTION_DAYS=90          # 기본 90
 export EVAL_WORKERS=2             # 이 프로세스의 평가 워커 수(기본 2, 0이면 큐에 넣기만 함)
 export AUTO_PROVISION_USERS=true  # SSO 토큰으로 users 행 자동 생성(기본 true)
 export USER_SYNC_TTL_SECS=60      # 동기화 결과를 기억하는 시간(기본 60, 계정 비활성화 반영 지연의 상한)
+export DOMAIN_CHECKS=true         # 발신·회사 도메인을 등록 기관(RDAP)에 조회(기본 true, 외부 https 통신 필요)
+export RDAP_BOOTSTRAP_URL=https://data.iana.org/rdap/dns.json   # 기본값. https만 허용
 cargo run --release
 ```
 시작 시 마이그레이션을 적용하고 `RULE_SPECS`의 기본 규칙을 `detection_rules`에 시드합니다(이미 있으면 건드리지 않음).
@@ -83,13 +86,31 @@ JWT는 `{ "sub": <uuid>, "role": "MEMBER|ANALYST|ADMIN", "exp": <unix>, "email"?
   다른 계정의 수신 메시지와 Hamming 거리로 비교합니다. 기본 `max_distance`=8 (이름·회사·숫자만 바꾼 같은 스크립트는 약 4, 무관한 글은 약 30).
   도입·맺음말까지 고쳐 쓴 변형(약 14)은 기본값으로는 놓치며, 규칙 파라미터를 올리면 잡힙니다. 12단어 미만 메시지는 지문을 만들지 않습니다.
 - **접촉 시퀀스 (`SEQ_GROOMING_TO_PAYLOAD`)**: 수신 메시지에서 친밀감 형성 → 채널 이동 → 파일/링크 요청의 순서 체인을 찾습니다.
-  `min_stages`(기본 3, 2~3). 근거에는 단계명과 메시지 위치만 남고 원문은 들어가지 않습니다. 키워드 기반이라 한계가 있습니다.
+  근거에는 단계명과 메시지 위치만 남고 원문은 들어가지 않습니다. 키워드 기반이라 한계가 있습니다.
+  - **판정 조건 `min_stages`(기본 2)**: `2`는 **채널 이동 뒤 파일/링크 요청**이 있으면 발동하고, 친밀감 형성은 있으면 근거에 남기기만 합니다. `3`은 세 단계를 모두 요구하는 이전 방식입니다.
+    진짜 채용 담당자도 칭찬으로 대화를 시작하므로 친밀감 단계는 구분력이 거의 없고, 이를 필수로 두면 사전에 없는 인사말("Congrats, you're shortlisted" 등)마다 공격을 놓쳤습니다.
+    처음 보는 대화로 만든 검증 세트(공격 12, 진짜 외부 접촉 14)에서 `3`은 6/12 탐지·오탐 1, `2`는 11/12 탐지·오탐 2였습니다.
+  - **기존 DB는 자동으로 바뀌지 않습니다**(시드는 이미 있는 규칙을 건드리지 않음). 이전 기본값 `{"min_stages":3}`이 저장되어 있으면, 먼저 영향을 확인한 뒤 적용하세요.
+    ```bash
+    POST /api/v1/rules/simulate   { "overrides": { "SEQ_GROOMING_TO_PAYLOAD": { "params": { "min_stages": 2 } } } }
+    PUT  /api/v1/rules/SEQ_GROOMING_TO_PAYLOAD   { "params": { "min_stages": 2 } }
+    ```
+  - **텍스트만으로는 가를 수 없는 경우**: "저장소를 clone해서 실행하는 과제"는 진짜 회사도 냅니다. 검증 세트의 진짜처럼 보이는 과제 4건은 두 조건 모두에서 발동했습니다.
+    이 규칙은 "이 사람이 가짜다"가 아니라 "이 대화가 낯선 코드를 내 PC에서 실행하라고 요구한다"는 신호이며(가중치 20, 단독으로는 LOW), 진위는 계정 신호(`META_*`, 군집, IOC, `NET_BRAND_LOOKALIKE`)와 분석가의 공식 채널 확인으로 판단합니다.
   - 매칭 전에 텍스트를 정규화합니다(`src/detection/normalize.rs`): 전각 문자, 제로폭 문자, 키릴·그리스 유사 문자, `t e l e g r a m`·`t.e.l.e.g.r.a.m` 형태를 풀어 줍니다.
   - ASCII 키워드는 단어 경계로 비교합니다(`install`은 `installation`에 반응하지 않음). `move to`·`switch to` 같은 일반 문구는 채널 이동으로 보지 않습니다.
-  - 파일/링크 요청은 **강한 신호**(`git clone`, `npm install`, `.exe`/`.ps1`/`.zip`, 터미널 붙여넣기 유도, 코드 호스팅 링크 등)와 **약한 신호**(`download`, `install`, `코딩 테스트`, `과제` 등)로 나눕니다.
-    약한 신호는 같은 메시지에 신뢰 목록 밖의 링크나 단축 URL이 있을 때만 인정합니다(채용 사이트·화상회의·코딩 테스트 플랫폼 등은 `TRUSTED_HOSTS`).
+  - 파일/링크 요청은 세 갈래로 판단합니다.
+    - **강한 신호**: `git clone`, `npm install`, `.exe`/`.ps1`/`.zip`, 터미널 붙여넣기 유도 등. 단독으로 인정합니다.
+    - **코드 호스팅 링크**(`github.com`, `gitlab.com`, `bitbucket.org`, `codeberg.org`): 링크만으로는 인정하지 않고, 같은 메시지에 `clone`·`run`·`install`·`실행`·`받아` 같은 **행동 요청**이 있을 때만 인정합니다. 동료가 "설계 문서는 이 저장소에 있어요"라며 공유하는 링크가 오탐이 되지 않도록 하기 위함입니다.
+    - **약한 신호**는 둘로 나뉩니다. *실행 계열*(`install`, `execute`, `run it`, `코딩 테스트`, `과제`, `설치` 등)은 같은 메시지에 신뢰 목록(`TRUSTED_HOSTS`) 밖의 링크나 단축 URL이 있으면 인정합니다.
+      *내려받기 계열*(`download`, `다운로드`)은 더 엄격해서, 링크가 **목적지를 숨기거나 위장**해야 합니다: 단축 URL, IP 주소, 평문 `http://`, punycode(`xn--`), 저가 TLD(`.top`, `.xyz`, `.click` 등). 채용 담당자가 자기 회사 사이트 옆에 "PDF를 다운로드하세요"라고 쓰는 정상 대화가 오탐이 되지 않도록 하기 위함입니다.
+      대신 일반 https 사이트에서 `download`만 요청하는 공격은 놓칩니다(`.zip`·`.exe` 등 파일 형식이나 `run it`이 같이 있으면 잡힙니다).
+    - **조직 도메인 신뢰 (`trusted_domains`, 기본 빈 목록)**: 여기 넣은 도메인과 그 하위 도메인의 링크는 위 약한 신호 판단에서 신뢰합니다. 입사 확정 후 "vpn.<회사 도메인>에서 VPN 클라이언트를 설치하세요" 같은 사내 안내가 오탐이 되지 않도록 하기 위함입니다.
+      보통 `NET_BRAND_LOOKALIKE`의 `protected_domains`와 같은 값을 넣습니다. 규칙마다 설정이 독립적이라 자동으로 공유되지는 않습니다. 흉내 낸 도메인(`acme-c0rp.com`, `acme-corp.com.evil.example`)은 신뢰하지 않고, 그런 링크는 `NET_BRAND_LOOKALIKE`가 잡습니다.
+      강한 신호(`.exe`, `git clone`, `curl | bash` 등)와 코드 호스팅 링크 판단에는 영향을 주지 않습니다.
+    - **신뢰 여부는 원문 호스트로 판단합니다.** 정규화는 키릴 문자를 라틴 문자로 바꾸므로, 이전에는 `lіnkedin.com`(키릴 `і`)이 진짜 `linkedin.com`으로 신뢰되어 "run it"·"download" 요청을 놓쳤습니다. 지금은 원문에서 읽은 호스트(punycode)로 판단하고, 전각 문자로 숨긴 링크는 정규화한 텍스트에서도 찾습니다.
   - 라벨링한 대화 말뭉치(`tests/sequence_corpus.rs`)로 회귀를 막습니다. 개선 전 정밀도 0.38·재현율 0.46 → 개선 후 1.00/1.00이지만, 말뭉치를 직접 작성했으므로 낙관적인 수치입니다.
-    처음 보는 표현 12건으로 따로 확인했을 때는 공격 5/6 탐지, 정상 2/6 오탐이었습니다. 남은 오탐은 "회사 도메인 링크 + download"와 "동료가 공유한 github.com 저장소"로, 텍스트만으로는 공격과 구분되지 않습니다.
+    처음 보는 표현 12건으로 따로 확인했을 때는 공격 5/6 탐지, 정상 2/6 오탐이었습니다. 그 오탐 두 가지("회사 도메인 링크 + download", "동료가 공유한 github.com 저장소")는 위의 코드 호스팅·내려받기 규칙으로 줄였고, 말뭉치에 회귀 케이스로 들어 있습니다. 이후 처음 보는 대화로 두 차례 더 검증했고(위 판정 조건 참고), 각 검증 세트는 해당 변경 전에 작성해 결과를 보고 고치지 않았습니다.
 - **군집 (`src/cluster.rs`)**: 같은 프로필 이미지 / 유사 템플릿 / 같은 회사를 주장하며 24시간 내 생성된 계정을 묶고,
   서로 이어지면 군집을 병합합니다. 신고·메시지 추가·재평가 때 갱신됩니다.
 - 메시지를 추가해도 평가는 자동으로 다시 돌지 않습니다. 새 규칙 신호는 `POST /reports/:id/reassess` 후 반영됩니다.
@@ -132,8 +153,50 @@ JWT는 `{ "sub": <uuid>, "role": "MEMBER|ANALYST|ADMIN", "exp": <unix>, "email"?
 - **`META_FOLLOW_IMBALANCE` (새 규칙, 가중치 10)**: 팔로잉 500명 이상이면서 팔로워의 10배 이상인 계정. 2년 넘은 계정은 제외합니다
   (`min_following`·`ratio`·`max_age_days`는 `PUT /rules/:code`로 조정). 기존 DB에는 재시작 시 이 규칙만 추가되고, 이미 조정한 다른 규칙의 가중치는 바뀌지 않습니다.
 
+## 발신자 신원 (`snapshot.sender_email_domain`, `snapshot.claimed_company_domain`)
+대화 내용만으로는 진짜 채용 담당자와 가짜를 가를 수 없지만, **어느 도메인에서 연락했는지**는 가를 수 있는 경우가 많습니다. 신고의 `snapshot`에 두 값을 받습니다(둘 다 선택).
+```json
+"snapshot": { "claimed_company": "Acme", "sender_email_domain": "jane@acme-c0rp.com", "claimed_company_domain": "acme-corp.com" }
+```
+- `sender_email_domain`: 상대가 메일을 보낸 주소의 도메인. **도메인만 저장합니다.** 편의상 전체 주소를 보내도 `@` 앞부분은 입력 단계에서 버립니다.
+  플랫폼이 `EMAIL`이면 핸들(주소)에서 자동으로 채웁니다. 이 경우 핸들 자체는 기존처럼 계정 식별자로 저장됩니다.
+- `claimed_company_domain`: 상대가 주장하는 회사의 공식 도메인(서명·프로필에 적힌 것, 또는 신고자가 확인한 것). URL로 써도 됩니다.
+- 둘 다 도메인 형식이 아니면 400입니다. 다른 프로필 정보처럼 스냅샷에 저장되어 **보관기간이 지나면 함께 파기**됩니다(마이그레이션 0005).
+
+| 규칙 | 가중치 | 발동 조건 |
+|---|---|---|
+| `META_SENDER_DOMAIN_LOOKALIKE` | 35 | 발신 도메인이 주장하는 회사 도메인을 **흉내 냄**: `acme-c0rp.com`(혼동 문자), `acme-corp-careers.net`(단어 덧붙임), `acme-corp.com.evil.example`(하위 도메인 위장). 단독으로 MEDIUM |
+| `META_SENDER_DOMAIN_MISMATCH` | 15 | 회사를 주장하지만 **무료 메일**(gmail·outlook·naver·daum 등, `FREE_MAIL`)이거나, 회사 도메인과 **무관한 도메인**이거나, 이름은 같고 **최상위 도메인만 다름**(`acme-corp.co.kr` ↔ `acme-corp.com`). 단독으로 LOW |
+
+- 같은 등록 도메인(`careers.acme-corp.com` ↔ `acme-corp.com`)은 일치로 봅니다. 증거에는 두 도메인과 유형(`kind`)만 남습니다.
+- **약한 신호로 둔 이유**: 진짜 헤드헌터도 자기 에이전시 도메인이나 개인 메일로 연락하고, 다국적 회사는 나라별 도메인을 씁니다. 최상위 도메인만 다른 경우를 강한 규칙에서 뺀 것도 같은 이유입니다.
+- 채용 플랫폼(`linkedin.com`, `greenhouse.io`, `lever.co`, `workable.com`, `ashbyhq.com`)이 대신 보낸 메일은 불일치로 보지 않습니다. 거래하는 에이전시 등은 규칙 파라미터 `allow_domains`로, 무료 메일 서비스는 `free_mail_domains`로 더할 수 있습니다.
+- 회사 이름만 있고 도메인이 없으면 무료 메일 여부만 판단합니다(그 외 도메인은 비교할 대상이 없음).
+- **기존 도메인 규칙도 발신 도메인을 봅니다.** `IOC_DOMAIN_MATCH`·`IOC_DOMAIN_LOOKALIKE`·`NET_BRAND_LOOKALIKE`가 링크 호스트와 함께 발신 도메인을 검사하고, 설명에 "링크 도메인"/"발신 이메일 도메인"을, 근거에 `source`(`LINK`/`SENDER_EMAIL`)를 남깁니다.
+  예를 들어 `hr@acme-c0rp.com`이 우리 회사(`protected_domains`)를 사칭하면 링크가 없어도 잡힙니다.
+- 상대가 우리 회사를 주장하면서 우리 도메인을 흉내 낸 주소로 연락하면 `META_SENDER_DOMAIN_LOOKALIKE`와 `NET_BRAND_LOOKALIKE`가 함께 발동해 HIGH가 됩니다. 같은 사실을 두 번 세는 셈이지만, 자기 조직 사칭은 가장 위험한 경우라 의도적으로 그대로 둡니다.
+
+### 등록 기관 확인 (`NET_DOMAIN_UNREGISTERED`, `NET_DOMAIN_NEW`)
+`claimed_company_domain`은 상대의 말이라 그대로 믿을 수 없습니다. 공격자가 "우리 회사 도메인은 `acme-c0rp.com`입니다"라고 하고 그 도메인으로 메일을 보내면 위 규칙들은 일관된 신원으로 봅니다.
+공격자가 고를 수 없는 사실, 즉 **그 도메인이 실제로 등록되어 있는지, 언제 등록됐는지**를 도메인 등록 기관에 직접 확인합니다.
+
+| 규칙 | 가중치 | 발동 조건 |
+|---|---|---|
+| `NET_DOMAIN_UNREGISTERED` | 30 | 발신 또는 주장하는 회사 도메인이 등록 기관에 **존재하지 않음**. 지어낸 회사 도메인(신고자의 오타일 수도 있어 분석가가 확인) |
+| `NET_DOMAIN_NEW` | 30 | **최초 접촉 기준 `max_age_days`(기본 180)일 이내에 등록**된 도메인. 접촉 이후에 등록된 경우도 포함. 사칭용 도메인은 대개 접촉 직전에 등록하고, 실제 회사 도메인은 보통 수년 이상 됩니다 |
+
+- **조회 방식 (RDAP)**: IANA의 부트스트랩 목록(`RDAP_BOOTSTRAP_URL`)에서 TLD별 공식 등록 기관 서버를 찾아 `domain/<등록 도메인>`을 조회합니다. 200은 등록(등록일 포함), 404는 미등록, 그 밖의 응답·네트워크 오류·RDAP 미지원 TLD는 **판단 불가(UNKNOWN)이며 신호를 내지 않습니다.**
+  DNS 조회만으로는 "도메인이 없음"과 "조회 실패"를 확실히 구분할 수 없어 RDAP를 씁니다. 하위 도메인은 등록 도메인으로 바꿔 묻습니다(`careers.acme.co.kr` → `acme.co.kr`, IDN은 punycode).
+- **언제 조회하나**: 큐 평가, `reassess`, `/assessments/preview`에서만 조회하고 결과를 `domain_checks` 테이블에 저장합니다(마이그레이션 0006). 규칙은 저장된 결과만 읽으므로 재평가 결과가 재현되고, **`/rules/simulate`는 네트워크를 쓰지 않습니다.**
+- **캐시**: 등록 확인 30일, 미등록 1일, 판단 불가 1시간 재사용합니다. 등록 기관 장애로 다시 묻지 못해도 **이전에 얻은 결과는 지우지 않습니다**(장애 때문에 신규 도메인이 안전해 보이면 안 되므로). 1년 동안 쓰이지 않은 결과는 정리 작업이 지웁니다.
+- 네트워크 오류는 한 번 재시도합니다. 그래도 실패해 판단 불가로 평가됐다면 나중에 `POST /reports/:id/reassess`로 다시 평가하면 됩니다.
+- 무료 메일(gmail 등)과 채용 플랫폼 도메인은 조회하지 않습니다(수많은 사람이 쓰는 도메인이라 등록일이 아무것도 말해주지 않음).
+- **외부로 나가는 정보**: 등록 도메인 이름만 해당 TLD의 등록 기관으로 보냅니다(신고 내용, 주소, 핸들은 보내지 않음). 요청은 https만, 리다이렉트 3회, 연결 5초·전체 10초, 응답 1MB로 제한하고, 요청 URL에는 검증된 도메인 문자만 들어갑니다. 외부 통신이 막힌 환경이면 `DOMAIN_CHECKS=false`로 끕니다(두 규칙은 그때 발동하지 않음).
+- **한계**: 등록일을 공개하지 않는 등록 기관이 있고(그 경우 `NET_DOMAIN_NEW`는 판단하지 않음), 오래전에 등록한 도메인을 사거나 탈취한 공격은 막지 못합니다. 신생 스타트업의 진짜 도메인도 신규일 수 있어 단독으로는 MEDIUM에 머물고 판단은 분석가가 합니다.
+  실제 등록 기관 조회는 수동 점검(`cargo test real_registries -- --ignored`)으로 확인했습니다: `google.com`(1997-09-15), `naver.com`, `example.org`, `naver.co.kr`(한국 `.kr` 포함)은 등록일이 조회되고, 존재하지 않는 `.com` 도메인은 미등록으로 나옵니다.
+
 ## IOC 도메인 규칙
-- **`IOC_DOMAIN_MATCH`(치명)**: 신고의 링크 호스트가 IOC 도메인과 같거나 그 하위 도메인이면 발동합니다. 호스트 끝의 점(`evil.example.`, `evil.example%2e`)은
+- **`IOC_DOMAIN_MATCH`(치명)**: 신고의 링크 호스트 또는 발신 이메일 도메인이 IOC 도메인과 같거나 그 하위 도메인이면 발동합니다. 호스트 끝의 점(`evil.example.`, `evil.example%2e`)은
   같은 서버를 가리키므로 제거한 뒤 비교합니다(이전에는 점 하나로 이 규칙을 피할 수 있었습니다).
 - **`IOC_DOMAIN_LOOKALIKE`(가중치 35, 치명 아님)**: IOC와 *일치하지는 않지만 흉내 낸* 도메인입니다. 퍼지 매칭이라 단독으로는 MEDIUM에 머물고, 판단은 분석가가 합니다.
   근거(`evidence.matches[]`)에 호스트·대응 IOC·유형이 남습니다.
@@ -162,10 +225,13 @@ POST /api/v1/rules/simulate
 # 2) 적용 (ADMIN, 규칙 버전 증가·감사 로그 UPDATE_RULE)
 PUT /api/v1/rules/NET_BRAND_LOOKALIKE
 { "params": { "protected_domains": ["acme-corp.com", "acme.co.kr"], "max_distance": 1, "min_len": 6, "allow_domains": [] } }
+# 3) 같은 도메인을 접촉 시퀀스 규칙의 신뢰 목록에도 넣기 (사내 링크 오탐 방지)
+PUT /api/v1/rules/SEQ_GROOMING_TO_PAYLOAD
+{ "params": { "min_stages": 2, "trusted_domains": ["acme-corp.com", "acme.co.kr"] } }
 ```
 - 별도 테이블 대신 규칙 파라미터를 쓴 이유: 재배포 없이 바꿀 수 있고, **적용 전에 시뮬레이션**할 수 있으며, 목록이 엔진 버전 지문에 포함되어 각 평가가 어떤 목록으로 계산됐는지 추적됩니다.
 - `PUT`은 `params`를 **통째로 교체**합니다. 도메인 하나를 더할 때도 전체 목록과 다른 파라미터를 함께 보내세요. 동시에 고치면 나중 요청이 이깁니다.
-- 도메인 목록 파라미터(`protected_domains`, `allow_domains`, 모든 규칙 공통)는 저장·시뮬레이션 때 검증합니다. 점이 없는 값(`acmecom`), 공백, 문자열이 아닌 값, 200개 초과는 400입니다. `https://Acme.com/`처럼 URL로 써도 됩니다.
+- 도메인 목록 파라미터(`protected_domains`, `allow_domains`, `trusted_domains`, 모든 규칙 공통)는 저장·시뮬레이션 때 검증합니다. 점이 없는 값(`acmecom`), 공백, 문자열이 아닌 값, 200개 초과는 400입니다. `https://Acme.com/`처럼 URL로 써도 됩니다.
 - 수백 개 이상이 되거나 항목별 담당자·만료일이 필요해지면 IOC처럼 별도 테이블로 옮기는 것이 맞습니다.
 
 ## 규칙 추가
@@ -175,9 +241,11 @@ PUT /api/v1/rules/NET_BRAND_LOOKALIKE
 
 ## 테스트
 ```bash
-cargo test    # 단위 72 + HTTP 스모크 7 + 시퀀스 말뭉치 1 (DB 불필요)
+cargo test    # 단위 90 + HTTP 스모크 7 + 시퀀스 말뭉치 1 (DB·네트워크 불필요)
+cargo test real_registries -- --ignored --nocapture   # 실제 IANA·등록 기관 조회 수동 점검 (인터넷 필요)
 
-# 실제 PostgreSQL이 필요한 통합 테스트 28개 포함 (db_integration 13 + alert_delivery 15) (테스트마다 새 DB를 만들어 격리)
+# 실제 PostgreSQL이 필요한 통합 테스트 30개 포함 (db_integration 15 + alert_delivery 15) (테스트마다 새 DB를 만들어 격리)
+# RDAP는 테스트 안에 띄운 가짜 등록 기관으로 검증합니다(인터넷 불필요)
 DATABASE_URL=postgres://user:pass@localhost:5432/postgres cargo test --features db-tests
 ```
 통합 테스트(`tests/db_integration.rs`)가 검증하는 것: 신고→큐→평가→감사 로그, 워커 6개 동시 실행 시 중복 평가 없음(`SKIP LOCKED`),

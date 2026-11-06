@@ -95,6 +95,7 @@ fn state(pool: PgPool, webhook: Option<String>) -> AppState {
         http: persona_guard::notify::http_client(),
         queue_wake: Default::default(),
         provisioning: persona_guard::provision::Provisioning::new(true, Duration::ZERO),
+        domain_checker: None,
     }
 }
 

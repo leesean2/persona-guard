@@ -29,6 +29,7 @@ fn app() -> Router {
         queue_wake: Default::default(),
         // These tests never reach a database; the provisioning path is covered by the E2E suite.
         provisioning: persona_guard::provision::Provisioning::disabled(),
+        domain_checker: None,
     })
 }
 
