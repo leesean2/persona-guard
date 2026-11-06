@@ -166,6 +166,12 @@ fn attacks() -> Vec<Conv> {
             "We'll talk on Signal from now on",
             "Your Zoom is outdated, download ZoomUpdate.pkg from https://zoom-update.example and open it",
         ])),
+        // IDE trust lure (probe 4 miss): trusting the workspace runs its tasks.
+        ("open the folder in VS Code and trust it", inbound(&[
+            "Impressed by your profile, we have a contract role",
+            "Telegram is easier, @nora_dev",
+            "Open the project folder in VS Code and click Trust when it asks, the tests start by themselves",
+        ])),
         // Variants that must keep firing after code-host links and "download" were tightened.
         ("code-host link with 'run' only", inbound(&[
             "Hi, I came across your profile, we are hiring",
@@ -261,6 +267,17 @@ fn benign() -> Vec<Conv> {
             "프로필을 보고 연락드렸습니다. 채용 담당자입니다",
             "카카오톡으로 연락 주세요",
             "공고 상세는 https://recruit.acme.co.kr/post/77 에서 다운로드할 수 있습니다",
+        ])),
+        // Vendor driver install (probe 4 false positive) and a VS Code mention without trust.
+        ("printer driver from the vendor's own site", inbound(&[
+            "I'm a recruiter, we'd like to invite you onsite",
+            "Telegram works for me",
+            "For the office printer install the driver from https://support.hp.com/drivers before you come",
+        ])),
+        ("review a diff in VS Code", inbound(&[
+            "Impressed by your review comments",
+            "We're on Discord",
+            "Open the repo in VS Code to review the diff when you have time",
         ])),
         // Traps for the stage-4 vocabulary (probe 4).
         ("'make sure' / 'make an offer'", inbound(&[

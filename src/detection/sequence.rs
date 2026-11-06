@@ -190,6 +190,37 @@ const PAYLOAD_STRONG: &[&str] = &[
     ".appx",
 ];
 
+/// Opening a repository in an IDE and trusting it runs code by itself: VS Code executes
+/// `.vscode/tasks.json` tasks with `"runOn": "folderOpen"` once the workspace is trusted, and
+/// JetBrains IDEs run build scripts of a trusted project. The lure needs no download or command,
+/// so none of the other payload words appear ("open the folder in VS Code and press Trust").
+const IDE_TRUST_STRONG: &[&str] = &[
+    ".vscode/tasks.json",
+    "tasks.json",
+    "folderopen",
+    "workspace trust",
+    "trust the authors",
+    "trust the project",
+    "작성자 신뢰",
+];
+/// IDE names that, together with a trust word in the same message, make the lure. Cursor is left
+/// out: as an English word it is far too common.
+const IDES: &[&str] = &[
+    "vs code",
+    "vscode",
+    "visual studio code",
+    "intellij",
+    "pycharm",
+    "webstorm",
+    "jetbrains",
+];
+const TRUST_WORDS: &[&str] = &["trust", "신뢰"];
+
+fn ide_trust(folded: &str) -> bool {
+    contains_any(folded, IDE_TRUST_STRONG)
+        || (contains_any(folded, IDES) && contains_any(folded, TRUST_WORDS))
+}
+
 /// `git pull` fetches and merges someone else's code into a working copy that is then built or
 /// run; "git pull request" is a review, not a payload.
 fn git_pull(folded: &str) -> bool {
@@ -275,6 +306,14 @@ pub(super) const TRUSTED_HOSTS: &[&str] = &[
     "notion.so",
     "canva.com",
     "loom.com",
+    // Hardware and OS vendors' own sites: "install the driver from support.hp.com" is routine.
+    // Only the weak install/download signals trust them; an .exe or a script still counts, and
+    // look-alikes (support-hp-drivers.example, support.hp.com.evil.example) are not these hosts.
+    "hp.com",
+    "dell.com",
+    "lenovo.com",
+    "apple.com",
+    "microsoft.com",
 ];
 
 const SHORTENERS: &[&str] = &[
@@ -396,6 +435,7 @@ fn is_payload(text: &Text<'_>, extra: &[String]) -> bool {
     let folded = text.folded;
     contains_any(folded, PAYLOAD_STRONG)
         || git_pull(folded)
+        || ide_trust(folded)
         || runs_script(folded)
         || (contains_any(folded, CODE_HOSTS) && contains_any(folded, CODE_ACTION))
         || (contains_any(folded, PAYLOAD_WEAK_EXEC) && has_untrusted_link(text, extra))
@@ -577,6 +617,31 @@ mod tests {
         // trusted hosts are never evasive; execution words keep the looser rule
         assert!(!stages_of("download https://www.linkedin.com/jobs/1")[2]);
         assert!(stages_of("install it from https://careers.acme-corp.com/tool")[2]);
+    }
+
+    #[test]
+    fn ide_trust_lures_are_payloads_and_vendor_sites_are_trusted() {
+        for p in [
+            "open the project folder in VS Code and press Trust",
+            "보내드린 폴더를 VS Code로 열고 작성자 신뢰 버튼을 눌러주세요",
+            "the repo ships a .vscode/tasks.json that prepares everything",
+            "import it in IntelliJ and choose Trust Project",
+        ] {
+            assert!(stages_of(p)[2], "should be a payload: {p}");
+        }
+        for not in [
+            "open the repo in VS Code to review the diff",
+            "please trust the process, there are three rounds",
+            "저희는 신뢰할 수 있는 기업입니다",
+        ] {
+            assert!(!stages_of(not)[2], "should not be a payload: {not}");
+        }
+        // the vendor itself is trusted for installs; imitations of it are not
+        assert!(!stages_of("install the driver from https://support.hp.com/drivers")[2]);
+        assert!(stages_of("install the driver from https://support-hp-drivers.example/x")[2]);
+        assert!(stages_of("install it from https://support.hp.com.driver-update.example/s")[2]);
+        // strong signals still count on a vendor domain
+        assert!(stages_of("run setup.exe from https://www.microsoft.com/x")[2]);
     }
 
     #[test]
