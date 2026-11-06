@@ -25,7 +25,7 @@ jobs:
     env:
       DATABASE_URL: postgres://pg:pgpass@localhost:5432/persona_guard
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy, rustfmt
@@ -52,7 +52,7 @@ jobs:
           --health-cmd "pg_isready -U pg -d persona_guard"
           --health-interval 5s --health-timeout 3s --health-retries 10
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Build image
         run: docker build -t persona-guard:ci .
       # `docker stop` sends SIGTERM. A process that ignores it is killed after the timeout:
