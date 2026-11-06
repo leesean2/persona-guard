@@ -5,9 +5,9 @@ name: Dependency audit
 on:
   push:
     branches: [main]
-    paths: ["Cargo.toml", "Cargo.lock", ".github/workflows/audit.yml"]
+    paths: ["Cargo.toml", "Cargo.lock", ".cargo/audit.toml", ".github/workflows/audit.yml"]
   pull_request:
-    paths: ["Cargo.toml", "Cargo.lock", ".github/workflows/audit.yml"]
+    paths: ["Cargo.toml", "Cargo.lock", ".cargo/audit.toml", ".github/workflows/audit.yml"]
   schedule:
     - cron: "17 3 * * 1"
   workflow_dispatch:
@@ -21,4 +21,15 @@ jobs:
         with:
           tool: cargo-audit
       # Fails on known vulnerabilities. Unmaintained/yanked crates are reported as warnings only.
+      # RUSTSEC-2023-0071 is ignored in .cargo/audit.toml; the next step guards that exception.
       - run: cargo audit
+      # The exception is only sound while `rsa` (pulled into Cargo.lock by sqlx-mysql, which this
+      # project never builds) is not part of any build. Fail loudly if that changes.
+      - name: rsa stays out of the build graph
+        run: |
+          out="$(cargo tree --locked -i rsa -e normal,build --target all 2>&1 || true)"
+          echo "$out"
+          if echo "$out" | grep -q '^rsa v'; then
+            echo "::error::rsa is part of the build graph now, so RUSTSEC-2023-0071 (ignored in .cargo/audit.toml) applies. Remove the exception and fix the dependency."
+            exit 1
+          fi
