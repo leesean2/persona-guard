@@ -47,6 +47,8 @@ async fn main() -> anyhow::Result<()> {
         .init();
 
     let cfg = Config::from_env()?;
+    // Before anything can touch a token: jsonwebtoken fixes its crypto backend on first use.
+    persona_guard::jwt_crypto::install();
     let pool = PgPoolOptions::new()
         .max_connections(10)
         .connect(&cfg.database_url)
