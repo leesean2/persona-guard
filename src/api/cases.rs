@@ -21,6 +21,8 @@ use crate::{
 pub struct ListParams {
     status: Option<String>,
     level: Option<String>,
+    /// `true`: only cases drawn by `POST /cases/review-sample`; `false`: only the others.
+    sampled: Option<bool>,
 }
 
 /// `GET /cases` — analyst queue, most severe first.
@@ -42,7 +44,8 @@ pub async fn list(
     }
     let rows = sqlx::query(
         "SELECT c.id, c.report_id, c.status::text AS status, c.verdict::text AS verdict,
-                c.assigned_to, c.opened_at, l.level::text AS level, l.score::float8 AS score,
+                c.assigned_to, c.opened_at, c.review_sampled_at,
+                l.level::text AS level, l.score::float8 AS score,
                 a.platform::text AS platform, a.handle
          FROM cases c
          JOIN reports r ON r.id = c.report_id
@@ -53,11 +56,13 @@ pub async fn list(
          ) l ON TRUE
          WHERE ($1::text IS NULL OR c.status::text = $1)
            AND ($2::text IS NULL OR l.level::text = $2)
+           AND ($3::bool IS NULL OR (c.review_sampled_at IS NOT NULL) = $3)
          ORDER BY l.level DESC NULLS LAST, c.opened_at DESC
          LIMIT 200",
     )
     .bind(p.status)
     .bind(p.level)
+    .bind(p.sampled)
     .fetch_all(&st.pool)
     .await?;
 
@@ -71,6 +76,7 @@ pub async fn list(
                 "verdict": r.try_get::<Option<String>, _>("verdict")?,
                 "assigned_to": r.try_get::<Option<Uuid>, _>("assigned_to")?,
                 "opened_at": r.try_get::<DateTime<Utc>, _>("opened_at")?,
+                "review_sampled_at": r.try_get::<Option<DateTime<Utc>>, _>("review_sampled_at")?,
                 "level": r.try_get::<Option<String>, _>("level")?,
                 "score": r.try_get::<Option<f64>, _>("score")?,
                 "platform": r.try_get::<String, _>("platform")?,
@@ -223,7 +229,14 @@ pub async fn patch(
 
     let set_assignee = body.assigned_to.is_some();
     let assignee = body.assigned_to.flatten();
-    // Reopening a closed case drops the old label: it no longer describes the case.
+    // Reopening a closed case drops the old label: it no longer describes the case. The same
+    // goes for the per-signal feedback given with it.
+    if new_status.is_some() && old_status == "CLOSED" {
+        sqlx::query("DELETE FROM signal_feedback WHERE case_id = $1")
+            .bind(id)
+            .execute(&mut *tx)
+            .await?;
+    }
     sqlx::query(
         "UPDATE cases SET
              status = COALESCE($2::text::case_status, status),
@@ -325,7 +338,32 @@ pub async fn comment(
 pub struct VerdictBody {
     verdict: CaseVerdict,
     note: Option<String>,
+    /// Optional per-signal judgement on the assessment being judged: rule code -> CORRECT|WRONG.
+    /// Only rules that fired in the latest assessment may be judged.
+    #[serde(default)]
+    signal_feedback: std::collections::BTreeMap<String, SignalJudgement>,
 }
+
+#[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum SignalJudgement {
+    /// The signal's claim is true (the domain is new, the message did ask to run code, ...),
+    /// whatever the case verdict.
+    Correct,
+    /// The signal's claim is false (it misread the message, the domain is old, ...).
+    Wrong,
+}
+
+impl SignalJudgement {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Correct => "CORRECT",
+            Self::Wrong => "WRONG",
+        }
+    }
+}
+
+const MAX_SIGNAL_FEEDBACK: usize = 32;
 
 /// `POST /cases/:id/verdict` — close a case with a true/false-positive label (training feedback).
 pub async fn verdict(
@@ -339,6 +377,11 @@ pub async fn verdict(
         return Err(AppError::bad_request(
             "note must be at most 2000 characters",
         ));
+    }
+    if body.signal_feedback.len() > MAX_SIGNAL_FEEDBACK {
+        return Err(AppError::bad_request(format!(
+            "at most {MAX_SIGNAL_FEEDBACK} signal_feedback entries"
+        )));
     }
 
     let mut tx = st.pool.begin().await?;
@@ -357,6 +400,51 @@ pub async fn verdict(
     .await?
     .ok_or(AppError::NotFound)?;
 
+    // The verdict call is the whole judgement: its feedback replaces any earlier feedback.
+    sqlx::query("DELETE FROM signal_feedback WHERE case_id = $1")
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
+    if !body.signal_feedback.is_empty() {
+        let latest: Option<Uuid> = sqlx::query_scalar(
+            "SELECT id FROM assessments WHERE report_id = $1 ORDER BY created_at DESC LIMIT 1",
+        )
+        .bind(report_id)
+        .fetch_optional(&mut *tx)
+        .await?;
+        let Some(assessment_id) = latest else {
+            return Err(AppError::bad_request(
+                "signal_feedback: the report has no assessment yet",
+            ));
+        };
+        let fired: Vec<String> = sqlx::query_scalar(
+            "SELECT d.code FROM signals s JOIN detection_rules d ON d.id = s.rule_id
+             WHERE s.assessment_id = $1",
+        )
+        .bind(assessment_id)
+        .fetch_all(&mut *tx)
+        .await?;
+        // Dropping `tx` on an error rolls the verdict back too: all or nothing.
+        if let Some(code) = body.signal_feedback.keys().find(|c| !fired.contains(c)) {
+            return Err(AppError::bad_request(format!(
+                "signal_feedback: {code} did not fire in the assessment being judged"
+            )));
+        }
+        for (code, judgement) in &body.signal_feedback {
+            sqlx::query(
+                "INSERT INTO signal_feedback (case_id, rule_code, assessment_id, judgement, actor_id)
+                 VALUES ($1, $2, $3, $4, $5)",
+            )
+            .bind(id)
+            .bind(code)
+            .bind(assessment_id)
+            .bind(judgement.as_str())
+            .bind(claims.sub)
+            .execute(&mut *tx)
+            .await?;
+        }
+    }
+
     sqlx::query(
         "INSERT INTO case_events (case_id, actor_id, event_type, body)
          VALUES ($1, $2, 'VERDICT', $3)",
@@ -374,11 +462,85 @@ pub async fn verdict(
         "CASE_VERDICT",
         "case",
         Some(id),
-        json!({ "verdict": body.verdict.as_str(), "report_id": report_id }),
+        json!({
+            "verdict": body.verdict.as_str(),
+            "report_id": report_id,
+            "signal_feedback": body.signal_feedback.len(),
+        }),
     )
     .await;
 
-    Ok(Json(
-        json!({ "id": id, "status": "CLOSED", "verdict": body.verdict.as_str() }),
-    ))
+    Ok(Json(json!({
+        "id": id,
+        "status": "CLOSED",
+        "verdict": body.verdict.as_str(),
+        "signal_feedback": body.signal_feedback.len(),
+    })))
+}
+
+#[derive(Deserialize)]
+pub struct SampleBody {
+    level: String,
+    n: Option<i64>,
+}
+
+/// `POST /cases/review-sample` — draw open cases of one level (LOW or MEDIUM) at random for review.
+///
+/// Analysts naturally work the HIGH cases first, so LOW cases rarely get a verdict and missed
+/// attacks stay invisible. A random sample of the lower levels, labelled like any other case,
+/// is what lets `/stats/labels` estimate how many attacks the rules miss. Drawn cases are marked
+/// (`review_sampled_at`) and are not drawn again.
+pub async fn review_sample(
+    State(st): State<AppState>,
+    Auth(claims): Auth,
+    Json(body): Json<SampleBody>,
+) -> Result<Json<Value>, AppError> {
+    claims.role.require(Role::Analyst)?;
+    if !["LOW", "MEDIUM"].contains(&body.level.as_str()) {
+        return Err(AppError::bad_request(
+            "level must be LOW or MEDIUM (HIGH and CRITICAL are reviewed anyway)",
+        ));
+    }
+    let n = body.n.unwrap_or(10);
+    if !(1..=50).contains(&n) {
+        return Err(AppError::bad_request("n must be between 1 and 50"));
+    }
+    let rows = sqlx::query(
+        "UPDATE cases SET review_sampled_at = now()
+         WHERE id IN (
+             SELECT c.id FROM cases c
+             JOIN LATERAL (
+                 SELECT level FROM assessments x
+                 WHERE x.report_id = c.report_id ORDER BY x.created_at DESC LIMIT 1
+             ) l ON TRUE
+             WHERE c.status <> 'CLOSED' AND c.review_sampled_at IS NULL
+               AND l.level::text = $1
+             ORDER BY random()
+             LIMIT $2
+             FOR UPDATE OF c SKIP LOCKED)
+         RETURNING id, report_id",
+    )
+    .bind(&body.level)
+    .bind(n)
+    .fetch_all(&st.pool)
+    .await?;
+    let items: Vec<Value> = rows
+        .iter()
+        .map(|r| -> Result<Value, sqlx::Error> {
+            Ok(json!({
+                "id": r.try_get::<Uuid, _>("id")?,
+                "report_id": r.try_get::<Uuid, _>("report_id")?,
+            }))
+        })
+        .collect::<Result<_, _>>()?;
+    db::audit(
+        &st.pool,
+        claims.sub,
+        "REVIEW_SAMPLE",
+        "case",
+        None,
+        json!({ "level": body.level, "requested": n, "drawn": items.len() }),
+    )
+    .await;
+    Ok(Json(json!({ "level": body.level, "items": items })))
 }

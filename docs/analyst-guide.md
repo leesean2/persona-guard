@@ -73,8 +73,32 @@ persona-guard는 신고된 외부 접촉을 **설명 가능한 신호**로 점�
 | `FALSE_POSITIVE` | 진짜 접촉으로 확인됨(공식 경로로 담당자 확인) |
 | `UNDETERMINED` | 확인할 수 없음(연락 두절, 회사 응답 없음). 억지로 둘 중 하나로 정하지 않습니다 |
 
-- 판정의 기준은 **사람이 가짜였는가**입니다. 진짜 회사의 위험한 과제는 `FALSE_POSITIVE`로 두고, 코멘트에 "요청은 위험했음"을 남깁니다.
-- 어떤 신호가 결정적이었는지, 어떤 신호가 틀렸는지 코멘트(`POST /cases/:id/comments`)에 적어 주세요. 오탐 패턴을 찾는 데 가장 유용한 정보입니다.
+- 판정의 기준은 **사람이 가짜였는가**입니다. 진짜 회사의 위험한 과제는 `FALSE_POSITIVE`로 둡니다.
+- **신호마다 맞았는지도 남겨 주세요**(`signal_feedback`). 판정과 따로, 각 신호의 **주장 자체**가 사실인지를 봅니다.
+
+  ```json
+  { "verdict": "FALSE_POSITIVE", "note": "공식 대표번호로 담당자 확인",
+    "signal_feedback": { "SEQ_GROOMING_TO_PAYLOAD": "CORRECT", "META_NEW_ACCOUNT": "WRONG" } }
+  ```
+  - `CORRECT`: 신호가 말한 것이 사실(대화가 실제로 코드 실행을 요청함, 도메인이 실제로 신규임). 사람이 진짜였어도 CORRECT일 수 있습니다.
+  - `WRONG`: 신호가 잘못 읽음(실행 요청이 아니었음, 계정 생성일이 잘못 입력됨).
+  - 판단하기 어려운 신호는 비워 둡니다. 발동하지 않은 규칙은 표시할 수 없습니다.
+  - 이 피드백이 없으면 위 예의 `SEQ_GROOMING_TO_PAYLOAD`는 "오탐"으로만 집계되어, 규칙을 잘못된 방향으로 조정하게 됩니다.
+- 왜 그렇게 판단했는지는 판정 메모(`note`)나 코멘트에 적어 주세요. 메모는 내보내기(`/labels/export`)에 포함되지 않습니다.
+
+### 검토 표본 (주 1회 권장)
+
+LOW·MEDIUM 케이스는 우선순위가 낮아 판정이 잘 남지 않습니다. 그러면 **규칙이 놓친 공격**을 알 수 없습니다.
+1. `POST /cases/review-sample` `{"level": "LOW", "n": 10}`(MEDIUM도 같은 방식)으로 무작위 케이스를 받습니다. 받은 케이스는 표본으로 표시되고 다시 뽑히지 않습니다.
+2. 다른 케이스와 **똑같은 기준과 절차**로 확인하고 판정합니다. 표본이라고 대충 닫으면 추정이 틀어집니다.
+3. `GET /cases?sampled=true`로 아직 남은 표본을 확인합니다.
+4. `GET /stats/labels`의 `by_level.LOW.sampled_attack_rate`가 **LOW로 분류됐지만 실제로 공격이었던 비율**의 추정치입니다. 표본이 수십 건 이하일 때는 참고용입니다.
+
+### 진행 상황
+
+`GET /stats/labels`의 `progress`에서 결정적 판정(TRUE/FALSE_POSITIVE) 수를 봅니다.
+- 100건 이상(`ready_for_weight_tuning`): `POST /rules/simulate`(`labeled_only: true`)로 가중치 변경안을 비교할 만합니다.
+- 300건 이상(`ready_for_ml_review`): 학습 모델 도입을 다시 검토할 만합니다. 데이터는 `GET /labels/export`(ADMIN)로 받습니다.
 
 ## 5. 운영 점검
 

@@ -57,14 +57,17 @@ JWT는 `{ "sub": <uuid>, "role": "MEMBER|ANALYST|ADMIN", "exp": <unix>, "email"?
 | GET | /cases/:id | ANALYST+ (타임라인 포함) |
 | PATCH | /cases/:id | ANALYST+ (status: NEW/IN_REVIEW, assigned_to: 분석가 UUID 또는 null) |
 | POST | /cases/:id/comments | ANALYST+ |
-| POST | /cases/:id/verdict | ANALYST+ (케이스를 닫는 유일한 경로) |
+| POST | /cases/:id/verdict | ANALYST+ (케이스를 닫는 유일한 경로. 선택: `signal_feedback` = 규칙 코드별 `CORRECT`/`WRONG`) |
+| POST | /cases/review-sample | ANALYST+ (`{"level":"LOW"|"MEDIUM","n":1~50}` 열린 케이스를 무작위로 뽑아 검토 표본으로 표시) |
 | GET | /rules | ANALYST+ |
 | PUT | /rules/:code | ADMIN (버전 증가) |
 | POST | /rules/simulate | ANALYST+ (저장 없음. 규칙 변경안을 과거 신고에 재적용) |
 | GET, POST | /iocs | ANALYST+ (`?type=`, 값은 정규화 후 upsert) |
 | POST | /iocs/import | ADMIN (전부 성공하거나 전부 실패, 최대 1000건) |
 | GET | /stats/summary | ANALYST+ |
-| GET | /stats/top-signals | ANALYST+ (규칙별 발동 수와 정탐/오탐 수) |
+| GET | /stats/top-signals | ANALYST+ (규칙별 발동 수와 정탐/오탐 수, 신호 피드백 `marked_correct`/`marked_wrong`) |
+| GET | /stats/labels | ANALYST+ (판정 수집 현황: 판정별·등급별 건수, 표본의 공격 비율, 목표 대비 진행률) |
+| GET | /labels/export | ADMIN (`after`, `limit` ≤ 1000. 판정 + 규칙 코드 데이터셋, 개인정보 없음) |
 | GET | /audit-logs | ADMIN (`action`, `actor_id`, `before_id`, `limit`) |
 | GET | /alerts | ADMIN (`status`, `limit`. webhook 전달 내역) |
 | POST | /alerts/:id/retry | ADMIN (`FAILED` 알림을 같은 `delivery_id`로 재전송) |
@@ -251,6 +254,13 @@ PUT /api/v1/rules/SEQ_GROOMING_TO_PAYLOAD
 - 도메인 목록 파라미터(`protected_domains`, `allow_domains`, `trusted_domains`, 모든 규칙 공통)는 저장·시뮬레이션 때 검증합니다. 점이 없는 값(`acmecom`), 공백, 문자열이 아닌 값, 200개 초과는 400입니다. `https://Acme.com/`처럼 URL로 써도 됩니다.
 - 수백 개 이상이 되거나 항목별 담당자·만료일이 필요해지면 IOC처럼 별도 테이블로 옮기는 것이 맞습니다.
 
+## 판정 수집 (규칙 조정과 이후 모델의 근거)
+규칙 가중치는 분석가 판정으로 조정합니다(`POST /rules/simulate`의 정밀도·재현율). 판정이 쓸모 있게 쌓이도록 세 가지를 둡니다. 절차는 [분석가 확인 절차](docs/analyst-guide.md) 4절에 있습니다.
+- **신호 단위 피드백**: 판정은 "사람이 가짜였는가"라서, 진짜 회사의 위험한 과제는 `FALSE_POSITIVE`로 닫히고 요청을 정확히 짚은 규칙까지 오탐으로 집계됩니다. 판정과 함께 발동한 신호마다 `CORRECT`(신호의 주장이 맞음)/`WRONG`을 남기면 규칙별로 따로 집계됩니다(`/stats/top-signals`).
+  판정한 시점의 최신 평가에서 발동한 규칙만 표시할 수 있고(아니면 판정째 400), 다시 판정하면 피드백도 새로 바뀌며, 케이스를 다시 열면 판정과 함께 지워집니다(마이그레이션 0009).
+- **검토 표본**: 분석가는 HIGH부터 보므로 LOW 케이스에는 판정이 거의 남지 않고, 그러면 **규칙이 놓친 공격을 잴 수 없습니다.** `POST /cases/review-sample`이 열린 LOW/MEDIUM 케이스를 무작위로 뽑아 표시하고(같은 케이스는 다시 뽑지 않음), 이 표본의 판정으로 `/stats/labels`가 등급별 **표본 공격 비율**을 계산합니다. LOW 표본에서 공격이 나오면 그것이 미탐입니다.
+- **진행률과 내보내기**: `/stats/labels`는 결정적 판정(TP+FP) 수를 가중치 조정 기준(100건)과 모델 재검토 기준(300건)에 견줘 보여줍니다. `/labels/export`(ADMIN)는 판정과 **판정 당시의 평가**(판정 직전의 최신 평가)의 규칙 코드·등급·점수·엔진 버전·신호 피드백·표본 여부만 내보냅니다. 핸들·메시지·도메인·근거·판정 메모(자유 입력)는 넣지 않고, 내보낼 때마다 감사 로그(`EXPORT_LABELS`)가 남습니다.
+
 ## 규칙 추가
 1. `src/detection/`에 `Rule`을 구현한 구조체 추가
 2. `all_rules()`와 `RULE_SPECS`에 등록 (둘의 코드가 일치하는지는 테스트가 검증)
@@ -273,7 +283,7 @@ make check                 # 같은 명령의 별칭 (fmt, fmt-fix, lint, test, 
 cargo test    # 단위 99 + HTTP 스모크 7 + 시퀀스 말뭉치 1 (DB·네트워크 불필요)
 cargo test real_registries -- --ignored --nocapture   # 실제 IANA·등록 기관 조회 수동 점검 (인터넷 필요)
 
-# 실제 PostgreSQL이 필요한 통합 테스트 32개 포함 (db_integration 16 + alert_delivery 16) (테스트마다 새 DB를 만들어 격리)
+# 실제 PostgreSQL이 필요한 통합 테스트 33개 포함 (db_integration 17 + alert_delivery 16) (테스트마다 새 DB를 만들어 격리)
 # RDAP는 테스트 안에 띄운 가짜 등록 기관으로 검증합니다(인터넷 불필요)
 DATABASE_URL=postgres://user:pass@localhost:5432/postgres cargo test --features db-tests
 ```

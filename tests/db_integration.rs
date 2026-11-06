@@ -1268,3 +1268,260 @@ async fn reports_evaluated_during_a_registry_outage_are_re_evaluated_once_it_ans
         "the earlier assessment is kept, a new one is added"
     );
 }
+
+#[sqlx::test(migrations = "./migrations")]
+async fn labels_signal_feedback_review_sampling_stats_and_export(pool: PgPool) {
+    let (st, app) = setup(pool).await;
+    let reporter = Uuid::new_v4();
+    let analyst = bearer(Uuid::new_v4(), Role::Analyst);
+    let admin = bearer(Uuid::new_v4(), Role::Admin);
+
+    // One risky report and three calm ones (LOW).
+    let (risky, _) = create_report_with(
+        &app,
+        &st,
+        reporter,
+        report_body("@risky_label", "5555555555555555"),
+    )
+    .await;
+    let old = (chrono::Utc::now() - chrono::Duration::days(3000)).to_rfc3339();
+    let mut calm_reports = Vec::new();
+    for (h, hash) in [
+        ("@calm_a", "6666666666666661"),
+        ("@calm_b", "6666666666666662"),
+        ("@calm_c", "6666666666666663"),
+    ] {
+        let body = json!({
+            "platform": "LINKEDIN", "handle": h, "channel": "LINKEDIN",
+            "summary": "asked about a conference talk", "request_types": ["COLLAB"],
+            "attachments_received": false,
+            "snapshot": { "account_created_at": old, "followers_count": 5000, "post_count": 800,
+                          "profile_image_hash": hash },
+        });
+        calm_reports.push(create_report_with(&app, &st, reporter, body).await.0);
+    }
+    while queue::run_one(&st).await.unwrap() {}
+
+    let case_of = |report: Uuid| {
+        let pool = st.pool.clone();
+        async move {
+            sqlx::query_scalar::<_, Uuid>("SELECT id FROM cases WHERE report_id = $1")
+                .bind(report)
+                .fetch_one(&pool)
+                .await
+                .unwrap()
+        }
+    };
+    let risky_case = case_of(risky).await;
+    let fired: Vec<String> = sqlx::query_scalar(
+        "SELECT d.code FROM signals s JOIN detection_rules d ON d.id = s.rule_id
+         WHERE s.assessment_id = (SELECT id FROM assessments WHERE report_id = $1
+                                  ORDER BY created_at DESC LIMIT 1)
+         ORDER BY d.code",
+    )
+    .bind(risky)
+    .fetch_all(&st.pool)
+    .await
+    .unwrap();
+    assert!(fired.len() >= 2, "{fired:?}");
+    assert!(!fired.contains(&"IOC_HANDLE_MATCH".to_string()));
+
+    // Feedback about a rule that did not fire is refused, and the verdict is rolled back too.
+    let verdict_path = format!("/cases/{risky_case}/verdict");
+    let (code, body) = call(&app, Method::POST, &verdict_path, &analyst,
+        Some(json!({ "verdict": "FALSE_POSITIVE", "signal_feedback": { "IOC_HANDLE_MATCH": "WRONG" } }))).await;
+    assert_eq!(code, StatusCode::BAD_REQUEST, "{body}");
+    let status: String = sqlx::query_scalar("SELECT status::text FROM cases WHERE id = $1")
+        .bind(risky_case)
+        .fetch_one(&st.pool)
+        .await
+        .unwrap();
+    assert_ne!(
+        status, "CLOSED",
+        "the verdict must not be stored without its feedback"
+    );
+    let feedback = |pairs: &[(&str, &str)]| -> Value {
+        Value::Object(
+            pairs
+                .iter()
+                .map(|(k, v)| (k.to_string(), json!(v)))
+                .collect(),
+        )
+    };
+    let (code, _) = call(&app, Method::POST, &verdict_path, &analyst,
+        Some(json!({ "verdict": "FALSE_POSITIVE", "signal_feedback": feedback(&[(&fired[0], "MAYBE")]) }))).await;
+    assert!(
+        code.is_client_error(),
+        "unknown judgement must be rejected, got {code}"
+    );
+
+    // A genuine company with a risky request: FALSE_POSITIVE as a verdict, but one signal was
+    // right about the request and another was wrong.
+    let (code, body) = call(&app, Method::POST, &verdict_path, &analyst,
+        Some(json!({ "verdict": "FALSE_POSITIVE", "note": "real recruiter, verified by phone",
+                     "signal_feedback": feedback(&[(&fired[0], "CORRECT"), (&fired[1], "WRONG")]) }))).await;
+    assert_eq!(code, StatusCode::OK, "{body}");
+    assert_eq!(body["signal_feedback"], 2);
+
+    let (_, top) = call(
+        &app,
+        Method::GET,
+        "/stats/top-signals?limit=50",
+        &analyst,
+        None,
+    )
+    .await;
+    let row = |rule: &str| {
+        top["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|i| i["rule"] == rule)
+            .cloned()
+            .unwrap()
+    };
+    assert_eq!(
+        (
+            row(&fired[0])["marked_correct"].as_i64(),
+            row(&fired[0])["false_positive"].as_i64()
+        ),
+        (Some(1), Some(1))
+    );
+    assert_eq!(row(&fired[1])["marked_wrong"], 1);
+
+    // Review sampling draws only open LOW cases, never the same one twice.
+    let sample = |n: i64| {
+        let (app, analyst) = (app.clone(), analyst.clone());
+        async move {
+            let (code, r) = call(
+                &app,
+                Method::POST,
+                "/cases/review-sample",
+                &analyst,
+                Some(json!({ "level": "LOW", "n": n })),
+            )
+            .await;
+            assert_eq!(code, StatusCode::OK, "{r}");
+            r["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|i| i["id"].as_str().unwrap().parse::<Uuid>().unwrap())
+                .collect::<Vec<_>>()
+        }
+    };
+    let mut calm_cases = Vec::new();
+    for r in &calm_reports {
+        calm_cases.push(case_of(*r).await);
+    }
+    let first = sample(2).await;
+    let second = sample(5).await;
+    assert_eq!((first.len(), second.len()), (2, 1));
+    assert!(sample(5).await.is_empty(), "every LOW case has been drawn");
+    let mut drawn: Vec<Uuid> = first.iter().chain(&second).copied().collect();
+    drawn.sort();
+    let mut expected = calm_cases.clone();
+    expected.sort();
+    assert_eq!(drawn, expected, "only the calm (LOW) cases are drawn");
+    let (_, listed) = call(&app, Method::GET, "/cases?sampled=true", &analyst, None).await;
+    assert_eq!(listed["items"].as_array().unwrap().len(), 3);
+
+    // Two sampled cases get labels: one turns out to be an attack the rules missed.
+    for (case, verdict) in [
+        (calm_cases[0], "TRUE_POSITIVE"),
+        (calm_cases[1], "FALSE_POSITIVE"),
+    ] {
+        let (code, b) = call(
+            &app,
+            Method::POST,
+            &format!("/cases/{case}/verdict"),
+            &analyst,
+            Some(json!({ "verdict": verdict })),
+        )
+        .await;
+        assert_eq!(code, StatusCode::OK, "{b}");
+    }
+    let (code, labels) = call(&app, Method::GET, "/stats/labels", &analyst, None).await;
+    assert_eq!(code, StatusCode::OK, "{labels}");
+    assert_eq!(labels["by_verdict"]["TRUE_POSITIVE"], 1);
+    assert_eq!(labels["by_verdict"]["FALSE_POSITIVE"], 2);
+    let low = &labels["by_level"]["LOW"];
+    assert_eq!(
+        (
+            low["cases"].as_i64(),
+            low["review_sampled"].as_i64(),
+            low["sampled_decided"].as_i64()
+        ),
+        (Some(3), Some(3), Some(2))
+    );
+    assert_eq!(low["sampled_attack_rate"], 0.5);
+    assert_eq!(labels["signal_feedback"]["CORRECT"], 1);
+    assert_eq!(labels["progress"]["decisive_labels"], 3);
+    assert_eq!(labels["progress"]["ready_for_weight_tuning"], false);
+
+    // The export pairs verdicts with rule codes and feedback, and nothing personal.
+    let (code, page1) = call(&app, Method::GET, "/labels/export?limit=2", &admin, None).await;
+    assert_eq!(code, StatusCode::OK, "{page1}");
+    assert_eq!(page1["items"].as_array().unwrap().len(), 2);
+    let after = page1["next_after"]
+        .as_str()
+        .expect("a second page")
+        .to_string();
+    let (_, page2) = call(
+        &app,
+        Method::GET,
+        &format!("/labels/export?limit=2&after={after}"),
+        &admin,
+        None,
+    )
+    .await;
+    assert_eq!(page2["items"].as_array().unwrap().len(), 1);
+    assert!(page2["next_after"].is_null());
+    let all: Vec<Value> = page1["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .chain(page2["items"].as_array().unwrap())
+        .cloned()
+        .collect();
+    let dump = serde_json::to_string(&all).unwrap();
+    for personal in [
+        "risky_label",
+        "calm_a",
+        "verified by phone",
+        "conference talk",
+        "BigCorp",
+    ] {
+        assert!(!dump.contains(personal), "export leaks {personal}: {dump}");
+    }
+    let risky_row = all
+        .iter()
+        .find(|r| r["case_id"] == risky_case.to_string())
+        .unwrap();
+    assert_eq!(risky_row["rules"], json!(fired));
+    assert_eq!(risky_row["signal_feedback"][&fired[0]], "CORRECT");
+    assert_eq!(risky_row["review_sampled"], false);
+    let audited: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM audit_logs WHERE action = 'EXPORT_LABELS'")
+            .fetch_one(&st.pool)
+            .await
+            .unwrap();
+    assert_eq!(audited, 2);
+
+    // Reopening drops the label and the feedback that came with it.
+    let (code, b) = call(
+        &app,
+        Method::PATCH,
+        &format!("/cases/{risky_case}"),
+        &analyst,
+        Some(json!({ "status": "IN_REVIEW" })),
+    )
+    .await;
+    assert_eq!(code, StatusCode::OK, "{b}");
+    let left: i64 = sqlx::query_scalar("SELECT count(*) FROM signal_feedback WHERE case_id = $1")
+        .bind(risky_case)
+        .fetch_one(&st.pool)
+        .await
+        .unwrap();
+    assert_eq!(left, 0);
+}

@@ -31,11 +31,14 @@ pub async fn top_signals(
     let rows = sqlx::query(
         "SELECT d.code, d.category::text AS category, count(*)::bigint AS fired,
                 count(*) FILTER (WHERE c.verdict = 'TRUE_POSITIVE')::bigint AS true_positive,
-                count(*) FILTER (WHERE c.verdict = 'FALSE_POSITIVE')::bigint AS false_positive
+                count(*) FILTER (WHERE c.verdict = 'FALSE_POSITIVE')::bigint AS false_positive,
+                count(*) FILTER (WHERE f.judgement = 'CORRECT')::bigint AS marked_correct,
+                count(*) FILTER (WHERE f.judgement = 'WRONG')::bigint AS marked_wrong
          FROM signals s
          JOIN detection_rules d ON d.id = s.rule_id
          JOIN assessments a ON a.id = s.assessment_id
          JOIN cases c ON c.report_id = a.report_id
+         LEFT JOIN signal_feedback f ON f.case_id = c.id AND f.rule_code = d.code
          WHERE a.id = (SELECT x.id FROM assessments x
                        WHERE x.report_id = a.report_id ORDER BY x.created_at DESC LIMIT 1)
          GROUP BY d.code, d.category
@@ -54,6 +57,9 @@ pub async fn top_signals(
                 "fired": r.try_get::<i64, _>("fired")?,
                 "true_positive": r.try_get::<i64, _>("true_positive")?,
                 "false_positive": r.try_get::<i64, _>("false_positive")?,
+                // per-signal feedback: was the signal's own claim true, whatever the verdict
+                "marked_correct": r.try_get::<i64, _>("marked_correct")?,
+                "marked_wrong": r.try_get::<i64, _>("marked_wrong")?,
             }))
         })
         .collect::<Result<Vec<_>, _>>()?;

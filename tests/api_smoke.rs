@@ -204,6 +204,15 @@ async fn new_endpoints_enforce_roles_before_touching_the_database() {
         ),
         ("GET", "/api/v1/clusters".into(), Role::Member, "{}"),
         ("GET", format!("/api/v1/clusters/{id}"), Role::Member, "{}"),
+        (
+            "POST",
+            "/api/v1/cases/review-sample".into(),
+            Role::Member,
+            r#"{"level":"LOW"}"#,
+        ),
+        ("GET", "/api/v1/stats/labels".into(), Role::Member, "{}"),
+        // the dataset export is for admins only, analysts included
+        ("GET", "/api/v1/labels/export".into(), Role::Analyst, "{}"),
     ];
     for (method, path, role, body) in cases {
         let (status, _) = call(json_req(method, &path, bearer(role), body)).await;
@@ -215,6 +224,25 @@ async fn new_endpoints_enforce_roles_before_touching_the_database() {
 async fn new_endpoints_validate_input_before_touching_the_database() {
     let id = Uuid::new_v4();
     let bad: Vec<(&str, String, Role, &str)> = vec![
+        // HIGH/CRITICAL are reviewed anyway; sampling is for the levels nobody looks at
+        (
+            "POST",
+            "/api/v1/cases/review-sample".into(),
+            Role::Analyst,
+            r#"{"level":"HIGH"}"#,
+        ),
+        (
+            "POST",
+            "/api/v1/cases/review-sample".into(),
+            Role::Analyst,
+            r#"{"level":"LOW","n":0}"#,
+        ),
+        (
+            "GET",
+            "/api/v1/labels/export?limit=0".into(),
+            Role::Admin,
+            "{}",
+        ),
         // closing must go through the verdict endpoint
         (
             "PATCH",
