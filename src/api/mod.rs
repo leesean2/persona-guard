@@ -15,6 +15,7 @@ mod cases;
 mod clusters;
 mod iocs;
 mod jobs;
+mod labels;
 mod reports;
 mod rules;
 mod stats;
@@ -40,6 +41,7 @@ pub fn router(state: AppState) -> Router {
         .route("/reports/{id}/reassess", post(reports::reassess))
         .route("/assessments/preview", post(reports::preview))
         .route("/cases", get(cases::list))
+        .route("/cases/review-sample", post(cases::review_sample))
         .route("/cases/{id}", get(cases::get_one).patch(cases::patch))
         .route("/cases/{id}/comments", post(cases::comment))
         .route("/cases/{id}/verdict", post(cases::verdict))
@@ -57,6 +59,8 @@ pub fn router(state: AppState) -> Router {
         .route("/stats/queue", get(jobs::stats))
         .route("/stats/summary", get(stats::summary))
         .route("/stats/top-signals", get(stats::top_signals))
+        .route("/stats/labels", get(labels::stats))
+        .route("/labels/export", get(labels::export))
         .route("/audit-logs", get(audit::list));
 
     Router::new()
