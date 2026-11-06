@@ -1,4 +1,5 @@
-//! Labeled conversation corpus for `SEQ_GROOMING_TO_PAYLOAD` (rapport → channel move → payload).
+//! Labeled conversation corpus for `SEQ_GROOMING_TO_PAYLOAD` (channel move → payload, with
+//! rapport optional; see `chain_fires`).
 //!
 //! `ATTACKS` are shaped like known social-engineering lures (fake recruiter / "take-home test" /
 //! fake-interview-tool fixes), including common obfuscations. `BENIGN` are honest conversations,
@@ -9,17 +10,37 @@
 //!
 //! Caveat: this corpus was written by the same people who tuned the rule, so a perfect score here
 //! overstates real-world accuracy. A probe with 12 unseen phrasings scored 5/6 attacks caught and
-//! 2/6 benign conversations flagged. The two remaining false positives are inherent to a text-only
-//! rule and are intentionally *not* "fixed":
+//! 2/6 benign conversations flagged. Both false positives are now regression cases below and were
+//! reduced by rule changes (not by deleting the cases):
 //!
-//! * a genuine recruiter linking to their own company domain next to "download";
-//! * a colleague sharing a `github.com` repository link.
+//! * a recruiter linking their own company domain next to "download" — a plain https host no longer
+//!   counts for "download"; the link must be a shortener, IP, `http://`, punycode or a cheap TLD;
+//! * a colleague sharing a `github.com` repository link — a code-host link now needs an action
+//!   word ("clone", "run", "실행"...) in the same message.
 //!
-//! Both read exactly like the attack, which is why this rule only adds a weighted signal and a
-//! human analyst makes the call. Real labeled cases (via `/cases/:id/verdict` and
-//! `POST /rules/simulate`) are the right way to tune weights further.
+//! The price is recall on one shape: "download <file> from an ordinary https site" with no
+//! executable extension and no "run it". Text alone still cannot separate every honest message from
+//! an attack, so this rule only adds a weighted signal and a human analyst makes the call. Real
+//! labeled cases (via `/cases/:id/verdict` and `POST /rules/simulate`) are the right way to tune
+//! weights further.
+//!
+//! Later probes (each written before the change it evaluated, never tuned against):
+//!
+//! * Probe 2 (12 + 12) showed that requiring the rapport stage cost recall without buying
+//!   precision: 4 of 6 misses were openers the rapport list did not know, while honest messages
+//!   open with praise just as often. Adding praise words to the list made precision worse.
+//! * Probe 3 (12 attacks, 14 genuine *external* contacts, 4 ambiguous take-homes) compared the two
+//!   decision rules on the same stage detector: all three stages caught 6/12 with 1 false
+//!   positive; channel move + payload caught 11/12 with 2. All 4 honest-looking "clone our repo and
+//!   run it" take-homes are flagged by both: that is the floor of a text-only rule.
+//!
+//! The three conversations under "Misses from the second probe" are kept as regression cases even
+//! though the rapport words they once motivated were removed; they now fire via channel + payload.
 
-use persona_guard::detection::{sequence::best_chain, ContextMessage};
+use persona_guard::detection::{
+    sequence::{best_chain, chain_fires},
+    ContextMessage,
+};
 
 type Conv = (&'static str, Vec<(bool, String)>);
 
@@ -113,6 +134,43 @@ fn attacks() -> Vec<Conv> {
             "텔 레 그 램 으로 연락 주세요",
             "프로젝트 압축 파일을 풀고 터미널에서 실행해 주세요",
         ])),
+        // Misses from the second unseen-phrasing probe (vocabulary gaps, fixed by phrase classes).
+        ("praise of github work as opener", inbound(&[
+            "Hey! Saw your GitHub contributions, really solid work.",
+            "I'm more active on Telegram, @hr_mila",
+            "Here's the repo for the technical round: https://github.com/blockdev-labs/trading-bot - please set it up locally and let me know when it's running",
+        ])),
+        ("discord invite + npx / node script, no link", inbound(&[
+            "Your portfolio is great, we're hiring frontend devs",
+            "Join our Discord server for the interview: discord.gg/abc123",
+            "Pull the project and run npx create-env then node server.js",
+        ])),
+        ("korean portfolio praise + 카톡 + 설치", inbound(&[
+            "포트폴리오 잘 봤습니다. 함께 일하고 싶어요",
+            "카톡 아이디 남겨드릴게요",
+            "면접용 화상회의 프로그램을 아래 링크에서 받아서 설치해주세요 https://meet-kr.online/setup",
+        ])),
+        // Variants that must keep firing after code-host links and "download" were tightened.
+        ("code-host link with 'run' only", inbound(&[
+            "Hi, I came across your profile, we are hiring",
+            "Let's talk on Telegram",
+            "The task is in https://gitlab.com/acme-hr/task - just run it locally",
+        ])),
+        ("download + run from plain-http host", inbound(&[
+            "Impressed by your background, we are hiring",
+            "Message me on Discord",
+            "Download the test from http://hr-files.example.net/task and run it",
+        ])),
+        ("download from raw IP", inbound(&[
+            "Great profile, reaching out about a role",
+            "Add me on WhatsApp",
+            "Please download https://203.0.113.9/interview-tool before the call",
+        ])),
+        ("download from throw-away TLD", inbound(&[
+            "Love your work, we are hiring",
+            "Telegram is easier for me",
+            "다운로드: https://acme-career.top/test 받아서 확인해 주세요",
+        ])),
     ]
 }
 
@@ -172,6 +230,22 @@ fn benign() -> Vec<Conv> {
             "Let's move to WhatsApp",
             "The installation of the new office printer is scheduled Friday",
         ])),
+        // The two false positives found by the unseen-phrasing probe.
+        ("recruiter links own company site next to 'download'", inbound(&[
+            "Hi, I'm a recruiter at Acme and came across your profile",
+            "Happy to continue on WhatsApp if you prefer",
+            "Details and the job description: https://careers.acme-corp.com/jobs/4821 - you can download the PDF there",
+        ])),
+        ("colleague shares a github repo for review", inbound(&[
+            "Great work, I'm impressed by your experience on the API",
+            "The telegram bot design doc is in the wiki",
+            "FYI the proposal lives at https://github.com/acme/design-proposal, have a look at the README",
+        ])),
+        ("korean recruiter own site + download", inbound(&[
+            "프로필을 보고 연락드렸습니다. 채용 담당자입니다",
+            "카카오톡으로 연락 주세요",
+            "공고 상세는 https://recruit.acme.co.kr/post/77 에서 다운로드할 수 있습니다",
+        ])),
         ("only my own messages contain the words", vec![
             (false, "I was impressed by your background".to_string()),
             (false, "let's move to telegram".to_string()),
@@ -188,7 +262,7 @@ fn flagged(conv: &[(bool, String)]) -> bool {
             body: body.clone(),
         })
         .collect();
-    best_chain(&msgs).len() >= 3 // default `min_stages`
+    chain_fires(&best_chain(&msgs), 2) // default `min_stages`: channel move + payload
 }
 
 #[test]

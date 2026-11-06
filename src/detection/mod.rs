@@ -343,11 +343,11 @@ pub const RULE_SPECS: &[RuleSpec] = &[
     RuleSpec {
         code: "SEQ_GROOMING_TO_PAYLOAD",
         category: "BEHAVIOR",
-        description: "Conversation follows rapport → channel move → file/link request",
+        description: "Conversation moves to another channel, then asks to run/download something (rapport optional)",
         explanation_template: "대화 흐름이 단계 순서와 일치: {stages}",
         weight: 20.0,
         is_critical: false,
-        params_json: r#"{"min_stages":3}"#,
+        params_json: r#"{"min_stages":2}"#,
     },
 ];
 
@@ -632,7 +632,7 @@ mod tests {
     }
 
     #[test]
-    fn two_stage_chain_needs_a_lowered_min_stages() {
+    fn channel_move_and_payload_fire_by_default_strict_mode_needs_rapport() {
         let mut f = Fixture::benign();
         f.messages = ["add me on telegram", "run this installer"]
             .iter()
@@ -641,17 +641,20 @@ mod tests {
                 body: b.to_string(),
             })
             .collect();
-        assert!(f.eval(&Engine::with_defaults()).signals.is_empty());
+        assert_eq!(
+            codes(&f.eval(&Engine::with_defaults())),
+            vec!["SEQ_GROOMING_TO_PAYLOAD"]
+        );
 
         let mut cfg = spec_for("SEQ_GROOMING_TO_PAYLOAD")
             .unwrap()
             .default_config();
-        cfg.params = serde_json::json!({ "min_stages": 2 });
+        cfg.params = serde_json::json!({ "min_stages": 3 });
         let engine = Engine::new(&HashMap::from([(
             "SEQ_GROOMING_TO_PAYLOAD".to_string(),
             cfg,
         )]));
-        assert_eq!(codes(&f.eval(&engine)), vec!["SEQ_GROOMING_TO_PAYLOAD"]);
+        assert!(f.eval(&engine).signals.is_empty());
     }
 
     #[test]
