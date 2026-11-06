@@ -102,6 +102,10 @@ JWT는 `{ "sub": <uuid>, "role": "MEMBER|ANALYST|ADMIN", "exp": <unix>, "email"?
     - **약한 신호**는 둘로 나뉩니다. *실행 계열*(`install`, `execute`, `run it`, `코딩 테스트`, `과제`, `설치` 등)은 같은 메시지에 신뢰 목록(`TRUSTED_HOSTS`) 밖의 링크나 단축 URL이 있으면 인정합니다.
       *내려받기 계열*(`download`, `다운로드`)은 더 엄격해서, 링크가 **목적지를 숨기거나 위장**해야 합니다: 단축 URL, IP 주소, 평문 `http://`, punycode(`xn--`), 저가 TLD(`.top`, `.xyz`, `.click` 등). 채용 담당자가 자기 회사 사이트 옆에 "PDF를 다운로드하세요"라고 쓰는 정상 대화가 오탐이 되지 않도록 하기 위함입니다.
       대신 일반 https 사이트에서 `download`만 요청하는 공격은 놓칩니다(`.zip`·`.exe` 등 파일 형식이나 `run it`이 같이 있으면 잡힙니다).
+    - **조직 도메인 신뢰 (`trusted_domains`, 기본 빈 목록)**: 여기 넣은 도메인과 그 하위 도메인의 링크는 위 약한 신호 판단에서 신뢰합니다. 입사 확정 후 "vpn.<회사 도메인>에서 VPN 클라이언트를 설치하세요" 같은 사내 안내가 오탐이 되지 않도록 하기 위함입니다.
+      보통 `NET_BRAND_LOOKALIKE`의 `protected_domains`와 같은 값을 넣습니다. 규칙마다 설정이 독립적이라 자동으로 공유되지는 않습니다. 흉내 낸 도메인(`acme-c0rp.com`, `acme-corp.com.evil.example`)은 신뢰하지 않고, 그런 링크는 `NET_BRAND_LOOKALIKE`가 잡습니다.
+      강한 신호(`.exe`, `git clone`, `curl | bash` 등)와 코드 호스팅 링크 판단에는 영향을 주지 않습니다.
+    - **신뢰 여부는 원문 호스트로 판단합니다.** 정규화는 키릴 문자를 라틴 문자로 바꾸므로, 이전에는 `lіnkedin.com`(키릴 `і`)이 진짜 `linkedin.com`으로 신뢰되어 "run it"·"download" 요청을 놓쳤습니다. 지금은 원문에서 읽은 호스트(punycode)로 판단하고, 전각 문자로 숨긴 링크는 정규화한 텍스트에서도 찾습니다.
   - 라벨링한 대화 말뭉치(`tests/sequence_corpus.rs`)로 회귀를 막습니다. 개선 전 정밀도 0.38·재현율 0.46 → 개선 후 1.00/1.00이지만, 말뭉치를 직접 작성했으므로 낙관적인 수치입니다.
     처음 보는 표현 12건으로 따로 확인했을 때는 공격 5/6 탐지, 정상 2/6 오탐이었습니다. 그 오탐 두 가지("회사 도메인 링크 + download", "동료가 공유한 github.com 저장소")는 위의 코드 호스팅·내려받기 규칙으로 줄였고, 말뭉치에 회귀 케이스로 들어 있습니다. 이후 처음 보는 대화로 두 차례 더 검증했고(위 판정 조건 참고), 각 검증 세트는 해당 변경 전에 작성해 결과를 보고 고치지 않았습니다.
 - **군집 (`src/cluster.rs`)**: 같은 프로필 이미지 / 유사 템플릿 / 같은 회사를 주장하며 24시간 내 생성된 계정을 묶고,
@@ -176,10 +180,13 @@ POST /api/v1/rules/simulate
 # 2) 적용 (ADMIN, 규칙 버전 증가·감사 로그 UPDATE_RULE)
 PUT /api/v1/rules/NET_BRAND_LOOKALIKE
 { "params": { "protected_domains": ["acme-corp.com", "acme.co.kr"], "max_distance": 1, "min_len": 6, "allow_domains": [] } }
+# 3) 같은 도메인을 접촉 시퀀스 규칙의 신뢰 목록에도 넣기 (사내 링크 오탐 방지)
+PUT /api/v1/rules/SEQ_GROOMING_TO_PAYLOAD
+{ "params": { "min_stages": 2, "trusted_domains": ["acme-corp.com", "acme.co.kr"] } }
 ```
 - 별도 테이블 대신 규칙 파라미터를 쓴 이유: 재배포 없이 바꿀 수 있고, **적용 전에 시뮬레이션**할 수 있으며, 목록이 엔진 버전 지문에 포함되어 각 평가가 어떤 목록으로 계산됐는지 추적됩니다.
 - `PUT`은 `params`를 **통째로 교체**합니다. 도메인 하나를 더할 때도 전체 목록과 다른 파라미터를 함께 보내세요. 동시에 고치면 나중 요청이 이깁니다.
-- 도메인 목록 파라미터(`protected_domains`, `allow_domains`, 모든 규칙 공통)는 저장·시뮬레이션 때 검증합니다. 점이 없는 값(`acmecom`), 공백, 문자열이 아닌 값, 200개 초과는 400입니다. `https://Acme.com/`처럼 URL로 써도 됩니다.
+- 도메인 목록 파라미터(`protected_domains`, `allow_domains`, `trusted_domains`, 모든 규칙 공통)는 저장·시뮬레이션 때 검증합니다. 점이 없는 값(`acmecom`), 공백, 문자열이 아닌 값, 200개 초과는 400입니다. `https://Acme.com/`처럼 URL로 써도 됩니다.
 - 수백 개 이상이 되거나 항목별 담당자·만료일이 필요해지면 IOC처럼 별도 테이블로 옮기는 것이 맞습니다.
 
 ## 규칙 추가
@@ -189,7 +196,7 @@ PUT /api/v1/rules/NET_BRAND_LOOKALIKE
 
 ## 테스트
 ```bash
-cargo test    # 단위 76 + HTTP 스모크 7 + 시퀀스 말뭉치 1 (DB 불필요)
+cargo test    # 단위 78 + HTTP 스모크 7 + 시퀀스 말뭉치 1 (DB 불필요)
 
 # 실제 PostgreSQL이 필요한 통합 테스트 28개 포함 (db_integration 13 + alert_delivery 15) (테스트마다 새 DB를 만들어 격리)
 DATABASE_URL=postgres://user:pass@localhost:5432/postgres cargo test --features db-tests

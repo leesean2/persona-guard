@@ -98,7 +98,7 @@ pub fn host_of(raw: &str) -> Option<String> {
 
 /// Rule parameters that hold a list of domains. They are validated on write so that a typo
 /// (`acmecom`) is rejected instead of silently protecting or allowing nothing.
-const DOMAIN_LIST_PARAMS: &[&str] = &["protected_domains", "allow_domains"];
+const DOMAIN_LIST_PARAMS: &[&str] = &["protected_domains", "allow_domains", "trusted_domains"];
 const MAX_DOMAIN_LIST: usize = 200;
 
 /// A domain as written by an admin (`Acme.com`, `https://acme.com/`, `acme.com.`) in the form
@@ -347,7 +347,7 @@ pub const RULE_SPECS: &[RuleSpec] = &[
         explanation_template: "대화 흐름이 단계 순서와 일치: {stages}",
         weight: 20.0,
         is_critical: false,
-        params_json: r#"{"min_stages":2}"#,
+        params_json: r#"{"min_stages":2,"trusted_domains":[]}"#,
     },
 ];
 
@@ -658,6 +658,48 @@ mod tests {
     }
 
     #[test]
+    fn trusted_domains_exempt_the_organisations_own_links_only() {
+        let seq_engine = |trusted: serde_json::Value| {
+            let mut cfg = spec_for("SEQ_GROOMING_TO_PAYLOAD")
+                .unwrap()
+                .default_config();
+            cfg.params = serde_json::json!({ "min_stages": 2, "trusted_domains": trusted });
+            Engine::new(&HashMap::from([(
+                "SEQ_GROOMING_TO_PAYLOAD".to_string(),
+                cfg,
+            )]))
+        };
+        let fires = |engine: &Engine, link: &str| {
+            let mut f = Fixture::benign();
+            f.messages = [
+                "HR is also on WhatsApp".to_string(),
+                format!("Please install the VPN client from {link} before day one"),
+            ]
+            .into_iter()
+            .map(|body| ContextMessage {
+                inbound: true,
+                body,
+            })
+            .collect();
+            codes(&f.eval(engine)).contains(&"SEQ_GROOMING_TO_PAYLOAD")
+        };
+        let none = seq_engine(serde_json::json!([]));
+        let ours = seq_engine(serde_json::json!(["acme-corp.com"]));
+
+        assert!(fires(&none, "https://vpn.acme-corp.com/client"));
+        assert!(!fires(&ours, "https://vpn.acme-corp.com/client"));
+        assert!(!fires(&ours, "https://acme-corp.com/client"));
+        // look-alikes of the trusted domain stay untrusted
+        assert!(fires(&ours, "https://acme-c0rp.com/client"));
+        assert!(fires(
+            &ours,
+            "https://vpn.acme-corp.com.evil.example/client"
+        ));
+        // Cyrillic "а" reads as "acme-corp.com" once folded; trust is decided on the original host
+        assert!(fires(&ours, "https://vpn.\u{0430}cme-corp.com/client"));
+    }
+
+    #[test]
     fn account_age_is_measured_at_first_contact_not_at_evaluation() {
         let now = Utc::now();
         let mut f = Fixture::benign();
@@ -899,6 +941,7 @@ mod tests {
             serde_json::json!({ "protected_domains": [42] }),
             serde_json::json!({ "protected_domains": "acme.com" }),
             serde_json::json!({ "allow_domains": ["localhost"] }),
+            serde_json::json!({ "trusted_domains": ["acmecom"] }),
         ] {
             assert!(validate_params(&bad).is_err(), "{bad} should be rejected");
         }

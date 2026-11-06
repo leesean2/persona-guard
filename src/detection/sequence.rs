@@ -6,6 +6,7 @@
 
 use serde_json::json;
 
+use super::lookalike::display_host;
 use super::normalize::{contains_any, fold};
 use super::{host_of, ContextMessage, Hit, Rule, RuleConfig, RuleContext};
 
@@ -236,10 +237,15 @@ const SHORTENERS: &[&str] = &[
     "ow.ly/",
 ];
 
-fn host_is_trusted(host: &str) -> bool {
-    TRUSTED_HOSTS
-        .iter()
-        .any(|t| host == *t || host.ends_with(&format!(".{t}")))
+/// `extra` is the rule parameter `trusted_domains` (normalised by `RuleConfig::param_domains`):
+/// the organisation's own domains, so that "install the VPN client from vpn.<our domain>" is not a
+/// payload request. Exact domain or subdomain only; look-alikes are not trusted.
+fn host_is_trusted(host: &str, extra: &[String]) -> bool {
+    let matches = |host: &str, t: &str| host == t || host.ends_with(&format!(".{t}"));
+    TRUSTED_HOSTS.iter().any(|t| matches(host, t)) || {
+        let shown = display_host(host);
+        extra.iter().any(|t| matches(&shown, t))
+    }
 }
 
 /// Top-level domains that are cheap and heavily abused for throw-away infrastructure.
@@ -248,10 +254,28 @@ const RISKY_TLDS: &[&str] = &[
     "buzz", "cyou", "monster", "sbs",
 ];
 
-/// Calls `f(token, host)` for every link in the (folded) text; `host` is `None` for shorteners
-/// that were recognised without parsing.
-fn links(folded: &str) -> impl Iterator<Item = (&str, Option<String>)> {
-    folded.split_whitespace().filter_map(|raw| {
+/// The two views of a message that link checks run on.
+///
+/// Hosts are read from both the original text (lower-cased) and the folded text, and a link is
+/// trusted only if it is trusted in *both*. `fold` maps Cyrillic/Greek look-alikes to Latin, so in
+/// the folded view `lіnkedin.com` (Cyrillic `і`) reads as the real `linkedin.com`; the original
+/// view parses it as punycode, which is neither trusted nor harmless. The folded view is still
+/// needed for links disguised with full-width or invisible characters.
+struct Text<'a> {
+    original: &'a str,
+    folded: &'a str,
+}
+
+impl Text<'_> {
+    fn links(&self) -> impl Iterator<Item = (&str, Option<String>)> {
+        links(self.original).chain(links(self.folded))
+    }
+}
+
+/// Every link in the text as `(token, host)`; `host` is `None` for shorteners that were
+/// recognised without parsing.
+fn links(text: &str) -> impl Iterator<Item = (&str, Option<String>)> {
+    text.split_whitespace().filter_map(|raw| {
         let tok = raw.trim_matches(|c: char| {
             matches!(
                 c,
@@ -274,18 +298,19 @@ fn is_shortener(tok: &str) -> bool {
     })
 }
 
-/// True if the (folded) text links to a host that is not on the trusted list, or uses a URL
-/// shortener that hides the destination.
-fn has_untrusted_link(folded: &str) -> bool {
-    links(folded).any(|(_, host)| host.is_none_or(|h| !host_is_trusted(&h)))
+/// True if the text links to a host that is not on the trusted list, or uses a URL shortener that
+/// hides the destination.
+fn has_untrusted_link(text: &Text<'_>, extra: &[String]) -> bool {
+    text.links()
+        .any(|(_, host)| host.is_none_or(|h| !host_is_trusted(&h, extra)))
 }
 
 /// True if a link hides or disguises its destination: a shortener, a bare IP address, plain
 /// `http://`, punycode, or a throw-away TLD. Trusted hosts never count.
-fn has_risky_link(folded: &str) -> bool {
-    links(folded).any(|(tok, host)| {
+fn has_risky_link(text: &Text<'_>, extra: &[String]) -> bool {
+    text.links().any(|(tok, host)| {
         let Some(h) = host else { return true };
-        if host_is_trusted(&h) {
+        if host_is_trusted(&h, extra) {
             return false;
         }
         let tld = h.rsplit('.').next().unwrap_or("");
@@ -316,21 +341,32 @@ fn runs_script(folded: &str) -> bool {
     })
 }
 
-fn is_payload(folded: &str) -> bool {
+fn is_payload(text: &Text<'_>, extra: &[String]) -> bool {
+    let folded = text.folded;
     contains_any(folded, PAYLOAD_STRONG)
         || runs_script(folded)
         || (contains_any(folded, CODE_HOSTS) && contains_any(folded, CODE_ACTION))
-        || (contains_any(folded, PAYLOAD_WEAK_EXEC) && has_untrusted_link(folded))
-        || (contains_any(folded, PAYLOAD_WEAK_FETCH) && has_risky_link(folded))
+        || (contains_any(folded, PAYLOAD_WEAK_EXEC) && has_untrusted_link(text, extra))
+        || (contains_any(folded, PAYLOAD_WEAK_FETCH) && has_risky_link(text, extra))
 }
 
-/// Which stages (index 0..3) a message body touches.
+/// Which stages (index 0..3) a message body touches, with only the built-in trusted hosts.
 pub fn stages_of(body: &str) -> [bool; 3] {
-    let t = fold(body);
+    stages_of_with(body, &[])
+}
+
+/// [`stages_of`] that also trusts `trusted_domains` (normalised domains) for link checks.
+pub fn stages_of_with(body: &str, trusted_domains: &[String]) -> [bool; 3] {
+    let folded = fold(body);
+    let original = body.to_lowercase();
+    let text = Text {
+        original: &original,
+        folded: &folded,
+    };
     [
-        contains_any(&t, RAPPORT),
-        contains_any(&t, CHANNEL),
-        is_payload(&t),
+        contains_any(&folded, RAPPORT),
+        contains_any(&folded, CHANNEL),
+        is_payload(&text, trusted_domains),
     ]
 }
 
@@ -338,9 +374,17 @@ pub fn stages_of(body: &str) -> [bool; 3] {
 /// stage. Returns `(stage, message_index)` pairs. Skipping stages is allowed; a single message may
 /// advance several stages in order.
 pub fn best_chain(messages: &[ContextMessage]) -> Vec<(u8, usize)> {
+    best_chain_with(messages, &[])
+}
+
+/// [`best_chain`] that also trusts `trusted_domains` for link checks.
+pub fn best_chain_with(
+    messages: &[ContextMessage],
+    trusted_domains: &[String],
+) -> Vec<(u8, usize)> {
     let mut chains: [Vec<(u8, usize)>; 3] = Default::default();
     for (i, m) in messages.iter().enumerate().filter(|(_, m)| m.inbound) {
-        let present = stages_of(&m.body);
+        let present = stages_of_with(&m.body, trusted_domains);
         for s in 0..3usize {
             if !present[s] {
                 continue;
@@ -385,7 +429,8 @@ impl Rule for GroomingSequence {
 
     fn evaluate(&self, ctx: &RuleContext<'_>, cfg: &RuleConfig) -> Option<Hit> {
         let min = cfg.param_i64("min_stages", 2).clamp(2, 3) as usize;
-        let chain = best_chain(ctx.messages);
+        let trusted = cfg.param_domains("trusted_domains");
+        let chain = best_chain_with(ctx.messages, &trusted);
         chain_fires(&chain, min).then(|| {
             let names: Vec<&str> = chain
                 .iter()
@@ -490,6 +535,21 @@ mod tests {
         // either word alone is ordinary developer talk
         assert!(!stages_of("we use node and python on the backend")[2]);
         assert!(!stages_of("the config lives in server.js")[2]);
+    }
+
+    #[test]
+    fn trust_is_decided_on_the_original_host_not_the_folded_one() {
+        // the real site is trusted ...
+        assert!(!stages_of("run it from https://www.linkedin.com/x")[2]);
+        // ... a Cyrillic "і" look-alike of it is not, although `fold` turns it into "linkedin.com"
+        assert!(stages_of("run it from https://www.l\u{0456}nkedin.com/x")[2]);
+        assert!(stages_of("download https://www.l\u{0456}nkedin.com/x")[2]); // punycode is risky
+                                                                             // links disguised with full-width characters are still read through the folded view
+        assert!(stages_of("download ｈｔｔｐｓ://ｂｉｔ.ｌｙ/abc")[2]);
+        // organisation domains are trusted only when passed in
+        let ours = vec!["acme-corp.com".to_string()];
+        assert!(stages_of("install it from https://vpn.acme-corp.com/c")[2]);
+        assert!(!stages_of_with("install it from https://vpn.acme-corp.com/c", &ours)[2]);
     }
 
     #[test]
