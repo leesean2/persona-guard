@@ -138,6 +138,7 @@ JWT는 `{ "sub": <uuid>, "role": "MEMBER|ANALYST|ADMIN", "exp": <unix>, "email"?
 - 알림 행은 평가 결과와 **같은 트랜잭션**에 들어갑니다. 평가가 저장되면 알림도 반드시 있고, 리스를 잃어 롤백된 평가는 알림도 남기지 않습니다.
 - 전달 워커(`ALERT_WEBHOOK_URL`이 있을 때만 시작)가 `SKIP LOCKED`로 가져가 보냅니다. 네트워크 오류·타임아웃(5초)·408/425/429·5xx는 5초부터 두 배씩(최대 300초) 늘려 재시도하고,
   `max_attempts`(10회, 대기 합계 약 20분) 후 `FAILED`가 됩니다. 그보다 긴 장애 뒤에는 `POST /alerts/:id/retry`로 다시 보냅니다. 그 밖의 4xx와 3xx(리다이렉트는 따라가지 않음)는 설정 오류로 보고 즉시 `FAILED`입니다.
+- **처음 알림 수준에 도달할 때만** 보냅니다. 같은 신고가 다시 평가되어도(등록 기관 답이 늦게 와서, 관리자가 작업을 재시도해서) 직전 평가가 이미 HIGH 이상이었으면 알림을 다시 쌓지 않습니다. LOW였다가 새 정보로 HIGH가 되면 알립니다.
 - **최소 한 번(at-least-once) 전달**입니다. 수신 측이 받은 직후 서버가 죽으면 다시 보낼 수 있으므로, 같은 알림은 항상 같은 `Idempotency-Key` 헤더와 `delivery_id` 필드를 가집니다. 수신 측은 이것으로 중복을 거를 수 있습니다.
 - 운영: `GET /alerts?status=FAILED`(ADMIN, 마지막 오류·HTTP 상태), `POST /alerts/:id/retry`(ADMIN, 같은 `delivery_id`로 재전송), `GET /stats/queue`의 `alerts_by_status`.
 - webhook URL(경로에 비밀 토큰이 있는 Slack 형식)은 로그와 `last_error`에 남기지 않습니다.
@@ -189,9 +190,13 @@ JWT는 `{ "sub": <uuid>, "role": "MEMBER|ANALYST|ADMIN", "exp": <unix>, "email"?
   DNS 조회만으로는 "도메인이 없음"과 "조회 실패"를 확실히 구분할 수 없어 RDAP를 씁니다. 하위 도메인은 등록 도메인으로 바꿔 묻습니다(`careers.acme.co.kr` → `acme.co.kr`, IDN은 punycode).
 - **언제 조회하나**: 큐 평가, `reassess`, `/assessments/preview`에서만 조회하고 결과를 `domain_checks` 테이블에 저장합니다(마이그레이션 0006). 규칙은 저장된 결과만 읽으므로 재평가 결과가 재현되고, **`/rules/simulate`는 네트워크를 쓰지 않습니다.**
 - **캐시**: 등록 확인 30일, 미등록 1일, 판단 불가 1시간 재사용합니다. 등록 기관 장애로 다시 묻지 못해도 **이전에 얻은 결과는 지우지 않습니다**(장애 때문에 신규 도메인이 안전해 보이면 안 되므로). 1년 동안 쓰이지 않은 결과는 정리 작업이 지웁니다.
-- 네트워크 오류는 한 번 재시도합니다. 그래도 실패해 판단 불가로 평가됐다면 나중에 `POST /reports/:id/reassess`로 다시 평가하면 됩니다.
+- 네트워크 오류는 한 번 재시도합니다. 그래도 실패해 판단 불가로 평가된 신고는 **자동으로 다시 평가됩니다.** 15분마다 판단 불가 도메인(1시간 지난 것)을 다시 조회하고, 답이 나오면 그 도메인을 쓰는 신고(보관기간 안)를 평가 큐에 한 번 넣습니다. 이전 평가는 그대로 남고 새 평가가 추가됩니다. 인스턴스가 여러 개여도 도메인마다 한 곳만 조회합니다. IDN(한글 등) 도메인은 자동 대상이 아니며 `POST /reports/:id/reassess`로 다시 평가합니다.
+- **운영 지표**: `GET /stats/queue`의 `domain_checks`에 조회 켜짐 여부, 상태별 건수, 최근 24시간 실패 수와 상위 실패 사유, 갱신이 밀린 결과 수(`stale_answers`)가 나옵니다. 조회가 조용히 멈추면(외부 통신 차단, 등록 기관 장애) 두 규칙도 조용히 꺼지므로, `failed_last_24h`·`stale_answers`가 늘면 확인하세요. 이전 결과를 유지한 실패도 기록됩니다(마이그레이션 0007).
 - 무료 메일(gmail 등)과 채용 플랫폼 도메인은 조회하지 않습니다(수많은 사람이 쓰는 도메인이라 등록일이 아무것도 말해주지 않음).
 - **외부로 나가는 정보**: 등록 도메인 이름만 해당 TLD의 등록 기관으로 보냅니다(신고 내용, 주소, 핸들은 보내지 않음). 요청은 https만, 리다이렉트 3회, 연결 5초·전체 10초, 응답 1MB로 제한하고, 요청 URL에는 검증된 도메인 문자만 들어갑니다. 외부 통신이 막힌 환경이면 `DOMAIN_CHECKS=false`로 끕니다(두 규칙은 그때 발동하지 않음).
+- **내부망 요청 방지(SSRF)**: 등록 기관 주소는 IANA 목록에서 오지만 서버는 조직 내부망에 있으므로, 목록 오염·악성 리다이렉트·내부 IP로 해석되는 DNS가 조회를 내부 서비스(예: 클라우드 메타데이터 `169.254.169.254`) 요청으로 바꾸지 못하게 두 겹으로 막습니다.
+  ① 등록 기관 주소와 **모든 리다이렉트 대상**은 https, 도메인 이름(IP 주소·`localhost` 불가), 계정 정보 없음, 기본 포트여야 합니다. 실제 IANA 목록 592개 중 590개가 통과하고, http 전용인 `.kg`·`.mg` 두 곳은 판단 불가로 남습니다.
+  ② DNS 결과에서 **공인 주소가 아닌 것은 모두 버립니다**(사설·루프백·링크로컬·CGNAT·문서용·예약 대역, IPv4 매핑·NAT64 주소 포함). 공인 주소가 없으면 연결하지 않고 `refused: registry host resolves to no public address`로 기록합니다.
 - **한계**: 등록일을 공개하지 않는 등록 기관이 있고(그 경우 `NET_DOMAIN_NEW`는 판단하지 않음), 오래전에 등록한 도메인을 사거나 탈취한 공격은 막지 못합니다. 신생 스타트업의 진짜 도메인도 신규일 수 있어 단독으로는 MEDIUM에 머물고 판단은 분석가가 합니다.
   실제 등록 기관 조회는 수동 점검(`cargo test real_registries -- --ignored`)으로 확인했습니다: `google.com`(1997-09-15), `naver.com`, `example.org`, `naver.co.kr`(한국 `.kr` 포함)은 등록일이 조회되고, 존재하지 않는 `.com` 도메인은 미등록으로 나옵니다.
 
@@ -253,10 +258,10 @@ make check                 # 같은 명령의 별칭 (fmt, fmt-fix, lint, test, 
 
 ## 테스트
 ```bash
-cargo test    # 단위 90 + HTTP 스모크 7 + 시퀀스 말뭉치 1 (DB·네트워크 불필요)
+cargo test    # 단위 95 + HTTP 스모크 7 + 시퀀스 말뭉치 1 (DB·네트워크 불필요)
 cargo test real_registries -- --ignored --nocapture   # 실제 IANA·등록 기관 조회 수동 점검 (인터넷 필요)
 
-# 실제 PostgreSQL이 필요한 통합 테스트 30개 포함 (db_integration 15 + alert_delivery 15) (테스트마다 새 DB를 만들어 격리)
+# 실제 PostgreSQL이 필요한 통합 테스트 32개 포함 (db_integration 16 + alert_delivery 16) (테스트마다 새 DB를 만들어 격리)
 # RDAP는 테스트 안에 띄운 가짜 등록 기관으로 검증합니다(인터넷 불필요)
 DATABASE_URL=postgres://user:pass@localhost:5432/postgres cargo test --features db-tests
 ```

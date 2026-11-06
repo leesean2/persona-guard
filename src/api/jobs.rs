@@ -60,7 +60,61 @@ pub async fn stats(
         "oldest_pending_seconds": row.try_get::<Option<f64>, _>("oldest")?,
         "retrying": row.try_get::<i64, _>("retrying")?,
         "alerts_by_status": alerts,
+        "domain_checks": domain_check_stats(&st).await?,
     })))
+}
+
+/// Registry lookups at a glance. The point is to notice when lookups silently stop working
+/// (egress blocked, registry outage): the two NET_DOMAIN_* rules then simply never fire.
+async fn domain_check_stats(st: &AppState) -> Result<Value, AppError> {
+    let counts =
+        sqlx::query("SELECT status AS k, count(*)::bigint AS n FROM domain_checks GROUP BY status")
+            .fetch_all(&st.pool)
+            .await?;
+    let mut by_status = Map::new();
+    for s in ["REGISTERED", "NOT_FOUND", "UNKNOWN"] {
+        by_status.insert(s.to_string(), json!(0));
+    }
+    for r in &counts {
+        by_status.insert(
+            r.try_get::<String, _>("k")?,
+            json!(r.try_get::<i64, _>("n")?),
+        );
+    }
+    // Known answers that should have been refreshed by now but were not (registered: 30 days,
+    // not found: 1 day; see `domaincheck::fresh_for`): refreshes are failing.
+    let row = sqlx::query(
+        "SELECT
+           count(*) FILTER (WHERE last_failure_at > now() - interval '24 hours')::bigint AS failures,
+           count(*) FILTER (WHERE (status = 'REGISTERED' AND checked_at < now() - interval '31 days')
+                               OR (status = 'NOT_FOUND' AND checked_at < now() - interval '2 days'))::bigint AS stale
+         FROM domain_checks",
+    )
+    .fetch_one(&st.pool)
+    .await?;
+    let reasons = sqlx::query(
+        "SELECT last_failure AS reason, count(*)::bigint AS n FROM domain_checks
+         WHERE last_failure_at > now() - interval '24 hours'
+         GROUP BY last_failure ORDER BY n DESC, reason LIMIT 5",
+    )
+    .fetch_all(&st.pool)
+    .await?;
+    let reasons: Vec<Value> = reasons
+        .iter()
+        .map(|r| {
+            Ok(json!({
+                "reason": r.try_get::<Option<String>, _>("reason")?,
+                "domains": r.try_get::<i64, _>("n")?,
+            }))
+        })
+        .collect::<Result<_, sqlx::Error>>()?;
+    Ok(json!({
+        "lookups_enabled": st.domain_checker.is_some(),
+        "by_status": by_status,
+        "failed_last_24h": row.try_get::<i64, _>("failures")?,
+        "top_failure_reasons_last_24h": reasons,
+        "stale_answers": row.try_get::<i64, _>("stale")?,
+    }))
 }
 
 #[derive(Deserialize)]

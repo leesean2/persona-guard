@@ -519,12 +519,17 @@ pub async fn upsert_domain_check(
     registered_at: Option<DateTime<Utc>>,
     error: Option<&str>,
 ) -> Result<(), sqlx::Error> {
+    // An undecided answer is also a failure: record it in last_failure too. A decided answer
+    // leaves the failure history alone.
     sqlx::query(
-        "INSERT INTO domain_checks (domain, status, registered_at, checked_at, error)
-         VALUES ($1, $2, $3, now(), $4)
+        "INSERT INTO domain_checks
+           (domain, status, registered_at, checked_at, error, last_failure, last_failure_at)
+         VALUES ($1, $2, $3, now(), $4, $4, CASE WHEN $4::text IS NULL THEN NULL ELSE now() END)
          ON CONFLICT (domain) DO UPDATE
            SET status = EXCLUDED.status, registered_at = EXCLUDED.registered_at,
-               checked_at = now(), error = EXCLUDED.error",
+               checked_at = now(), error = EXCLUDED.error,
+               last_failure = COALESCE(EXCLUDED.last_failure, domain_checks.last_failure),
+               last_failure_at = COALESCE(EXCLUDED.last_failure_at, domain_checks.last_failure_at)",
     )
     .bind(domain)
     .bind(status.as_str())
@@ -533,4 +538,71 @@ pub async fn upsert_domain_check(
     .execute(e)
     .await?;
     Ok(())
+}
+
+/// A refresh failed but the known answer is kept: record only the failure.
+pub async fn record_domain_check_failure(
+    e: impl PgExecutor<'_>,
+    domain: &str,
+    error: &str,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "UPDATE domain_checks SET last_failure = $2, last_failure_at = now() WHERE domain = $1",
+    )
+    .bind(domain)
+    .bind(error)
+    .execute(e)
+    .await?;
+    Ok(())
+}
+
+/// Claims up to `limit` undecided domains whose answer is older than `older_than_secs`, by moving
+/// their `checked_at` to now: another instance running the same sweep will not pick them for the
+/// same period, and no lock is held during the (slow) lookups.
+pub async fn claim_undecided_domains(
+    e: impl PgExecutor<'_>,
+    older_than_secs: i64,
+    limit: i64,
+) -> Result<Vec<String>, sqlx::Error> {
+    sqlx::query_scalar(
+        "UPDATE domain_checks SET checked_at = now()
+         WHERE domain IN (
+             SELECT domain FROM domain_checks
+             WHERE status = 'UNKNOWN' AND checked_at < now() - make_interval(secs => $1::float8)
+             ORDER BY checked_at
+             LIMIT $2
+             FOR UPDATE SKIP LOCKED)
+         RETURNING domain",
+    )
+    .bind(older_than_secs)
+    .bind(limit)
+    .fetch_all(e)
+    .await
+}
+
+/// Reports whose stored snapshot (still within retention) names `domain` or one of its
+/// subdomains as sender or claimed company domain: `(report_id, sender, claimed)`. The caller
+/// confirms the registered domain, since SQL cannot split public suffixes.
+pub async fn reports_naming_domain(
+    e: impl PgExecutor<'_>,
+    domain: &str,
+) -> Result<Vec<(Uuid, Option<String>, Option<String>)>, sqlx::Error> {
+    let rows = sqlx::query(
+        "SELECT r.id, s.sender_email_domain, s.claimed_company_domain
+         FROM reports r JOIN account_snapshots s ON s.id = r.snapshot_id
+         WHERE s.sender_email_domain = $1 OR s.sender_email_domain LIKE '%.' || $1
+            OR s.claimed_company_domain = $1 OR s.claimed_company_domain LIKE '%.' || $1",
+    )
+    .bind(domain)
+    .fetch_all(e)
+    .await?;
+    rows.iter()
+        .map(|r| {
+            Ok((
+                r.try_get("id")?,
+                r.try_get("sender_email_domain")?,
+                r.try_get("claimed_company_domain")?,
+            ))
+        })
+        .collect()
 }

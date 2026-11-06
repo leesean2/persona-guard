@@ -1120,4 +1120,137 @@ async fn registry_facts_are_looked_up_once_cached_and_used_by_the_rules(pool: Pg
             .await
             .unwrap();
     assert_eq!(status, "REGISTERED");
+    // ... but the failed refresh is on record, so the outage shows up in /stats/queue.
+    let failure: Option<String> =
+        sqlx::query_scalar("SELECT last_failure FROM domain_checks WHERE domain = 'acme-c0rp.com' AND last_failure_at IS NOT NULL")
+            .fetch_optional(&st.pool)
+            .await
+            .unwrap()
+            .flatten();
+    assert!(
+        failure.is_some_and(|f| f.contains("bootstrap") || f.contains("connection")),
+        "outage not recorded"
+    );
+}
+
+/// A fake registry that can be taken down: while down, domain queries answer 503.
+async fn flaky_registry() -> (String, std::sync::Arc<std::sync::atomic::AtomicBool>) {
+    use axum::{extract::Path, response::IntoResponse, routing::get, Json};
+    use std::sync::{atomic::AtomicBool, atomic::Ordering, Arc};
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let up = Arc::new(AtomicBool::new(false));
+    let rdap_base = format!("{base}/rdap/");
+    let state = up.clone();
+    let app = Router::new()
+        .route(
+            "/dns.json",
+            get(move || {
+                let rdap_base = rdap_base.clone();
+                async move { Json(json!({ "services": [[["com"], [rdap_base]]] })) }
+            }),
+        )
+        .route(
+            "/rdap/domain/{domain}",
+            get(move |Path(domain): Path<String>| {
+                let up = state.load(Ordering::SeqCst);
+                async move {
+                    if !up {
+                        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+                    }
+                    let at = (chrono::Utc::now() - chrono::Duration::days(5)).to_rfc3339();
+                    Json(json!({ "objectClassName": "domain", "ldhName": domain,
+                        "events": [{ "eventAction": "registration", "eventDate": at }] }))
+                    .into_response()
+                }
+            }),
+        );
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    (format!("{base}/dns.json"), up)
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn reports_evaluated_during_a_registry_outage_are_re_evaluated_once_it_answers(pool: PgPool) {
+    use persona_guard::domaincheck::{recheck_undecided, Checker};
+    use std::sync::{atomic::Ordering, Arc};
+
+    let (bootstrap, up) = flaky_registry().await;
+    db::seed_rules(&pool).await.unwrap();
+    let mut st = state(pool);
+    let checker = Arc::new(Checker::insecure_for_tests(bootstrap));
+    st.domain_checker = Some(checker.clone());
+    let app = api::router(st.clone());
+    let reporter = Uuid::new_v4();
+    let analyst = bearer(Uuid::new_v4(), Role::Analyst);
+
+    let mut body = report_body("@flaky", "4444444444444444");
+    body["snapshot"] = json!({
+        "claimed_company": "Flaky Corp",
+        "sender_email_domain": "hr@careers.flaky-corp.com",
+        "claimed_company_domain": "flaky-corp.com",
+    });
+    let (report_id, _) = create_report_with(&app, &st, reporter, body).await;
+    while queue::run_one(&st).await.unwrap() {}
+
+    let signals = |r: &Value| -> Vec<String> {
+        r["assessment"]["signals"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|s| s["rule"].as_str().unwrap().to_string())
+            .collect()
+    };
+    let report = || {
+        let app = app.clone();
+        async move {
+            call(
+                &app,
+                Method::GET,
+                &format!("/reports/{report_id}"),
+                &bearer(reporter, Role::Member),
+                None,
+            )
+            .await
+            .1
+        }
+    };
+
+    // Registry down: the evaluation went ahead without the registry facts.
+    assert!(!signals(&report().await).contains(&"NET_DOMAIN_NEW".to_string()));
+    let (code, stats) = call(&app, Method::GET, "/stats/queue", &analyst, None).await;
+    assert_eq!(code, StatusCode::OK, "{stats}");
+    let dc = &stats["domain_checks"];
+    assert_eq!(dc["lookups_enabled"], true);
+    assert_eq!(dc["by_status"]["UNKNOWN"], 1);
+    assert_eq!(dc["failed_last_24h"], 1);
+    assert_eq!(dc["top_failure_reasons_last_24h"][0]["reason"], "http 503");
+
+    // Not yet due (undecided answers are retried after an hour), so nothing happens.
+    up.store(true, Ordering::SeqCst);
+    assert_eq!(recheck_undecided(&st.pool, &checker).await.unwrap(), 0);
+
+    // Due: the registry answers, the report is queued once and re-evaluated with the facts.
+    sqlx::query("UPDATE domain_checks SET checked_at = now() - interval '2 hours'")
+        .execute(&st.pool)
+        .await
+        .unwrap();
+    assert_eq!(recheck_undecided(&st.pool, &checker).await.unwrap(), 1);
+    assert_eq!(
+        recheck_undecided(&st.pool, &checker).await.unwrap(),
+        0,
+        "a decided domain is not asked about again"
+    );
+    while queue::run_one(&st).await.unwrap() {}
+    assert!(signals(&report().await).contains(&"NET_DOMAIN_NEW".to_string()));
+    let assessments: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM assessments WHERE report_id = $1")
+            .bind(report_id)
+            .fetch_one(&st.pool)
+            .await
+            .unwrap();
+    assert_eq!(
+        assessments, 2,
+        "the earlier assessment is kept, a new one is added"
+    );
 }

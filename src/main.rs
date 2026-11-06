@@ -81,6 +81,8 @@ async fn main() -> anyhow::Result<()> {
     let (stop_tx, stop_rx) = tokio::sync::watch::channel(false);
     let mut workers =
         persona_guard::queue::spawn_workers(state.clone(), cfg.eval_workers, stop_rx.clone());
+    // Re-ask registries about domains that were undecided (no-op when DOMAIN_CHECKS=false).
+    persona_guard::domaincheck::spawn_rechecks(state.clone());
     if state.webhook_url.is_some() {
         workers.push(persona_guard::notify::spawn_deliverer(
             state.clone(),
