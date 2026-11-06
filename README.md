@@ -239,6 +239,18 @@ PUT /api/v1/rules/SEQ_GROOMING_TO_PAYLOAD
 2. `all_rules()`와 `RULE_SPECS`에 등록 (둘의 코드가 일치하는지는 테스트가 검증)
 3. 재시작하면 DB에 시드되고, 이후 가중치·임계값은 `PUT /rules/:code`로 조정
 
+## 개발 환경
+Rust 툴체인이 없어도, 또는 Windows에서 빌드가 안 되어도 **Docker만 있으면** CI와 같은 검사를 로컬에서 돌릴 수 있습니다(Linux·macOS·Windows Git Bash/WSL).
+```bash
+./scripts/dev.sh check     # 포맷 + clippy + 테스트 + DB 통합 테스트 (CI가 하는 것 전부)
+./scripts/dev.sh fmt-fix   # 포맷을 고쳐서 작업 파일에 반영 (유일하게 파일을 수정하는 명령)
+make check                 # 같은 명령의 별칭 (fmt, fmt-fix, lint, test, db-test, check)
+```
+- 소스를 컨테이너 안으로 복사해서 돌리므로 작업 폴더에 `target/` 같은 빌드 산출물이 생기지 않습니다. 컴파일 결과는 Docker 볼륨(`pg-target`)에 남아 다음 실행이 빨라집니다.
+- `db-test`는 일회용 PostgreSQL을 띄우고 끝나면 정리합니다.
+- Windows에서 호스트에 직접 `cargo`를 쓰려면 MSVC 툴체인을 권장합니다(`rustup default stable-msvc`, Visual Studio Build Tools 필요). GNU 툴체인은 MinGW `dlltool` 오류(`Invalid bfd target`)로 빌드에 실패하는 환경이 있습니다.
+- 줄바꿈은 `.gitattributes`가 LF로 고정합니다. `core.autocrlf=true`인 Windows에서도 `LF will be replaced by CRLF` 경고가 나오지 않습니다.
+
 ## 테스트
 ```bash
 cargo test    # 단위 90 + HTTP 스모크 7 + 시퀀스 말뭉치 1 (DB·네트워크 불필요)

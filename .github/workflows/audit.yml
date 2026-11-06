@@ -6,8 +6,9 @@ on:
   push:
     branches: [main]
     paths: ["Cargo.toml", "Cargo.lock", ".cargo/audit.toml", ".github/workflows/audit.yml"]
+  # No path filter on pull requests: this job is meant to be a required status check, and a
+  # required check that is skipped for most PRs would leave them waiting forever. It takes ~20 s.
   pull_request:
-    paths: ["Cargo.toml", "Cargo.lock", ".cargo/audit.toml", ".github/workflows/audit.yml"]
   schedule:
     - cron: "17 3 * * 1"
   workflow_dispatch:
