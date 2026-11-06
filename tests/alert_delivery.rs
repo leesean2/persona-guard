@@ -242,12 +242,38 @@ async fn make_due(pool: &PgPool) {
         .unwrap();
 }
 
-async fn count(pool: &PgPool, sql: &str) -> i64 {
+// `&'static str`: sqlx 0.9 accepts only literal SQL (see `SqlSafeStr`).
+async fn count(pool: &PgPool, sql: &'static str) -> i64 {
     sqlx::query_scalar(sql).fetch_one(pool).await.unwrap()
 }
 
+/// `count` for one report: `sql` binds the report id as `$1`.
+async fn count_for(pool: &PgPool, sql: &'static str, report_id: Uuid) -> i64 {
+    sqlx::query_scalar(sql)
+        .bind(report_id)
+        .fetch_one(pool)
+        .await
+        .unwrap()
+}
+
+/// `wait_until` for one report: `sql` binds the report id as `$1`.
+async fn wait_for_report(pool: &PgPool, sql: &'static str, report_id: Uuid) {
+    for _ in 0..500 {
+        if sqlx::query_scalar::<_, bool>(sql)
+            .bind(report_id)
+            .fetch_one(pool)
+            .await
+            .unwrap()
+        {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    panic!("condition never became true for report {report_id}: {sql}");
+}
+
 /// Polls until `sql` returns true (or fails the test after 10 seconds).
-async fn wait_until(pool: &PgPool, sql: &str) {
+async fn wait_until(pool: &PgPool, sql: &'static str) {
     for _ in 0..500 {
         if sqlx::query_scalar::<_, bool>(sql)
             .fetch_one(pool)
@@ -749,11 +775,11 @@ async fn an_evaluation_that_lost_its_lease_discards_its_result_and_its_alert(poo
     let (url, sink) = spawn_sink(&[]).await;
     let (st, app) = setup(pool.clone(), Some(url)).await;
     let report_id = file_report(&app, risky_report("@contested", "4040000011112222")).await;
-    let job_is = |cond: &str| {
-        format!("SELECT EXISTS (SELECT 1 FROM evaluation_jobs WHERE report_id = '{report_id}' AND {cond})")
-    };
-    let q = |table: &str| format!("SELECT count(*) FROM {table} WHERE report_id = '{report_id}'");
-    let audits = format!("SELECT count(*) FROM audit_logs WHERE action = 'ASSESS_REPORT' AND target_id = '{report_id}'");
+    // Literal SQL with the report bound as $1 (sqlx 0.9 accepts only `&'static str` SQL).
+    const ASSESSMENTS: &str = "SELECT count(*) FROM assessments WHERE report_id = $1";
+    const ALERTS: &str = "SELECT count(*) FROM alert_deliveries WHERE report_id = $1";
+    const AUDITS: &str =
+        "SELECT count(*) FROM audit_logs WHERE action = 'ASSESS_REPORT' AND target_id = $1";
 
     // Evaluation reads the rule table right after claiming; an exclusive lock on it parks the
     // worker at exactly that point.
@@ -764,7 +790,12 @@ async fn an_evaluation_that_lost_its_lease_discards_its_result_and_its_alert(poo
         .unwrap();
     let st1 = st.clone();
     let worker1 = tokio::spawn(async move { queue::run_one(&st1).await });
-    wait_until(&pool, &job_is("status = 'RUNNING' AND attempts = 1")).await;
+    wait_for_report(
+        &pool,
+        "SELECT EXISTS (SELECT 1 FROM evaluation_jobs WHERE report_id = $1 AND status = 'RUNNING' AND attempts = 1)",
+        report_id,
+    )
+    .await;
 
     // Another worker claims the job (same columns `claim` sets) and is still working on it.
     sqlx::query("UPDATE evaluation_jobs SET locked_at = now(), attempts = attempts + 1 WHERE report_id = $1")
@@ -774,18 +805,28 @@ async fn an_evaluation_that_lost_its_lease_discards_its_result_and_its_alert(poo
     assert!(worker1.await.unwrap().unwrap());
 
     assert_eq!(
-        count(&pool, &q("assessments")).await,
+        count_for(&pool, ASSESSMENTS, report_id).await,
         0,
         "the stale worker's assessment was rolled back"
     );
     assert_eq!(
-        count(&pool, &q("alert_deliveries")).await,
+        count_for(&pool, ALERTS, report_id).await,
         0,
         "it queued no alert"
     );
-    assert_eq!(count(&pool, &audits).await, 0, "and logged no assessment");
-    assert!(
-        count(&pool, &format!("SELECT count(*) FROM evaluation_jobs WHERE report_id = '{report_id}' AND status = 'RUNNING' AND attempts = 2")).await == 1,
+    assert_eq!(
+        count_for(&pool, AUDITS, report_id).await,
+        0,
+        "and logged no assessment"
+    );
+    assert_eq!(
+        count_for(
+            &pool,
+            "SELECT count(*) FROM evaluation_jobs WHERE report_id = $1 AND status = 'RUNNING' AND attempts = 2",
+            report_id
+        )
+        .await,
+        1,
         "the job still belongs to its new owner"
     );
 
@@ -798,10 +839,15 @@ async fn an_evaluation_that_lost_its_lease_discards_its_result_and_its_alert(poo
     .await
     .unwrap();
     assert!(queue::run_one(&st).await.unwrap());
-    wait_until(&pool, &job_is("status = 'DONE' AND attempts = 3")).await;
-    assert_eq!(count(&pool, &q("assessments")).await, 1);
-    assert_eq!(count(&pool, &q("alert_deliveries")).await, 1);
-    assert_eq!(count(&pool, &audits).await, 1);
+    wait_for_report(
+        &pool,
+        "SELECT EXISTS (SELECT 1 FROM evaluation_jobs WHERE report_id = $1 AND status = 'DONE' AND attempts = 3)",
+        report_id,
+    )
+    .await;
+    assert_eq!(count_for(&pool, ASSESSMENTS, report_id).await, 1);
+    assert_eq!(count_for(&pool, ALERTS, report_id).await, 1);
+    assert_eq!(count_for(&pool, AUDITS, report_id).await, 1);
     assert_eq!(sink.count(), 0, "nothing is sent until the deliverer runs");
 }
 
