@@ -104,6 +104,9 @@ JWT는 `{ "sub": <uuid>, "role": "MEMBER|ANALYST|ADMIN", "exp": <unix>, "email"?
       빌드 대상(`git pull`, `run make`, `make setup`·`install`·`build`·`run`·`dev`·`start`·`all`; "git pull request"·"make sure"는 제외), 매크로 문서(`.docm`·`.xlsm`·`.pptm`·`.dotm`, "enable content", "콘텐츠 사용"·"매크로 사용"),
       PowerShell 다운로드 실행(`iwr`·`iex`·`Invoke-WebRequest`), `wget`, 악용되는 Windows 도구(`msiexec`·`certutil`·`bitsadmin`·`mshta`·`rundll32`·`regsvr32`), 설치 패키지(`.pkg`·`.msix`·`.appx`)도 포함합니다.
       협업 앱(Figma·Miro·Slack·Notion·Canva·Loom)의 링크는 신뢰 목록에 있어 "데스크톱 앱 설치" 안내가 오탐이 되지 않습니다. 누구나 파일을 올릴 수 있는 Dropbox·Google Drive 등은 신뢰하지 않습니다.
+      기기·OS 제조사 사이트(hp.com·dell.com·lenovo.com·apple.com·microsoft.com)도 신뢰 목록에 있어 "공식 사이트에서 드라이버 설치" 안내가 오탐이 되지 않습니다. 흉내 낸 도메인(`support-hp-drivers.example`, `support.hp.com.evil.example`)은 해당하지 않고, `.exe` 같은 강한 신호는 이 도메인에서도 인정합니다.
+    - **IDE 신뢰 유도**: 저장소를 IDE에서 열고 신뢰하게 만드는 수법은 다운로드도 명령도 없이 코드를 실행시킵니다(VS Code는 신뢰한 폴더의 `.vscode/tasks.json` 작업을 `folderOpen` 시 자동 실행). `tasks.json`·`folderOpen`·"workspace trust"·"trust the project"·"작성자 신뢰" 또는 **IDE 이름(VS Code·IntelliJ·PyCharm·WebStorm·JetBrains)과 신뢰 단어(trust·신뢰)가 한 메시지에 함께** 있으면 인정합니다.
+      알려진 한계: "I trust you'll enjoy ... VS Code" 같은 문장도 걸리고, Cursor(일반 단어라 제외)나 "Allow 버튼"으로 표현한 유도는 놓칩니다.
     - **코드 호스팅 링크**(`github.com`, `gitlab.com`, `bitbucket.org`, `codeberg.org`): 링크만으로는 인정하지 않고, 같은 메시지에 `clone`·`run`·`install`·`실행`·`받아` 같은 **행동 요청**이 있을 때만 인정합니다. 동료가 "설계 문서는 이 저장소에 있어요"라며 공유하는 링크가 오탐이 되지 않도록 하기 위함입니다.
     - **약한 신호**는 둘로 나뉩니다. *실행 계열*(`install`, `execute`, `run it`, `코딩 테스트`, `과제`, `설치` 등)은 같은 메시지에 신뢰 목록(`TRUSTED_HOSTS`) 밖의 링크나 단축 URL이 있으면 인정합니다.
       *내려받기 계열*(`download`, `다운로드`)은 더 엄격해서, 링크가 **목적지를 숨기거나 위장**해야 합니다: 단축 URL, IP 주소, 평문 `http://`, punycode(`xn--`), 저가 TLD(`.top`, `.xyz`, `.click` 등). 채용 담당자가 자기 회사 사이트 옆에 "PDF를 다운로드하세요"라고 쓰는 정상 대화가 오탐이 되지 않도록 하기 위함입니다.
@@ -115,7 +118,9 @@ JWT는 `{ "sub": <uuid>, "role": "MEMBER|ANALYST|ADMIN", "exp": <unix>, "email"?
   - 라벨링한 대화 말뭉치(`tests/sequence_corpus.rs`)로 회귀를 막습니다. 개선 전 정밀도 0.38·재현율 0.46 → 개선 후 1.00/1.00이지만, 말뭉치를 직접 작성했으므로 낙관적인 수치입니다.
     처음 보는 표현 12건으로 따로 확인했을 때는 공격 5/6 탐지, 정상 2/6 오탐이었습니다. 그 오탐 두 가지("회사 도메인 링크 + download", "동료가 공유한 github.com 저장소")는 위의 코드 호스팅·내려받기 규칙으로 줄였고, 말뭉치에 회귀 케이스로 들어 있습니다. 이후 처음 보는 대화로 두 차례 더 검증했고(위 판정 조건 참고), 각 검증 세트는 해당 변경 전에 작성해 결과를 보고 고치지 않았습니다.
     네 번째 검증 세트(공격 14, 진짜 외부 접촉 14)는 위 강한 신호 확장 전에 작성해 고정하고(체크섬), 확장 목록도 실행 전에 정했습니다: 공격 8/14 → 13/14, 오탐 3/14 → 1/14.
-    남은 놓침은 "VS Code에서 폴더를 열고 Trust를 누르라"(작업 자동 실행 악용), 남은 오탐은 "HP 공식 사이트에서 프린터 드라이버 설치"입니다. 같은 사람이 같은 세션에 작성했으므로 낙관적인 수치입니다.
+    남은 놓침은 "VS Code에서 폴더를 열고 Trust를 누르라"(작업 자동 실행 악용), 남은 오탐은 "HP 공식 사이트에서 프린터 드라이버 설치"였습니다. 같은 사람이 같은 세션에 작성했으므로 낙관적인 수치입니다.
+    다섯 번째 검증 세트(공격 12, 진짜 외부 접촉 12)는 이 두 빈틈을 겨냥해 위 IDE 신뢰·제조사 사이트 규칙 전에 작성·고정했고, 규칙이 틀릴 것으로 예상한 사례도 일부러 넣었습니다: 공격 6/12 → 10/12, 오탐 5/12 → 3/12.
+    남은 놓침(Cursor, "Allow" 버튼)과 남은 오탐("I trust ... VS Code", code.visualstudio.com에서 VS Code 설치, Logitech 드라이버)은 모두 미리 예상한 경우입니다.
 - **군집 (`src/cluster.rs`)**: 같은 프로필 이미지 / 유사 템플릿 / 같은 회사를 주장하며 24시간 내 생성된 계정을 묶고,
   서로 이어지면 군집을 병합합니다. 신고·메시지 추가·재평가 때 갱신됩니다.
 - 메시지를 추가해도 평가는 자동으로 다시 돌지 않습니다. 새 규칙 신호는 `POST /reports/:id/reassess` 후 반영됩니다.
@@ -265,7 +270,7 @@ make check                 # 같은 명령의 별칭 (fmt, fmt-fix, lint, test, 
 
 ## 테스트
 ```bash
-cargo test    # 단위 98 + HTTP 스모크 7 + 시퀀스 말뭉치 1 (DB·네트워크 불필요)
+cargo test    # 단위 99 + HTTP 스모크 7 + 시퀀스 말뭉치 1 (DB·네트워크 불필요)
 cargo test real_registries -- --ignored --nocapture   # 실제 IANA·등록 기관 조회 수동 점검 (인터넷 필요)
 
 # 실제 PostgreSQL이 필요한 통합 테스트 32개 포함 (db_integration 16 + alert_delivery 16) (테스트마다 새 DB를 만들어 격리)
