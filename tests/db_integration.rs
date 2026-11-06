@@ -952,7 +952,7 @@ async fn fake_registry() -> (String, std::sync::Arc<std::sync::atomic::AtomicUsi
             }),
         )
         .route(
-            "/rdap/domain/:domain",
+            "/rdap/domain/{domain}",
             get(move |Path(domain): Path<String>| {
                 let counter = counter.clone();
                 async move {
