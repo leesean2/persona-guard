@@ -136,9 +136,10 @@ async fn release_failed(
 }
 
 async fn process(st: &AppState, job: &Claimed) -> anyhow::Result<()> {
-    let inputs = replay::load_inputs(&st.pool, job.report_id)
+    let mut inputs = replay::load_inputs(&st.pool, job.report_id)
         .await?
         .ok_or_else(|| anyhow!("report no longer exists"))?;
+    replay::refresh_domain_checks(&st.pool, st.domain_checker.as_deref(), &mut inputs).await?;
     let rules = db::load_rules(&st.pool).await?;
     let iocs = db::load_iocs(&st.pool).await?;
     let configs = db::rule_configs(&rules);

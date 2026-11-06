@@ -67,7 +67,15 @@ async fn main() -> anyhow::Result<()> {
             cfg.auto_provision,
             Duration::from_secs(cfg.user_sync_ttl_secs),
         ),
+        domain_checker: cfg.domain_checks.then(|| {
+            std::sync::Arc::new(persona_guard::domaincheck::Checker::new(
+                cfg.rdap_bootstrap_url.clone(),
+            ))
+        }),
     };
+    if state.domain_checker.is_none() {
+        tracing::info!("DOMAIN_CHECKS=false: registry lookups disabled, stored answers only");
+    }
     let (stop_tx, stop_rx) = tokio::sync::watch::channel(false);
     let mut workers =
         persona_guard::queue::spawn_workers(state.clone(), cfg.eval_workers, stop_rx.clone());

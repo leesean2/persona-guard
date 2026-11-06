@@ -9,7 +9,8 @@ Axum 0.7 · sqlx 0.8(PostgreSQL, 런타임 쿼리) · tokio · jsonwebtoken(HS25
 ## 구조
 ```
 migrations/0001_init.sql   스키마 (enum, 인덱스, 보관기간 컬럼)
-src/detection/             Rule trait + 규칙 17개 (metadata / sender / request / ioc / brand / image / content / sequence), Engine
+src/detection/             Rule trait + 규칙 19개 (metadata / sender / registration / request / ioc / brand / image / content / sequence), Engine
+src/domaincheck.rs         발신·회사 도메인의 등록 여부·등록일을 RDAP로 조회하고 domain_checks에 캐시
 src/scoring.rs             점수 합산·등급·권장 조치
 src/domain.rs              enum, 입력 DTO, 검증, URL 추출
 src/db.rs                  모든 SQL (enum은 text로 바인딩 후 SQL에서 캐스팅)
@@ -28,6 +29,8 @@ export RETENTION_DAYS=90          # 기본 90
 export EVAL_WORKERS=2             # 이 프로세스의 평가 워커 수(기본 2, 0이면 큐에 넣기만 함)
 export AUTO_PROVISION_USERS=true  # SSO 토큰으로 users 행 자동 생성(기본 true)
 export USER_SYNC_TTL_SECS=60      # 동기화 결과를 기억하는 시간(기본 60, 계정 비활성화 반영 지연의 상한)
+export DOMAIN_CHECKS=true         # 발신·회사 도메인을 등록 기관(RDAP)에 조회(기본 true, 외부 https 통신 필요)
+export RDAP_BOOTSTRAP_URL=https://data.iana.org/rdap/dns.json   # 기본값. https만 허용
 cargo run --release
 ```
 시작 시 마이그레이션을 적용하고 `RULE_SPECS`의 기본 규칙을 `detection_rules`에 시드합니다(이미 있으면 건드리지 않음).
@@ -173,6 +176,25 @@ JWT는 `{ "sub": <uuid>, "role": "MEMBER|ANALYST|ADMIN", "exp": <unix>, "email"?
   예를 들어 `hr@acme-c0rp.com`이 우리 회사(`protected_domains`)를 사칭하면 링크가 없어도 잡힙니다.
 - 상대가 우리 회사를 주장하면서 우리 도메인을 흉내 낸 주소로 연락하면 `META_SENDER_DOMAIN_LOOKALIKE`와 `NET_BRAND_LOOKALIKE`가 함께 발동해 HIGH가 됩니다. 같은 사실을 두 번 세는 셈이지만, 자기 조직 사칭은 가장 위험한 경우라 의도적으로 그대로 둡니다.
 
+### 등록 기관 확인 (`NET_DOMAIN_UNREGISTERED`, `NET_DOMAIN_NEW`)
+`claimed_company_domain`은 상대의 말이라 그대로 믿을 수 없습니다. 공격자가 "우리 회사 도메인은 `acme-c0rp.com`입니다"라고 하고 그 도메인으로 메일을 보내면 위 규칙들은 일관된 신원으로 봅니다.
+공격자가 고를 수 없는 사실, 즉 **그 도메인이 실제로 등록되어 있는지, 언제 등록됐는지**를 도메인 등록 기관에 직접 확인합니다.
+
+| 규칙 | 가중치 | 발동 조건 |
+|---|---|---|
+| `NET_DOMAIN_UNREGISTERED` | 30 | 발신 또는 주장하는 회사 도메인이 등록 기관에 **존재하지 않음**. 지어낸 회사 도메인(신고자의 오타일 수도 있어 분석가가 확인) |
+| `NET_DOMAIN_NEW` | 30 | **최초 접촉 기준 `max_age_days`(기본 180)일 이내에 등록**된 도메인. 접촉 이후에 등록된 경우도 포함. 사칭용 도메인은 대개 접촉 직전에 등록하고, 실제 회사 도메인은 보통 수년 이상 됩니다 |
+
+- **조회 방식 (RDAP)**: IANA의 부트스트랩 목록(`RDAP_BOOTSTRAP_URL`)에서 TLD별 공식 등록 기관 서버를 찾아 `domain/<등록 도메인>`을 조회합니다. 200은 등록(등록일 포함), 404는 미등록, 그 밖의 응답·네트워크 오류·RDAP 미지원 TLD는 **판단 불가(UNKNOWN)이며 신호를 내지 않습니다.**
+  DNS 조회만으로는 "도메인이 없음"과 "조회 실패"를 확실히 구분할 수 없어 RDAP를 씁니다. 하위 도메인은 등록 도메인으로 바꿔 묻습니다(`careers.acme.co.kr` → `acme.co.kr`, IDN은 punycode).
+- **언제 조회하나**: 큐 평가, `reassess`, `/assessments/preview`에서만 조회하고 결과를 `domain_checks` 테이블에 저장합니다(마이그레이션 0006). 규칙은 저장된 결과만 읽으므로 재평가 결과가 재현되고, **`/rules/simulate`는 네트워크를 쓰지 않습니다.**
+- **캐시**: 등록 확인 30일, 미등록 1일, 판단 불가 1시간 재사용합니다. 등록 기관 장애로 다시 묻지 못해도 **이전에 얻은 결과는 지우지 않습니다**(장애 때문에 신규 도메인이 안전해 보이면 안 되므로). 1년 동안 쓰이지 않은 결과는 정리 작업이 지웁니다.
+- 네트워크 오류는 한 번 재시도합니다. 그래도 실패해 판단 불가로 평가됐다면 나중에 `POST /reports/:id/reassess`로 다시 평가하면 됩니다.
+- 무료 메일(gmail 등)과 채용 플랫폼 도메인은 조회하지 않습니다(수많은 사람이 쓰는 도메인이라 등록일이 아무것도 말해주지 않음).
+- **외부로 나가는 정보**: 등록 도메인 이름만 해당 TLD의 등록 기관으로 보냅니다(신고 내용, 주소, 핸들은 보내지 않음). 요청은 https만, 리다이렉트 3회, 연결 5초·전체 10초, 응답 1MB로 제한하고, 요청 URL에는 검증된 도메인 문자만 들어갑니다. 외부 통신이 막힌 환경이면 `DOMAIN_CHECKS=false`로 끕니다(두 규칙은 그때 발동하지 않음).
+- **한계**: 등록일을 공개하지 않는 등록 기관이 있고(그 경우 `NET_DOMAIN_NEW`는 판단하지 않음), 오래전에 등록한 도메인을 사거나 탈취한 공격은 막지 못합니다. 신생 스타트업의 진짜 도메인도 신규일 수 있어 단독으로는 MEDIUM에 머물고 판단은 분석가가 합니다.
+  실제 등록 기관 조회는 수동 점검(`cargo test real_registries -- --ignored`)으로 확인했습니다: `google.com`(1997-09-15), `naver.com`, `example.org`, `naver.co.kr`(한국 `.kr` 포함)은 등록일이 조회되고, 존재하지 않는 `.com` 도메인은 미등록으로 나옵니다.
+
 ## IOC 도메인 규칙
 - **`IOC_DOMAIN_MATCH`(치명)**: 신고의 링크 호스트 또는 발신 이메일 도메인이 IOC 도메인과 같거나 그 하위 도메인이면 발동합니다. 호스트 끝의 점(`evil.example.`, `evil.example%2e`)은
   같은 서버를 가리키므로 제거한 뒤 비교합니다(이전에는 점 하나로 이 규칙을 피할 수 있었습니다).
@@ -219,9 +241,11 @@ PUT /api/v1/rules/SEQ_GROOMING_TO_PAYLOAD
 
 ## 테스트
 ```bash
-cargo test    # 단위 84 + HTTP 스모크 7 + 시퀀스 말뭉치 1 (DB 불필요)
+cargo test    # 단위 90 + HTTP 스모크 7 + 시퀀스 말뭉치 1 (DB·네트워크 불필요)
+cargo test real_registries -- --ignored --nocapture   # 실제 IANA·등록 기관 조회 수동 점검 (인터넷 필요)
 
-# 실제 PostgreSQL이 필요한 통합 테스트 29개 포함 (db_integration 14 + alert_delivery 15) (테스트마다 새 DB를 만들어 격리)
+# 실제 PostgreSQL이 필요한 통합 테스트 30개 포함 (db_integration 15 + alert_delivery 15) (테스트마다 새 DB를 만들어 격리)
+# RDAP는 테스트 안에 띄운 가짜 등록 기관으로 검증합니다(인터넷 불필요)
 DATABASE_URL=postgres://user:pass@localhost:5432/postgres cargo test --features db-tests
 ```
 통합 테스트(`tests/db_integration.rs`)가 검증하는 것: 신고→큐→평가→감사 로그, 워커 6개 동시 실행 시 중복 평가 없음(`SKIP LOCKED`),

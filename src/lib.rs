@@ -11,6 +11,7 @@ pub mod config;
 pub mod db;
 pub mod detection;
 pub mod domain;
+pub mod domaincheck;
 pub mod error;
 pub mod notify;
 pub mod provision;
@@ -34,4 +35,6 @@ pub struct AppState {
     pub queue_wake: std::sync::Arc<tokio::sync::Notify>,
     /// Creates/refreshes `users` rows from verified SSO tokens (see `provision`).
     pub provisioning: provision::Provisioning,
+    /// RDAP lookups for identity domains (see `domaincheck`); `None` = stored answers only.
+    pub domain_checker: Option<std::sync::Arc<domaincheck::Checker>>,
 }

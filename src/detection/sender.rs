@@ -60,6 +60,15 @@ const SENDING_PLATFORMS: &[&str] = &[
     "ashbyhq.com",
 ];
 
+/// Free mailboxes and hiring platforms: shared by millions of senders, so registry facts about
+/// them (age, existence) say nothing about the contact.
+pub(super) fn is_shared_mail_domain(domain: &str) -> bool {
+    FREE_MAIL
+        .iter()
+        .chain(SENDING_PLATFORMS.iter())
+        .any(|d| under(domain, d))
+}
+
 fn under(host: &str, domain: &str) -> bool {
     host == domain || host.ends_with(&format!(".{domain}"))
 }

@@ -9,7 +9,9 @@ use sqlx::{postgres::PgRow, PgExecutor, Row};
 use uuid::Uuid;
 
 use crate::{
-    detection::{ContextMessage, IocSet, RuleConfig, RULE_SPECS},
+    detection::{
+        ContextMessage, DomainCheck, DomainChecks, DomainStatus, IocSet, RuleConfig, RULE_SPECS,
+    },
     domain::{Platform, RequestType, SnapshotInput},
     scoring::Signal,
 };
@@ -474,4 +476,61 @@ pub async fn audit_as(
     if let Err(err) = res {
         tracing::error!(error = ?err, action, "failed to write audit log");
     }
+}
+
+/// Stored registry answers for `domains` (see `domaincheck`), `UNKNOWN` included: rules ignore
+/// it, but the lookup cache needs it to avoid asking again too soon.
+pub async fn load_domain_checks(
+    e: impl PgExecutor<'_>,
+    domains: &[String],
+) -> Result<DomainChecks, sqlx::Error> {
+    if domains.is_empty() {
+        return Ok(DomainChecks::new());
+    }
+    let rows = sqlx::query(
+        "SELECT domain, status, registered_at, checked_at FROM domain_checks
+         WHERE domain = ANY($1)",
+    )
+    .bind(domains)
+    .fetch_all(e)
+    .await?;
+    let mut out = DomainChecks::new();
+    for r in rows {
+        let status: String = r.try_get("status")?;
+        let Some(status) = DomainStatus::parse(&status) else {
+            continue;
+        };
+        out.insert(
+            r.try_get("domain")?,
+            DomainCheck {
+                status,
+                registered_at: r.try_get("registered_at")?,
+                checked_at: r.try_get("checked_at")?,
+            },
+        );
+    }
+    Ok(out)
+}
+
+pub async fn upsert_domain_check(
+    e: impl PgExecutor<'_>,
+    domain: &str,
+    status: DomainStatus,
+    registered_at: Option<DateTime<Utc>>,
+    error: Option<&str>,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "INSERT INTO domain_checks (domain, status, registered_at, checked_at, error)
+         VALUES ($1, $2, $3, now(), $4)
+         ON CONFLICT (domain) DO UPDATE
+           SET status = EXCLUDED.status, registered_at = EXCLUDED.registered_at,
+               checked_at = now(), error = EXCLUDED.error",
+    )
+    .bind(domain)
+    .bind(status.as_str())
+    .bind(registered_at)
+    .bind(error)
+    .execute(e)
+    .await?;
+    Ok(())
 }
