@@ -114,6 +114,8 @@ fn bearer(sub: Uuid, role: Role) -> String {
         email: Some(format!("{sub}@example.com")),
         name: Some("tester".into()),
     };
+    // jsonwebtoken fixes its crypto backend on first use; ours must come first.
+    persona_guard::jwt_crypto::install();
     let t = encode(
         &Header::default(),
         &claims,

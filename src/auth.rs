@@ -23,6 +23,7 @@ pub struct Claims {
 }
 
 pub fn verify(token: &str, secret: &str) -> Result<Claims, AppError> {
+    crate::jwt_crypto::install();
     decode::<Claims>(
         token,
         &DecodingKey::from_secret(secret.as_bytes()),
@@ -63,6 +64,7 @@ mod tests {
     const SECRET: &str = "0123456789abcdef0123456789abcdef";
 
     fn token(role: Role, exp: usize, secret: &str) -> String {
+        crate::jwt_crypto::install();
         encode(
             &Header::default(),
             &Claims {

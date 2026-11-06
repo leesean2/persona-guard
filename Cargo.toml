@@ -20,8 +20,17 @@ db-tests = []
 anyhow = "1"
 axum = "0.7"
 chrono = { version = "0.4", features = ["serde"] }
+# HMAC-SHA256 for the HS256-only jsonwebtoken backend (src/jwt_crypto.rs). Both are already in the
+# build through sqlx's PostgreSQL authentication; naming them here adds no crate.
+hmac = "0.12"
 idna = "1"
-jsonwebtoken = "9"
+# No crypto backend feature on purpose: `rust_crypto` would build `rsa` (RUSTSEC-2023-0071, see
+# .cargo/audit.toml) and `aws_lc_rs` a C library, for algorithms we never accept. We install our
+# own HS256-only provider instead. `use_pem` is off: keys are shared secrets, never PEM.
+jsonwebtoken = { version = "11", default-features = false }
+sha2 = "0.10"
+# The Signer/Verifier traits jsonwebtoken's CryptoProvider is built on (already one of its deps).
+signature = "2"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
