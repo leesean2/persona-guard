@@ -330,6 +330,61 @@ async fn high_risk_alert_is_queued_with_the_assessment_and_delivered_once(pool: 
     }
 }
 
+/// A report can be evaluated again (a registry answer arrived later, an admin retried the job).
+/// It must alert when it *reaches* the alert level, not every time it is evaluated at that level.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_re_evaluation_alerts_only_when_the_report_newly_reaches_the_alert_level(pool: PgPool) {
+    let (url, _sink) = spawn_sink(&[]).await;
+    let (st, app) = setup(pool, Some(url)).await;
+
+    // Already CRITICAL on the first evaluation: one alert, and none for the re-evaluation.
+    let risky = file_report(&app, risky_report("@again", "bbbb000011112222")).await;
+    assert!(queue::run_one(&st).await.unwrap());
+    assert_eq!(alerts(&st.pool).await.len(), 1);
+    assert!(queue::enqueue_if_idle(&st.pool, risky).await.unwrap());
+    assert!(
+        !queue::enqueue_if_idle(&st.pool, risky).await.unwrap(),
+        "one waiting re-evaluation per report is enough"
+    );
+    assert!(queue::run_one(&st).await.unwrap());
+    assert_eq!(
+        count_for(
+            &st.pool,
+            "SELECT count(*) FROM assessments WHERE report_id = $1",
+            risky
+        )
+        .await,
+        2,
+        "the report was evaluated twice"
+    );
+    assert_eq!(alerts(&st.pool).await.len(), 1, "but alerted once");
+
+    // LOW at first, CRITICAL after new information: the escalation alerts.
+    let later = file_report(&app, calm_report("@later")).await;
+    assert!(queue::run_one(&st).await.unwrap());
+    assert_eq!(
+        alerts(&st.pool).await.len(),
+        1,
+        "a LOW report does not alert"
+    );
+    let (code, body) = call(
+        &app,
+        Method::POST,
+        "/iocs",
+        &bearer(Uuid::new_v4(), Role::Analyst),
+        Some(json!({ "type": "HANDLE", "value": "@later", "source": "test", "confidence": 90 })),
+    )
+    .await;
+    assert!(code.is_success(), "{code} {body}");
+    assert!(queue::enqueue_if_idle(&st.pool, later).await.unwrap());
+    assert!(queue::run_one(&st).await.unwrap());
+    assert_eq!(
+        alerts(&st.pool).await.len(),
+        2,
+        "reaching CRITICAL later alerts"
+    );
+}
+
 #[sqlx::test(migrations = "./migrations")]
 async fn transient_failures_are_retried_with_backoff_until_delivered(pool: PgPool) {
     let (url, sink) = spawn_sink(&[500, 503, 429]).await;

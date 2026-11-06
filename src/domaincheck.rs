@@ -16,6 +16,7 @@
 //! Only registered domain names leave the process (to IANA's bootstrap host: nothing; to the
 //! registry: the domain). Set `DOMAIN_CHECKS=false` to disable lookups entirely.
 
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -25,8 +26,8 @@ use sqlx::PgPool;
 use tokio::sync::Mutex;
 use url::Url;
 
-use crate::db;
-use crate::detection::{DomainChecks, DomainStatus};
+use crate::detection::{registrable_domain, DomainChecks, DomainStatus};
+use crate::{db, queue, AppState};
 
 pub const DEFAULT_BOOTSTRAP_URL: &str = "https://data.iana.org/rdap/dns.json";
 const BOOTSTRAP_TTL: Duration = Duration::from_secs(24 * 3600);
@@ -145,40 +146,176 @@ pub fn rdap_url(base: &str, domain: &str) -> Option<Url> {
     base.join(&format!("domain/{domain}")).ok()
 }
 
+// ---- where requests may go --------------------------------------------------------------------
+//
+// RDAP service URLs come from IANA's bootstrap file, not from report input, but this process runs
+// inside the organisation's network. A poisoned or spoofed bootstrap entry, a malicious redirect,
+// or a registry host whose DNS points at an internal address (rebinding) must not turn a domain
+// lookup into a request to an internal service (SSRF), e.g. a cloud metadata endpoint. Two layers,
+// both only in the production checker:
+//
+// * [`url_allowed`] for every service URL and every redirect target: https, a domain name (never
+//   an IP literal, never `localhost`), no credentials, default port. The real bootstrap file
+//   passes this completely (590 https services; the two http-only ccTLDs stay `UNKNOWN`).
+// * [`PublicOnlyResolver`]: names resolving to no public address are refused, so a well-formed
+//   domain cannot reach a private, loopback, link-local or otherwise reserved address either.
+
+/// Is `ip` a publicly routable address? Anything private, loopback, link-local (169.254.0.0/16,
+/// the cloud metadata range), shared/CGNAT, documentation, benchmarking, multicast or reserved is
+/// not. IPv4-mapped and NAT64 IPv6 addresses are judged by the IPv4 address they carry.
+pub fn is_public(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => is_public_v4(v4),
+        IpAddr::V6(v6) => {
+            if let Some(v4) = v6.to_ipv4_mapped() {
+                return is_public_v4(v4);
+            }
+            let s = v6.segments();
+            if s[0] == 0x0064 && s[1] == 0xff9b && s[2..6] == [0; 4] {
+                // 64:ff9b::/96 (NAT64) embeds an IPv4 address in the last 32 bits.
+                let [a, b] = s[6].to_be_bytes();
+                let [c, d] = s[7].to_be_bytes();
+                return is_public_v4(Ipv4Addr::new(a, b, c, d));
+            }
+            !(v6.is_unspecified()
+                || v6.is_loopback()
+                || v6.is_multicast()
+                || s[..6] == [0; 6] // ::/96, deprecated IPv4-compatible (includes ::a.b.c.d)
+                || (s[0] & 0xfe00) == 0xfc00 // fc00::/7 unique local
+                || (s[0] & 0xffc0) == 0xfe80 // fe80::/10 link-local
+                || (s[0] == 0x2001 && s[1] == 0x0db8)) // 2001:db8::/32 documentation
+        }
+    }
+}
+
+fn is_public_v4(ip: Ipv4Addr) -> bool {
+    let o = ip.octets();
+    !(ip.is_unspecified()
+        || ip.is_loopback()
+        || ip.is_private()
+        || ip.is_link_local()
+        || ip.is_broadcast()
+        || ip.is_documentation()
+        || ip.is_multicast()
+        || o[0] == 0 // 0.0.0.0/8 "this network"
+        || (o[0] == 100 && (o[1] & 0xc0) == 64) // 100.64.0.0/10 shared address space (CGNAT)
+        || (o[0] == 192 && o[1] == 0 && o[2] == 0) // 192.0.0.0/24 IETF protocol assignments
+        || (o[0] == 198 && (o[1] & 0xfe) == 18) // 198.18.0.0/15 benchmarking
+        || o[0] >= 240) // 240.0.0.0/4 reserved
+}
+
+/// May an RDAP request (or a redirect) go to `url`? `strict` is the production rule; the test
+/// checker only requires http(s) so it can talk to a local fake registry.
+pub fn url_allowed(url: &Url, strict: bool) -> bool {
+    if !strict {
+        return matches!(url.scheme(), "http" | "https");
+    }
+    let host_ok = match url.host() {
+        Some(url::Host::Domain(d)) => {
+            let d = d.trim_end_matches('.');
+            d.contains('.') && d != "localhost" && !d.ends_with(".localhost")
+        }
+        _ => false, // IP literals never go through the resolver check, so they are refused
+    };
+    url.scheme() == "https"
+        && host_ok
+        && url.username().is_empty()
+        && url.password().is_none()
+        && url.port().is_none() // `url` reports None for the scheme's default port
+}
+
+/// Marker the resolver puts in its error, so the stored reason says what happened.
+const NON_PUBLIC: &str = "resolves to no public address";
+
+/// System DNS resolution with every non-public address removed (see [`is_public`]).
+struct PublicOnlyResolver;
+
+/// The error type `reqwest::dns::Resolving` carries.
+type ResolveError = Box<dyn std::error::Error + Send + Sync>;
+
+async fn resolve_public(host: String) -> Result<reqwest::dns::Addrs, ResolveError> {
+    let public: Vec<SocketAddr> = tokio::net::lookup_host((host.as_str(), 0))
+        .await?
+        .filter(|a| is_public(a.ip()))
+        .collect();
+    if public.is_empty() {
+        return Err(format!("{host} {NON_PUBLIC}").into());
+    }
+    Ok(Box::new(public.into_iter()))
+}
+
+impl reqwest::dns::Resolve for PublicOnlyResolver {
+    fn resolve(&self, name: reqwest::dns::Name) -> reqwest::dns::Resolving {
+        Box::pin(resolve_public(name.as_str().to_owned()))
+    }
+}
+
+/// A short, stable reason for a failed request (stored in `domain_checks.error`).
+fn describe(e: &reqwest::Error) -> String {
+    let mut source: Option<&(dyn std::error::Error + 'static)> = Some(e);
+    while let Some(s) = source {
+        if s.to_string().contains(NON_PUBLIC) {
+            return format!("refused: registry host {NON_PUBLIC}");
+        }
+        source = s.source();
+    }
+    if e.is_redirect() {
+        "refused redirect".to_string()
+    } else if e.is_timeout() {
+        "timeout".to_string()
+    } else if e.is_connect() {
+        "connection failed".to_string()
+    } else {
+        "request failed".to_string()
+    }
+}
+
 pub struct Checker {
     http: reqwest::Client,
     bootstrap_url: String,
-    https_only: bool,
+    /// Production rules: https only, [`url_allowed`] and [`PublicOnlyResolver`].
+    strict: bool,
     bootstrap: Mutex<Option<(Instant, Arc<Bootstrap>)>>,
 }
 
 impl Checker {
-    /// Production checker: https only, short timeout, at most 3 redirects.
+    /// Production checker: https only, public addresses only, short timeout, at most 3
+    /// redirects, each one checked like the service URL.
     pub fn new(bootstrap_url: impl Into<String>) -> Self {
         Self::build(bootstrap_url.into(), true)
     }
 
-    /// Allows plain http, for tests against a local fake registry.
+    /// Allows plain http and local addresses, for tests against a local fake registry.
     pub fn insecure_for_tests(bootstrap_url: impl Into<String>) -> Self {
         Self::build(bootstrap_url.into(), false)
     }
 
-    fn build(bootstrap_url: String, https_only: bool) -> Self {
-        let http = reqwest::Client::builder()
+    fn build(bootstrap_url: String, strict: bool) -> Self {
+        let redirects = reqwest::redirect::Policy::custom(move |attempt| {
+            if attempt.previous().len() >= 3 {
+                attempt.error("too many redirects")
+            } else if !url_allowed(attempt.url(), strict) {
+                attempt.error("redirect target refused")
+            } else {
+                attempt.follow()
+            }
+        });
+        let mut builder = reqwest::Client::builder()
             .connect_timeout(CONNECT_TIMEOUT)
             .timeout(TIMEOUT)
             // Lookups are rare, and some registries (Verisign among them) drop idle connections
             // without a TLS close_notify, which makes a reused pooled connection fail at once.
             .pool_max_idle_per_host(0)
-            .redirect(reqwest::redirect::Policy::limited(3))
-            .https_only(https_only)
-            .user_agent("persona-guard (RDAP domain check)")
-            .build()
-            .expect("static reqwest configuration");
+            .redirect(redirects)
+            .https_only(strict)
+            .user_agent("persona-guard (RDAP domain check)");
+        if strict {
+            builder = builder.dns_resolver(Arc::new(PublicOnlyResolver));
+        }
         Self {
-            http,
+            http: builder.build().expect("static reqwest configuration"),
             bootstrap_url,
-            https_only,
+            strict,
             bootstrap: Mutex::new(None),
         }
     }
@@ -206,15 +343,7 @@ impl Checker {
             )
             .send()
             .await
-            .map_err(|e| {
-                if e.is_timeout() {
-                    "timeout".to_string()
-                } else if e.is_connect() {
-                    "connection failed".to_string()
-                } else {
-                    "request failed".to_string()
-                }
-            })?;
+            .map_err(|e| describe(&e))?;
         let status = resp.status().as_u16();
         if status != 200 {
             return Ok((status, None));
@@ -250,12 +379,16 @@ impl Checker {
             Err(e) => return Lookup::Unknown(e),
         };
         let tld = domain.rsplit('.').next().unwrap_or("");
-        let Some(base) = bootstrap.base_for(domain, self.https_only) else {
+        let Some(base) = bootstrap.base_for(domain, self.strict) else {
             return Lookup::Unknown(format!("no RDAP service for .{tld}"));
         };
         let Some(url) = rdap_url(base, domain) else {
             return Lookup::Unknown("not a registered domain name".into());
         };
+        if !url_allowed(&url, self.strict) {
+            tracing::warn!(%url, "refusing RDAP service url from the bootstrap file");
+            return Lookup::Unknown(format!("refused RDAP service url for .{tld}"));
+        }
         match self.get_json(url.as_str()).await {
             Ok((200, Some(v))) => Lookup::Registered(registration_date(&v)),
             Ok((404, _)) => Lookup::NotFound,
@@ -283,29 +416,100 @@ pub async fn checks_for(
         if previous.is_some_and(|c| now - c.checked_at < fresh_for(c.status)) {
             continue;
         }
-        match checker.lookup(d).await {
-            Lookup::Unknown(e) if previous.is_some_and(|c| c.status != DomainStatus::Unknown) => {
-                tracing::warn!(domain = %d, error = %e, "domain lookup failed; keeping the previous answer");
-            }
-            result => {
-                if let Lookup::Unknown(e) = &result {
-                    tracing::info!(domain = %d, error = %e, "domain lookup undecided");
-                }
-                let (registered_at, error) = match &result {
-                    Lookup::Registered(at) => (*at, None),
-                    Lookup::NotFound => (None, None),
-                    Lookup::Unknown(e) => (None, Some(e.as_str())),
-                };
-                db::upsert_domain_check(pool, d, result.status(), registered_at, error).await?;
-                changed = true;
-            }
-        }
+        let kept_previous = previous.is_some_and(|c| c.status != DomainStatus::Unknown);
+        store(pool, d, &checker.lookup(d).await, kept_previous).await?;
+        changed = true;
     }
     if changed {
         db::load_domain_checks(pool, domains).await
     } else {
         Ok(stored)
     }
+}
+
+/// Writes one lookup result. A failed lookup never replaces a known answer
+/// (`keep_known`); it is still recorded as the domain's last failure, so outages show up in
+/// `/stats/queue` instead of only as answers quietly getting older.
+async fn store(
+    pool: &PgPool,
+    domain: &str,
+    result: &Lookup,
+    keep_known: bool,
+) -> Result<(), sqlx::Error> {
+    match result {
+        Lookup::Unknown(e) if keep_known => {
+            tracing::warn!(%domain, error = %e, "domain lookup failed; keeping the previous answer");
+            db::record_domain_check_failure(pool, domain, e).await
+        }
+        _ => {
+            if let Lookup::Unknown(e) = result {
+                tracing::info!(%domain, error = %e, "domain lookup undecided");
+            }
+            let (registered_at, error) = match result {
+                Lookup::Registered(at) => (*at, None),
+                Lookup::NotFound => (None, None),
+                Lookup::Unknown(e) => (None, Some(e.as_str())),
+            };
+            db::upsert_domain_check(pool, domain, result.status(), registered_at, error).await
+        }
+    }
+}
+
+/// How many undecided domains one sweep asks about at most.
+const RECHECK_BATCH: i64 = 50;
+
+/// Asks again about domains whose last answer was `UNKNOWN` (registry down, timeout, ...) and,
+/// for each one that is now decided, queues a re-evaluation of every report that names it.
+///
+/// Without this, a report evaluated during a registry outage would keep an assessment without
+/// the registry facts until an analyst happened to re-assess it. Re-evaluations go through the
+/// normal queue, so they are durable and alert only if the report newly reaches the alert level.
+/// Returns the number of re-evaluations queued.
+pub async fn recheck_undecided(pool: &PgPool, checker: &Checker) -> Result<usize, sqlx::Error> {
+    let due = fresh_for(DomainStatus::Unknown).num_seconds();
+    let domains = db::claim_undecided_domains(pool, due, RECHECK_BATCH).await?;
+    let mut queued = 0;
+    for d in domains {
+        let result = checker.lookup(&d).await;
+        store(pool, &d, &result, false).await?;
+        if result.status() == DomainStatus::Unknown {
+            continue;
+        }
+        for (report_id, sender, claimed) in db::reports_naming_domain(pool, &d).await? {
+            let names_it = [sender, claimed]
+                .iter()
+                .flatten()
+                .any(|x| registrable_domain(x).as_deref() == Some(d.as_str()));
+            if names_it && queue::enqueue_if_idle(pool, report_id).await? {
+                queued += 1;
+            }
+        }
+        tracing::info!(domain = %d, status = result.status().as_str(), "undecided domain is now decided");
+    }
+    Ok(queued)
+}
+
+/// Runs [`recheck_undecided`] every 15 minutes and wakes the evaluation workers when it queued
+/// something. Several instances may run it at once: claiming moves `checked_at`, so each domain
+/// is asked about by one of them.
+pub fn spawn_rechecks(st: AppState) {
+    let Some(checker) = st.domain_checker.clone() else {
+        return;
+    };
+    tokio::spawn(async move {
+        let mut tick = tokio::time::interval(Duration::from_secs(15 * 60));
+        loop {
+            tick.tick().await;
+            match recheck_undecided(&st.pool, &checker).await {
+                Ok(0) => {}
+                Ok(n) => {
+                    tracing::info!(reports = n, "queued re-evaluations after registry answers");
+                    st.queue_wake.notify_one();
+                }
+                Err(e) => tracing::error!(error = ?e, "undecided domain recheck failed"),
+            }
+        }
+    });
 }
 
 #[cfg(test)]
@@ -379,6 +583,105 @@ mod tests {
         assert_eq!(r, Lookup::NotFound);
         let kr = c.lookup("naver.co.kr").await;
         println!("naver.co.kr: {kr:?}");
+    }
+
+    #[test]
+    fn only_publicly_routable_addresses_count_as_public() {
+        let refused = [
+            "0.0.0.0",
+            "0.1.2.3",
+            "10.0.0.1",
+            "127.0.0.1",
+            "100.64.0.1",
+            "100.127.255.254",
+            "169.254.169.254", // cloud metadata
+            "172.16.0.1",
+            "172.31.255.255",
+            "192.0.0.8",
+            "192.0.2.1",
+            "192.168.1.1",
+            "198.18.0.1",
+            "198.19.255.255",
+            "198.51.100.7",
+            "203.0.113.9",
+            "224.0.0.1",
+            "240.0.0.1",
+            "255.255.255.255",
+            "::",
+            "::1",
+            "fe80::1",
+            "fc00::1",
+            "fd12:3456::1",
+            "ff02::1",
+            "2001:db8::1",
+            "::ffff:10.0.0.1",
+            "::ffff:169.254.169.254",
+            "::127.0.0.1",
+            "64:ff9b::a00:1", // NAT64 wrapping 10.0.0.1
+        ];
+        for ip in refused {
+            assert!(!is_public(ip.parse().unwrap()), "{ip} must be refused");
+        }
+        let allowed = [
+            "8.8.8.8",
+            "1.1.1.1",
+            "172.32.0.1",
+            "100.128.0.1",
+            "192.0.1.1",
+            "198.20.0.1",
+            "104.18.24.232",
+            "2001:4860:4860::8888",
+            "2606:4700::6810:18e8",
+            "::ffff:8.8.8.8",
+            "64:ff9b::808:808", // NAT64 wrapping 8.8.8.8
+        ];
+        for ip in allowed {
+            assert!(is_public(ip.parse().unwrap()), "{ip} must be allowed");
+        }
+    }
+
+    #[test]
+    fn service_and_redirect_urls_must_be_plain_https_domains() {
+        let ok = |u: &str| url_allowed(&Url::parse(u).unwrap(), true);
+        assert!(ok("https://rdap.verisign.com/com/v1/"));
+        assert!(ok("https://rdap.example:443/")); // default port is fine
+        for bad in [
+            "http://rdap.example/",
+            "https://10.0.0.1/",
+            "https://169.254.169.254/latest/meta-data/",
+            "https://[::1]/",
+            "https://localhost/",
+            "https://rdap.localhost/",
+            "https://intranet/",
+            "https://user:pw@rdap.example/",
+            "https://rdap.example:8443/",
+            "ftp://rdap.example/",
+        ] {
+            assert!(!ok(bad), "{bad} must be refused");
+        }
+        // the test checker is lenient on purpose (local fake registry over http)
+        assert!(url_allowed(
+            &Url::parse("http://127.0.0.1:9/x").unwrap(),
+            false
+        ));
+    }
+
+    #[tokio::test]
+    async fn the_production_checker_never_connects_to_a_local_address() {
+        // `localhost` resolves locally, so this needs no network: the resolver must refuse it,
+        // whatever port or path, before any connection is attempted.
+        assert!(resolve_public("localhost".into())
+            .await
+            .err()
+            .is_some_and(|e| e.to_string().contains(NON_PUBLIC)));
+
+        let checker = Checker::new("https://localhost/rdap/dns.json");
+        match checker.lookup("acme.com").await {
+            Lookup::Unknown(reason) => {
+                assert!(reason.contains("refused"), "unexpected reason: {reason}")
+            }
+            other => panic!("must not decide anything from a local address: {other:?}"),
+        }
     }
 
     #[test]

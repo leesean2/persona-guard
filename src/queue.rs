@@ -19,7 +19,7 @@ use serde_json::json;
 use sqlx::{PgExecutor, PgPool, Row};
 use uuid::Uuid;
 
-use crate::{cluster, db, detection::Engine, notify, replay, AppState};
+use crate::{cluster, db, detection::Engine, domain::RiskLevel, notify, replay, AppState};
 
 /// A `RUNNING` job untouched for this long is assumed to belong to a dead worker.
 pub const STALE_AFTER_SECS: f64 = 300.0;
@@ -70,6 +70,22 @@ pub async fn enqueue(e: impl PgExecutor<'_>, report_id: Uuid) -> Result<Uuid, sq
         .bind(report_id)
         .fetch_one(e)
         .await
+}
+
+/// Queues a re-evaluation unless one is already waiting or running for the report.
+/// Returns whether a job was added.
+pub async fn enqueue_if_idle(e: impl PgExecutor<'_>, report_id: Uuid) -> Result<bool, sqlx::Error> {
+    let added = sqlx::query(
+        "INSERT INTO evaluation_jobs (report_id)
+         SELECT $1 WHERE NOT EXISTS (
+             SELECT 1 FROM evaluation_jobs
+             WHERE report_id = $1 AND status IN ('PENDING', 'RUNNING'))",
+    )
+    .bind(report_id)
+    .execute(e)
+    .await?
+    .rows_affected();
+    Ok(added > 0)
 }
 
 struct Claimed {
@@ -150,6 +166,20 @@ async fn process(st: &AppState, job: &Claimed) -> anyhow::Result<()> {
     let eval = replay::evaluate(&engine, &inputs, &iocs, reuse);
 
     let mut tx = st.pool.begin().await?;
+    // A report can be evaluated more than once (a registry answer arrived later, an admin retried
+    // the job). Alert only when it *reaches* the alert level: if the previous assessment already
+    // alerted, the analysts know, and a second webhook for the same report is noise. Read before
+    // the new assessment is inserted, in the same transaction.
+    let previous_level: Option<String> = sqlx::query_scalar(
+        "SELECT level::text FROM assessments WHERE report_id = $1 ORDER BY created_at DESC LIMIT 1",
+    )
+    .bind(job.report_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let already_alerted = previous_level
+        .as_deref()
+        .and_then(RiskLevel::parse)
+        .is_some_and(notify::should_alert);
     let assessment_id = db::persist_assessment(
         &mut tx,
         &rules,
@@ -179,7 +209,7 @@ async fn process(st: &AppState, job: &Claimed) -> anyhow::Result<()> {
     }
     // The alert is part of the result: queued in the same transaction, so it exists exactly when
     // the assessment does (see `notify`). Without a webhook there is nothing to queue.
-    let alert = notify::should_alert(eval.level);
+    let alert = notify::should_alert(eval.level) && !already_alerted;
     if alert && st.webhook_url.is_some() {
         let case_id: Option<Uuid> = sqlx::query_scalar("SELECT id FROM cases WHERE report_id = $1")
             .bind(job.report_id)
