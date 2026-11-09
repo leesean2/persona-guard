@@ -13,7 +13,7 @@ use uuid::Uuid;
 use crate::{
     db::{self, StoredReport},
     detection::{
-        identity_domains, ContextMessage, DomainChecks, Engine, Evaluation, IocSet, RuleConfig,
+        lookup_domains, ContextMessage, DomainChecks, Engine, Evaluation, IocSet, RuleConfig,
         RuleContext,
     },
     domain::{extract_urls, RiskLevel, SnapshotInput},
@@ -28,20 +28,18 @@ pub struct Inputs {
     pub messages: Vec<ContextMessage>,
     pub image_seen: bool,
     pub hashes: Vec<i64>,
-    /// Stored registry answers for the identity domains. `load_inputs` only reads the cache;
-    /// [`refresh_domain_checks`] asks the registry first.
+    /// Stored registry answers for the identity and link domains. `load_inputs` only reads the
+    /// cache; [`refresh_domain_checks`] asks the registry first.
     pub domain_checks: DomainChecks,
 }
 
-/// Registered domains of the identity claims in `snapshot` that a registry lookup is worth.
-pub fn identity_domain_names(snapshot: &SnapshotInput) -> Vec<String> {
-    identity_domains(snapshot)
-        .into_iter()
-        .map(|(d, _)| d)
-        .collect()
+/// Registered domains a registry lookup is worth: the identity claims in `snapshot`, then the
+/// domains of `urls` (see [`crate::detection::link_domains`]).
+pub fn domain_names(snapshot: &SnapshotInput, urls: &[String]) -> Vec<String> {
+    lookup_domains(snapshot, urls)
 }
 
-/// Looks up identity domains without a fresh stored answer (when lookups are enabled) and puts
+/// Looks up identity and link domains without a fresh stored answer (when lookups are enabled) and puts
 /// the answers into `inputs`. Used where a new assessment is stored; rule simulation does not
 /// call it and works from the cache only.
 pub async fn refresh_domain_checks(
@@ -49,7 +47,7 @@ pub async fn refresh_domain_checks(
     checker: Option<&domaincheck::Checker>,
     inputs: &mut Inputs,
 ) -> Result<(), sqlx::Error> {
-    let names = identity_domain_names(&inputs.snapshot);
+    let names = domain_names(&inputs.snapshot, &inputs.urls);
     inputs.domain_checks = domaincheck::checks_for(pool, checker, &names).await?;
     Ok(())
 }
@@ -75,7 +73,7 @@ pub async fn load_inputs(pool: &PgPool, report_id: Uuid) -> Result<Option<Inputs
         Some(h) => db::image_hash_seen_elsewhere(pool, h, stored.account_id).await?,
         None => false,
     };
-    let domain_checks = db::load_domain_checks(pool, &identity_domain_names(&snapshot)).await?;
+    let domain_checks = db::load_domain_checks(pool, &domain_names(&snapshot, &urls)).await?;
     Ok(Some(Inputs {
         messages: db::load_messages(pool, report_id).await?,
         hashes: db::inbound_hashes(pool, report_id).await?,

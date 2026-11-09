@@ -33,8 +33,14 @@ pub struct AppState {
     /// Company SSO (OIDC, RS256/ES256 via JWKS); `None` = only HS256 tokens are accepted.
     pub oidc: Option<std::sync::Arc<oidc::Oidc>>,
     pub retention_days: i64,
-    /// Slack-compatible incoming webhook for HIGH/CRITICAL alerts; `None` disables alerts.
+    /// Slack-compatible incoming webhook for alerts; `None` disables alerts.
     pub webhook_url: Option<String>,
+    /// Lowest risk level that triggers an alert (`ALERT_MIN_LEVEL`, default HIGH).
+    pub alert_min_level: domain::RiskLevel,
+    /// How much an alert explains (`ALERT_DETAIL`, default `reasons`).
+    pub alert_detail: notify::AlertDetail,
+    /// Which closed cases announce their verdict (`ALERT_VERDICT`, default `alerted`).
+    pub alert_verdict: notify::VerdictAlerts,
     pub http: reqwest::Client,
     /// Wakes idle evaluation workers right after a job is enqueued (they also poll).
     pub queue_wake: std::sync::Arc<tokio::sync::Notify>,

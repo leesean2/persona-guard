@@ -12,6 +12,12 @@ pub struct Config {
     pub bind_addr: String,
     pub retention_days: i64,
     pub webhook_url: Option<String>,
+    /// Lowest risk level that triggers a webhook alert (`ALERT_MIN_LEVEL`, default HIGH).
+    pub alert_min_level: crate::domain::RiskLevel,
+    /// How much an alert explains (`ALERT_DETAIL`: minimal | reasons | full, default reasons).
+    pub alert_detail: crate::notify::AlertDetail,
+    /// Which closed cases announce their verdict (`ALERT_VERDICT`: all | alerted | off, default alerted).
+    pub alert_verdict: crate::notify::VerdictAlerts,
     /// Evaluation workers started in this process. 0 = only enqueue (workers run elsewhere).
     pub eval_workers: usize,
     /// Create `users` rows from SSO tokens on first request (default on).
@@ -22,6 +28,9 @@ pub struct Config {
     pub domain_checks: bool,
     /// IANA RDAP bootstrap file (https only).
     pub rdap_bootstrap_url: String,
+    /// An internal RDAP relay (`RDAP_RELAY_URL`) for networks without internet access: lookups
+    /// go only to this one configured host, which asks the registries (see `domaincheck`).
+    pub rdap_relay_url: Option<String>,
 }
 
 impl Config {
@@ -47,6 +56,23 @@ impl Config {
                 anyhow::bail!("ALERT_WEBHOOK_URL must be an http(s) url");
             }
         }
+        let alert_min_level = match std::env::var("ALERT_MIN_LEVEL") {
+            Ok(v) if !v.trim().is_empty() => {
+                crate::domain::RiskLevel::parse(&v.trim().to_ascii_uppercase())
+                    .context("ALERT_MIN_LEVEL must be one of LOW, MEDIUM, HIGH, CRITICAL")?
+            }
+            _ => crate::notify::DEFAULT_ALERT_MIN_LEVEL,
+        };
+        let alert_detail = match std::env::var("ALERT_DETAIL") {
+            Ok(v) if !v.trim().is_empty() => crate::notify::AlertDetail::parse(&v)
+                .context("ALERT_DETAIL must be one of minimal, reasons, full")?,
+            _ => crate::notify::AlertDetail::default(),
+        };
+        let alert_verdict = match std::env::var("ALERT_VERDICT") {
+            Ok(v) if !v.trim().is_empty() => crate::notify::VerdictAlerts::parse(&v)
+                .context("ALERT_VERDICT must be one of all, alerted, off")?,
+            _ => crate::notify::VerdictAlerts::default(),
+        };
         let eval_workers = match std::env::var("EVAL_WORKERS") {
             Ok(v) => v
                 .trim()
@@ -88,13 +114,27 @@ impl Config {
         if !rdap_bootstrap_url.starts_with("https://") {
             anyhow::bail!("RDAP_BOOTSTRAP_URL must be an https url");
         }
+        let rdap_relay_url = match std::env::var("RDAP_RELAY_URL") {
+            Ok(v) if !v.trim().is_empty() => {
+                let v = v.trim().to_string();
+                crate::domaincheck::relay_url_ok(&v).context(
+                    "RDAP_RELAY_URL must be an http(s) url with a host and no credentials, query or fragment",
+                )?;
+                Some(v)
+            }
+            _ => None,
+        };
         Ok(Self {
             domain_checks,
             rdap_bootstrap_url,
+            rdap_relay_url,
             auto_provision,
             user_sync_ttl_secs,
             eval_workers,
             webhook_url,
+            alert_min_level,
+            alert_detail,
+            alert_verdict,
             database_url: std::env::var("DATABASE_URL").context("DATABASE_URL is required")?,
             jwt_secret,
             oidc,

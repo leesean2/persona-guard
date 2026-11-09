@@ -15,6 +15,14 @@
 //!
 //! Only registered domain names leave the process (to IANA's bootstrap host: nothing; to the
 //! registry: the domain). Set `DOMAIN_CHECKS=false` to disable lookups entirely.
+//!
+//! **Relay mode** (`RDAP_RELAY_URL`), for a deployment whose network has no internet access: every
+//! lookup is `GET <relay>/domain/<domain>` to that one configured host, which does the bootstrap,
+//! the https-only and public-address checks, and the registry request (see
+//! `scripts/onprem-rdap-relay.py`). It answers like a registry: 200 with the RDAP domain object,
+//! 404 for a domain that does not exist, anything else is undecided. The relay host is trusted
+//! because an administrator configured it, so http and an internal address are allowed for it,
+//! and only for it: redirects are never followed and nothing from a report can change the host.
 
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::Arc;
@@ -26,7 +34,10 @@ use sqlx::PgPool;
 use tokio::sync::Mutex;
 use url::Url;
 
-use crate::detection::{registrable_domain, DomainChecks, DomainStatus};
+use uuid::Uuid;
+
+use crate::detection::{host_of, registrable_domain, DomainChecks, DomainStatus};
+use crate::domain::extract_urls;
 use crate::{db, queue, AppState};
 
 pub const DEFAULT_BOOTSTRAP_URL: &str = "https://data.iana.org/rdap/dns.json";
@@ -270,12 +281,26 @@ fn describe(e: &reqwest::Error) -> String {
     }
 }
 
+/// Is `url` acceptable as `RDAP_RELAY_URL`? http(s), a host, no credentials, query or fragment.
+pub fn relay_url_ok(url: &str) -> Option<()> {
+    let u = Url::parse(url).ok()?;
+    (matches!(u.scheme(), "http" | "https")
+        && u.host().is_some()
+        && u.username().is_empty()
+        && u.password().is_none()
+        && u.query().is_none()
+        && u.fragment().is_none())
+    .then_some(())
+}
+
 pub struct Checker {
     http: reqwest::Client,
     bootstrap_url: String,
     /// Production rules: https only, [`url_allowed`] and [`PublicOnlyResolver`].
     strict: bool,
     bootstrap: Mutex<Option<(Instant, Arc<Bootstrap>)>>,
+    /// Relay mode: the configured relay base url, the only host ever contacted.
+    relay: Option<String>,
 }
 
 impl Checker {
@@ -288,6 +313,26 @@ impl Checker {
     /// Allows plain http and local addresses, for tests against a local fake registry.
     pub fn insecure_for_tests(bootstrap_url: impl Into<String>) -> Self {
         Self::build(bootstrap_url.into(), false)
+    }
+
+    /// Relay mode (see the module docs): only `relay_url` is contacted, redirects are refused.
+    pub fn via_relay(relay_url: impl Into<String>) -> Self {
+        let http = reqwest::Client::builder()
+            .connect_timeout(CONNECT_TIMEOUT)
+            // the relay may retry a slow registry once, so allow it a little more than one try
+            .timeout(TIMEOUT * 2 + Duration::from_secs(2))
+            .pool_max_idle_per_host(0)
+            .redirect(reqwest::redirect::Policy::none())
+            .user_agent("persona-guard (RDAP domain check via relay)")
+            .build()
+            .expect("static reqwest configuration");
+        Self {
+            http,
+            bootstrap_url: String::new(),
+            strict: false,
+            bootstrap: Mutex::new(None),
+            relay: Some(relay_url.into()),
+        }
     }
 
     fn build(bootstrap_url: String, strict: bool) -> Self {
@@ -317,6 +362,7 @@ impl Checker {
             bootstrap_url,
             strict,
             bootstrap: Mutex::new(None),
+            relay: None,
         }
     }
 
@@ -374,6 +420,18 @@ impl Checker {
 
     /// Asks the registry about one registered domain (ASCII, e.g. `acme.co.kr`).
     pub async fn lookup(&self, domain: &str) -> Lookup {
+        if let Some(relay) = &self.relay {
+            let Some(url) = rdap_url(relay, domain) else {
+                return Lookup::Unknown("not a registered domain name".into());
+            };
+            // No retry here: the relay already retries the registry once.
+            return match self.get_json_once(url.as_str()).await {
+                Ok((200, Some(v))) => Lookup::Registered(registration_date(&v)),
+                Ok((404, _)) => Lookup::NotFound,
+                Ok((code, _)) => Lookup::Unknown(format!("relay http {code}")),
+                Err(e) => Lookup::Unknown(format!("relay: {e}")),
+            };
+        }
         let bootstrap = match self.bootstrap().await {
             Ok(b) => b,
             Err(e) => return Lookup::Unknown(e),
@@ -475,12 +533,28 @@ pub async fn recheck_undecided(pool: &PgPool, checker: &Checker) -> Result<usize
         if result.status() == DomainStatus::Unknown {
             continue;
         }
+        let mut affected: Vec<Uuid> = Vec::new();
         for (report_id, sender, claimed) in db::reports_naming_domain(pool, &d).await? {
             let names_it = [sender, claimed]
                 .iter()
                 .flatten()
                 .any(|x| registrable_domain(x).as_deref() == Some(d.as_str()));
-            if names_it && queue::enqueue_if_idle(pool, report_id).await? {
+            if names_it {
+                affected.push(report_id);
+            }
+        }
+        for (report_id, texts) in db::reports_linking_domain(pool, &d).await? {
+            let links_it = texts
+                .iter()
+                .flat_map(|t| extract_urls(t).into_iter().chain([t.clone()]))
+                .filter_map(|u| host_of(&u))
+                .any(|h| registrable_domain(&h).as_deref() == Some(d.as_str()));
+            if links_it && !affected.contains(&report_id) {
+                affected.push(report_id);
+            }
+        }
+        for report_id in affected {
+            if queue::enqueue_if_idle(pool, report_id).await? {
                 queued += 1;
             }
         }
@@ -681,6 +755,66 @@ mod tests {
                 assert!(reason.contains("refused"), "unexpected reason: {reason}")
             }
             other => panic!("must not decide anything from a local address: {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn relay_mode_asks_only_the_relay_and_maps_its_answers() {
+        use axum::{extract::Path, http::StatusCode, response::IntoResponse, routing::get, Json};
+
+        let app = axum::Router::new().route(
+            "/rdap/domain/{domain}",
+            get(|Path(d): Path<String>| async move {
+                match d.as_str() {
+                    "old.com" => Json(json!({ "objectClassName": "domain",
+                        "events": [{ "eventAction": "registration",
+                                     "eventDate": "2000-01-02T00:00:00Z" }] }))
+                    .into_response(),
+                    "gone.com" => StatusCode::NOT_FOUND.into_response(),
+                    // a relay must never be able to send the app elsewhere
+                    "moved.com" => {
+                        (StatusCode::FOUND, [("location", "/rdap/domain/old.com")]).into_response()
+                    }
+                    _ => StatusCode::BAD_GATEWAY.into_response(),
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}/rdap", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+        let c = Checker::via_relay(base);
+        let at = DateTime::parse_from_rfc3339("2000-01-02T00:00:00Z").unwrap();
+        assert_eq!(
+            c.lookup("old.com").await,
+            Lookup::Registered(Some(at.with_timezone(&Utc)))
+        );
+        assert_eq!(c.lookup("gone.com").await, Lookup::NotFound);
+        assert_eq!(
+            c.lookup("down.com").await,
+            Lookup::Unknown("relay http 502".into())
+        );
+        assert_eq!(
+            c.lookup("moved.com").await,
+            Lookup::Unknown("relay http 302".into())
+        );
+        // report input never shapes the request beyond a domain name
+        assert!(matches!(c.lookup("../admin").await, Lookup::Unknown(_)));
+    }
+
+    #[test]
+    fn relay_url_must_be_a_plain_http_url() {
+        for ok in ["http://rdap-relay:8080", "https://relay.internal/rdap/"] {
+            assert!(relay_url_ok(ok).is_some(), "{ok}");
+        }
+        for bad in [
+            "rdap-relay:8080",
+            "ftp://relay/",
+            "http://user:pw@relay/",
+            "http://relay/?x=1",
+            "http://relay/#f",
+        ] {
+            assert!(relay_url_ok(bad).is_none(), "{bad}");
         }
     }
 

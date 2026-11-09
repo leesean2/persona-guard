@@ -10,11 +10,13 @@ use serde_json::{json, Value};
 use sqlx::Row;
 use uuid::Uuid;
 
-use crate::{auth::Auth, db, domain::Role, error::AppError, queue::JobStatus, AppState};
+use crate::{auth::Auth, db, domain::Role, error::AppError, notify, queue::JobStatus, AppState};
 
 #[derive(Deserialize)]
 pub struct ListParams {
     status: Option<String>,
+    /// `ASSESSMENT` (report reached the alert level) or `VERDICT` (analyst closed the case).
+    kind: Option<String>,
     limit: Option<i64>,
 }
 
@@ -31,13 +33,21 @@ pub async fn list(
     {
         return Err(AppError::bad_request("unknown status"));
     }
+    if p.kind
+        .as_deref()
+        .is_some_and(|k| ![notify::KIND_ASSESSMENT, notify::KIND_VERDICT].contains(&k))
+    {
+        return Err(AppError::bad_request("kind must be ASSESSMENT or VERDICT"));
+    }
     let rows = sqlx::query(
-        "SELECT id, report_id, status, attempts, max_attempts, run_after, last_error, last_status,
+        "SELECT id, report_id, kind, status, attempts, max_attempts, run_after, last_error, last_status,
                 created_at, finished_at
-         FROM alert_deliveries WHERE ($1::text IS NULL OR status = $1)
-         ORDER BY created_at DESC LIMIT $2",
+         FROM alert_deliveries
+         WHERE ($1::text IS NULL OR status = $1) AND ($2::text IS NULL OR kind = $2)
+         ORDER BY created_at DESC LIMIT $3",
     )
     .bind(p.status)
+    .bind(p.kind)
     .bind(p.limit.unwrap_or(50).clamp(1, 200))
     .fetch_all(&st.pool)
     .await?;
@@ -47,6 +57,7 @@ pub async fn list(
             Ok(json!({
                 "id": r.try_get::<Uuid, _>("id")?,
                 "report_id": r.try_get::<Uuid, _>("report_id")?,
+                "kind": r.try_get::<String, _>("kind")?,
                 "status": r.try_get::<String, _>("status")?,
                 "attempts": r.try_get::<i32, _>("attempts")?,
                 "max_attempts": r.try_get::<i32, _>("max_attempts")?,

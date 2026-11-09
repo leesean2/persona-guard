@@ -45,6 +45,16 @@ text_enum!(RequestType {
     LinkClick => "LINK_CLICK",
     ChannelMove => "CHANNEL_MOVE",
     VideoCallAvoid => "VIDEO_CALL_AVOID",
+    // Call context (migration 0011). A real meeting platform can carry a fake participant, so
+    // what matters is what was *asked* on the call, not how convincing the face looked.
+    // Asked to allow remote control or install a remote-access tool (AnyDesk, TeamViewer, ...).
+    RemoteControl => "REMOTE_CONTROL",
+    // Asked to share the screen. Routine in live-coding interviews: recorded, not scored alone.
+    ScreenShare => "SCREEN_SHARE",
+    // The other requests in this report were made during a video call (or right after it).
+    DuringCall => "DURING_CALL",
+    // Pushed into a call without notice or with urgency ("jump on a call now").
+    UnscheduledCall => "UNSCHEDULED_CALL",
     Other => "OTHER",
 });
 

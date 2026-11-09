@@ -81,6 +81,9 @@ async fn main() -> anyhow::Result<()> {
         oidc,
         retention_days: cfg.retention_days,
         webhook_url: cfg.webhook_url,
+        alert_min_level: cfg.alert_min_level,
+        alert_detail: cfg.alert_detail,
+        alert_verdict: cfg.alert_verdict,
         http: persona_guard::notify::http_client(),
         queue_wake: Default::default(),
         provisioning: persona_guard::provision::Provisioning::new(
@@ -88,13 +91,16 @@ async fn main() -> anyhow::Result<()> {
             Duration::from_secs(cfg.user_sync_ttl_secs),
         ),
         domain_checker: cfg.domain_checks.then(|| {
-            std::sync::Arc::new(persona_guard::domaincheck::Checker::new(
-                cfg.rdap_bootstrap_url.clone(),
-            ))
+            std::sync::Arc::new(match &cfg.rdap_relay_url {
+                Some(relay) => persona_guard::domaincheck::Checker::via_relay(relay.clone()),
+                None => persona_guard::domaincheck::Checker::new(cfg.rdap_bootstrap_url.clone()),
+            })
         }),
     };
     if state.domain_checker.is_none() {
         tracing::info!("DOMAIN_CHECKS=false: registry lookups disabled, stored answers only");
+    } else if let Some(relay) = &cfg.rdap_relay_url {
+        tracing::info!(%relay, "registry lookups go through the RDAP relay");
     }
     let (stop_tx, stop_rx) = tokio::sync::watch::channel(false);
     let mut workers =

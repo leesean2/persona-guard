@@ -584,6 +584,33 @@ pub async fn claim_undecided_domains(
     .await
 }
 
+/// Reports with a link whose text contains `domain` (summary, explicit urls, message urls):
+/// `(report_id, candidate urls)`. A substring match over-selects (`acme.com` is inside
+/// `notacme.com`); the caller confirms the registered domain of each url.
+pub async fn reports_linking_domain(
+    e: impl PgExecutor<'_>,
+    domain: &str,
+) -> Result<Vec<(Uuid, Vec<String>)>, sqlx::Error> {
+    let rows = sqlx::query(
+        "SELECT r.id,
+                array_cat(
+                    array_cat(r.urls, ARRAY[r.summary]),
+                    COALESCE((SELECT array_agg(u) FROM report_messages m, unnest(m.extracted_urls) u
+                              WHERE m.report_id = r.id), '{}'::text[])) AS urls
+         FROM reports r
+         WHERE strpos(lower(r.summary), $1) > 0
+            OR EXISTS (SELECT 1 FROM unnest(r.urls) u WHERE strpos(lower(u), $1) > 0)
+            OR EXISTS (SELECT 1 FROM report_messages m, unnest(m.extracted_urls) u
+                       WHERE m.report_id = r.id AND strpos(lower(u), $1) > 0)",
+    )
+    .bind(domain)
+    .fetch_all(e)
+    .await?;
+    rows.iter()
+        .map(|r| Ok((r.try_get("id")?, r.try_get("urls")?)))
+        .collect()
+}
+
 /// Reports whose stored snapshot (still within retention) names `domain` or one of its
 /// subdomains as sender or claimed company domain: `(report_id, sender, claimed)`. The caller
 /// confirms the registered domain, since SQL cannot split public suffixes.

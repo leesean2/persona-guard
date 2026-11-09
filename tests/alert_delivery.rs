@@ -93,6 +93,9 @@ fn state(pool: PgPool, webhook: Option<String>) -> AppState {
         oidc: None,
         retention_days: 90,
         webhook_url: webhook,
+        alert_min_level: persona_guard::notify::DEFAULT_ALERT_MIN_LEVEL,
+        alert_detail: persona_guard::notify::AlertDetail::default(),
+        alert_verdict: persona_guard::notify::VerdictAlerts::default(),
         http: persona_guard::notify::http_client(),
         queue_wake: Default::default(),
         provisioning: persona_guard::provision::Provisioning::new(true, Duration::ZERO),
@@ -982,4 +985,335 @@ async fn a_crash_looping_evaluation_is_failed_instead_of_retried_forever(pool: P
         ("FAILED", Some("exceeded max attempts"))
     );
     assert_eq!(count(&st.pool, "SELECT count(*) FROM assessments").await, 0);
+}
+
+// ---- final-verdict alerts ------------------------------------------------------------------
+
+use persona_guard::notify::{AlertDetail, VerdictAlerts};
+
+async fn setup_with(
+    pool: PgPool,
+    webhook: Option<String>,
+    tune: impl FnOnce(&mut AppState),
+) -> (AppState, Router) {
+    db::seed_rules(&pool).await.expect("seed rules");
+    let mut st = state(pool, webhook);
+    tune(&mut st);
+    let app = api::router(st.clone());
+    (st, app)
+}
+
+async fn case_of(pool: &PgPool, report_id: Uuid) -> Uuid {
+    sqlx::query_scalar("SELECT id FROM cases WHERE report_id = $1")
+        .bind(report_id)
+        .fetch_one(pool)
+        .await
+        .unwrap()
+}
+
+async fn close_case(app: &Router, case_id: Uuid, body: Value) -> (StatusCode, Value) {
+    call(
+        app,
+        Method::POST,
+        &format!("/cases/{case_id}/verdict"),
+        &bearer(Uuid::new_v4(), Role::Analyst),
+        Some(body),
+    )
+    .await
+}
+
+/// (kind, payload) of every queued alert, oldest first.
+async fn queued(pool: &PgPool) -> Vec<(String, Value)> {
+    sqlx::query_as("SELECT kind, payload FROM alert_deliveries ORDER BY created_at, id")
+        .fetch_all(pool)
+        .await
+        .unwrap()
+}
+
+async fn verdict_alerts(pool: &PgPool) -> Vec<Value> {
+    queued(pool)
+        .await
+        .into_iter()
+        .filter(|(k, _)| k == "VERDICT")
+        .map(|(_, p)| p)
+        .collect()
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_verdict_on_an_alerted_case_is_queued_with_it_and_delivered_once(pool: PgPool) {
+    let (url, sink) = spawn_sink(&[]).await;
+    let (st, app) = setup(pool, Some(url)).await;
+    let report_id = file_report(&app, risky_report("@verdict_a", "cccc000011112222")).await;
+    queue::run_one(&st).await.unwrap();
+    let case_id = case_of(&st.pool, report_id).await;
+    assert!(persona_guard::notify::deliver_one(&st).await.unwrap());
+    assert_eq!(sink.count(), 1, "the assessment alert went out first");
+
+    let (code, r) = close_case(
+        &app,
+        case_id,
+        json!({
+            "verdict": "TRUE_POSITIVE",
+            "note": "실명 홍길동 010-1234-5678",
+            "signal_feedback": { "REQ_FILE_INSTALL": "CORRECT", "REQ_CHANNEL_MOVE": "CORRECT" }
+        }),
+    )
+    .await;
+    assert_eq!(code, StatusCode::OK, "{r}");
+    assert_eq!(
+        r["alert_queued"], true,
+        "the screen tells the analyst an alert went out: {r}"
+    );
+
+    let all = queued(&st.pool).await;
+    assert_eq!(
+        all.iter().map(|(k, _)| k.as_str()).collect::<Vec<_>>(),
+        ["ASSESSMENT", "VERDICT"]
+    );
+    assert!(persona_guard::notify::deliver_one(&st).await.unwrap());
+    assert!(!persona_guard::notify::deliver_one(&st).await.unwrap());
+
+    let hits = sink.hits();
+    assert_eq!(hits.len(), 2);
+    let b = &hits[1].body;
+    assert_eq!(b["kind"], "VERDICT");
+    assert_eq!(b["verdict"], "TRUE_POSITIVE");
+    assert_eq!(b["case_id"], case_id.to_string());
+    assert_eq!(b["report_id"], report_id.to_string());
+    assert_eq!(b["initial_level"], "CRITICAL");
+    assert_eq!(b["signal_feedback"], json!({ "correct": 2, "wrong": 0 }));
+    let text = b["text"].as_str().unwrap();
+    assert!(
+        text.contains("🔴") && text.contains(&case_id.to_string()),
+        "{text}"
+    );
+    assert!(text.contains("신호 피드백: 정탐 2건 / 오탐 0건"), "{text}");
+    assert!(
+        !b.to_string().contains("홍길동"),
+        "the analyst note stays out unless ALERT_DETAIL=full: {b}"
+    );
+    assert_ne!(hits[1].idempotency_key, hits[0].idempotency_key);
+
+    // the same verdict again (a double click in the analyst screen) announces nothing
+    let (code, again) = close_case(&app, case_id, json!({ "verdict": "TRUE_POSITIVE" })).await;
+    assert_eq!(code, StatusCode::OK, "{again}");
+    assert_eq!(again["alert_queued"], false, "{again}");
+    assert!(!persona_guard::notify::deliver_one(&st).await.unwrap());
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn full_detail_adds_the_note_and_the_assignee(pool: PgPool) {
+    let (url, sink) = spawn_sink(&[]).await;
+    let (st, app) = setup_with(pool, Some(url), |s| s.alert_detail = AlertDetail::Full).await;
+    let report_id = file_report(&app, risky_report("@verdict_full", "cccc000011112223")).await;
+    queue::run_one(&st).await.unwrap();
+    let case_id = case_of(&st.pool, report_id).await;
+    let (code, r) = close_case(
+        &app,
+        case_id,
+        json!({ "verdict": "FALSE_POSITIVE", "note": "채용 담당자 본인 확인됨" }),
+    )
+    .await;
+    assert_eq!(code, StatusCode::OK, "{r}");
+    while persona_guard::notify::deliver_one(&st).await.unwrap() {}
+    let b = sink.hits().pop().unwrap().body;
+    let text = b["text"].as_str().unwrap();
+    assert!(
+        text.contains("🟢") && text.contains("분석가 메모: 채용 담당자 본인 확인됨"),
+        "{text}"
+    );
+    assert_eq!(b["note"], "채용 담당자 본인 확인됨");
+    assert_eq!(b["assignee"], "tester");
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn the_same_verdict_twice_alerts_once_and_a_changed_one_alerts_again(pool: PgPool) {
+    let (url, _sink) = spawn_sink(&[]).await;
+    let (st, app) = setup(pool, Some(url)).await;
+    let report_id = file_report(&app, risky_report("@verdict_dup", "cccc000011112224")).await;
+    queue::run_one(&st).await.unwrap();
+    let case_id = case_of(&st.pool, report_id).await;
+    let verdict = |v: &str| json!({ "verdict": v });
+
+    for _ in 0..3 {
+        let (code, _) = close_case(&app, case_id, verdict("FALSE_POSITIVE")).await;
+        assert_eq!(code, StatusCode::OK);
+    }
+    assert_eq!(
+        verdict_alerts(&st.pool).await.len(),
+        1,
+        "a repeat is not news"
+    );
+
+    // The analyst changes their mind while the case is still closed.
+    close_case(&app, case_id, verdict("TRUE_POSITIVE")).await;
+    assert_eq!(verdict_alerts(&st.pool).await.len(), 2);
+
+    // Reopened and closed with the verdict it already had: the channel heard it before, but the
+    // case really was reopened, so this is a new closing and it is announced.
+    sqlx::query("UPDATE cases SET status = 'IN_REVIEW' WHERE id = $1")
+        .bind(case_id)
+        .execute(&st.pool)
+        .await
+        .unwrap();
+    close_case(&app, case_id, verdict("TRUE_POSITIVE")).await;
+    let all = verdict_alerts(&st.pool).await;
+    assert_eq!(all.len(), 3);
+    assert_eq!(
+        all.iter()
+            .map(|p| p["verdict"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        ["FALSE_POSITIVE", "TRUE_POSITIVE", "TRUE_POSITIVE"]
+    );
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn alert_verdict_modes_decide_which_closed_cases_announce(pool: PgPool) {
+    for (mode, low_alerts, risky_alerts) in [
+        (VerdictAlerts::Alerted, 0, 1),
+        (VerdictAlerts::All, 1, 1),
+        (VerdictAlerts::Off, 0, 0),
+    ] {
+        sqlx::query("DELETE FROM reports")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let (url, _sink) = spawn_sink(&[]).await;
+        let (st, app) = setup_with(pool.clone(), Some(url), |s| s.alert_verdict = mode).await;
+        let low = file_report(&app, calm_report(&format!("@low_{mode:?}"))).await;
+        let risky = file_report(
+            &app,
+            risky_report(&format!("@hi_{mode:?}"), "dddd000011112222"),
+        )
+        .await;
+        while queue::run_one(&st).await.unwrap() {}
+        for report in [low, risky] {
+            let case = case_of(&st.pool, report).await;
+            let (code, r) = close_case(&app, case, json!({ "verdict": "FALSE_POSITIVE" })).await;
+            assert_eq!(code, StatusCode::OK, "{r}");
+        }
+        let by_report = |id: Uuid| verdict_alerts_for(&st.pool, id);
+        assert_eq!(by_report(low).await, low_alerts, "LOW case, mode {mode:?}");
+        assert_eq!(
+            by_report(risky).await,
+            risky_alerts,
+            "risky case, mode {mode:?}"
+        );
+    }
+}
+
+async fn verdict_alerts_for(pool: &PgPool, report_id: Uuid) -> i64 {
+    count_for(
+        pool,
+        "SELECT count(*) FROM alert_deliveries WHERE report_id = $1 AND kind = 'VERDICT'",
+        report_id,
+    )
+    .await
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_report_that_reached_the_level_only_on_re_evaluation_still_announces(pool: PgPool) {
+    let (url, _sink) = spawn_sink(&[]).await;
+    let (st, app) = setup(pool, Some(url)).await;
+    let report = file_report(&app, calm_report("@escalates")).await;
+    queue::run_one(&st).await.unwrap();
+    assert!(alerts(&st.pool).await.is_empty());
+    let (code, body) = call(
+        &app,
+        Method::POST,
+        "/iocs",
+        &bearer(Uuid::new_v4(), Role::Analyst),
+        Some(
+            json!({ "type": "HANDLE", "value": "@escalates", "source": "test", "confidence": 90 }),
+        ),
+    )
+    .await;
+    assert!(code.is_success(), "{code} {body}");
+    queue::enqueue_if_idle(&st.pool, report).await.unwrap();
+    queue::run_one(&st).await.unwrap();
+    assert_eq!(alerts(&st.pool).await.len(), 1, "the escalation alerted");
+
+    let case = case_of(&st.pool, report).await;
+    close_case(&app, case, json!({ "verdict": "TRUE_POSITIVE" })).await;
+    let all = verdict_alerts(&st.pool).await;
+    assert_eq!(all.len(), 1);
+    assert_eq!(
+        all[0]["initial_level"], "LOW",
+        "the initial assessment is reported as it was"
+    );
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_failed_verdict_leaves_no_alert_and_no_webhook_means_no_row(pool: PgPool) {
+    let (url, _sink) = spawn_sink(&[]).await;
+    let (st, app) = setup(pool.clone(), Some(url)).await;
+    let report = file_report(&app, risky_report("@rolled_back", "eeee000011112222")).await;
+    queue::run_one(&st).await.unwrap();
+    let case = case_of(&st.pool, report).await;
+    // A rule that did not fire rejects the whole verdict, the alert with it.
+    let (code, _) = close_case(
+        &app,
+        case,
+        json!({ "verdict": "TRUE_POSITIVE", "signal_feedback": { "IOC_HANDLE_MATCH": "CORRECT" } }),
+    )
+    .await;
+    assert_eq!(code, StatusCode::BAD_REQUEST);
+    assert!(verdict_alerts(&st.pool).await.is_empty());
+    let status: String = sqlx::query_scalar("SELECT status::text FROM cases WHERE id = $1")
+        .bind(case)
+        .fetch_one(&st.pool)
+        .await
+        .unwrap();
+    assert_ne!(status, "CLOSED", "the verdict itself was rolled back");
+
+    // No webhook configured: nothing is queued (as for assessment alerts).
+    let (st2, app2) = setup(pool, None).await;
+    let report2 = file_report(&app2, risky_report("@no_hook", "eeee000011112223")).await;
+    queue::run_one(&st2).await.unwrap();
+    let case2 = case_of(&st2.pool, report2).await;
+    close_case(&app2, case2, json!({ "verdict": "TRUE_POSITIVE" })).await;
+    assert!(verdict_alerts(&st2.pool).await.is_empty());
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn the_alert_list_can_be_filtered_by_kind(pool: PgPool) {
+    let (url, _sink) = spawn_sink(&[]).await;
+    let (st, app) = setup(pool, Some(url)).await;
+    let report = file_report(&app, risky_report("@kinds", "ffff000011112222")).await;
+    queue::run_one(&st).await.unwrap();
+    close_case(
+        &app,
+        case_of(&st.pool, report).await,
+        json!({ "verdict": "UNDETERMINED" }),
+    )
+    .await;
+    let admin = bearer(Uuid::new_v4(), Role::Admin);
+    let kinds = |path: String| {
+        let app = app.clone();
+        let admin = admin.clone();
+        async move {
+            let (code, body) = call(&app, Method::GET, &path, &admin, None).await;
+            (
+                code,
+                body["items"].as_array().map(|a| {
+                    a.iter()
+                        .map(|i| i["kind"].as_str().unwrap().to_string())
+                        .collect::<Vec<_>>()
+                }),
+            )
+        }
+    };
+    assert_eq!(kinds("/alerts".into()).await.1.unwrap().len(), 2);
+    assert_eq!(
+        kinds("/alerts?kind=VERDICT".into()).await.1.unwrap(),
+        ["VERDICT"]
+    );
+    assert_eq!(
+        kinds("/alerts?kind=ASSESSMENT".into()).await.1.unwrap(),
+        ["ASSESSMENT"]
+    );
+    assert_eq!(
+        kinds("/alerts?kind=NOPE".into()).await.0,
+        StatusCode::BAD_REQUEST
+    );
 }
