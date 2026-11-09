@@ -2,3 +2,8 @@
 .env
 .env.*
 *.log
+/.docker-nocreds/
+/.analyst-token
+/_to_delete/
+__pycache__/
+*.pyc
