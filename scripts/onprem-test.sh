@@ -250,19 +250,41 @@ alerts_in_channel | grep -A7 -- "케이스 $CASE_ID" | head -8
 say "전달 기록(outbox) 확인"
 api "$ADMIN" GET "/alerts?limit=5" | grep -q '"status": *"DONE"' && pass "alert_deliveries = DONE" || fail "outbox가 DONE이 아님"
 
-# ---- 3b. final verdict → second alert ------------------------------------------------------------
-say "시나리오 1b: 분석가 판정 → 같은 채널에 최종 판정 알림 (ALERT_VERDICT=alerted)"
-ANALYST=$(jwt 33333333-3333-4333-8333-333333333333 ANALYST)
-api "$ANALYST" POST "/cases/$CASE_ID/verdict" '{"verdict":"TRUE_POSITIVE","note":"테스트 메모 — 채널에 나오면 안 됨","signal_feedback":{"REQ_FILE_INSTALL":"CORRECT"}}' | grep -q '"status": *"CLOSED"' \
-  || fail "판정 실패"
+# ---- 3b. final verdict by 3-analyst quorum → second alert ---------------------------------------
+say "시나리오 1b: 분석가 3명 쿼럼 투표(VERDICT_QUORUM=3, 과반 2표) → 확정 순간에만 최종 판정 알림"
+ANALYST1=$(jwt 33333333-3333-4333-8333-333333333333 ANALYST)
+ANALYST2=$(jwt 44444444-4444-4444-8444-444444444444 ANALYST)
+ANALYST3=$(jwt 55555555-5555-4555-8555-555555555555 ANALYST)
+ANALYST="$ANALYST1"
+BEFORE=$(channel_count "최종 판정.*케이스 $CASE_ID")
+# 1st analyst votes FALSE_POSITIVE, then changes their vote to TRUE_POSITIVE (still 1/3, remaining 2)
+V1=$(api "$ANALYST1" POST "/cases/$CASE_ID/verdict" '{"verdict":"FALSE_POSITIVE","note":"초기 판단"}')
+echo "$V1" | grep -q '"status": *"IN_REVIEW"' || { echo "$V1"; fail "1b: 1/3 투표인데 케이스가 닫힘"; }
+echo "$V1" | grep -q '"alert_queued": *false' || { echo "$V1"; fail "1b: 투표 중에 알림이 예약됨"; }
+V1B=$(api "$ANALYST1" POST "/cases/$CASE_ID/verdict" '{"verdict":"TRUE_POSITIVE","note":"테스트 메모 — 채널에 나오면 안 됨","signal_feedback":{"REQ_FILE_INSTALL":"CORRECT"}}')
+echo "$V1B" | grep -q '"cast": *1' && echo "$V1B" | grep -q '"remaining": *2' && echo "$V1B" | grep -q '"my_verdict": *"TRUE_POSITIVE"' \
+  || { echo "$V1B"; fail "1b: 같은 분석가의 재투표(판정 변경)가 반영되지 않음"; }
+pass "분석가 1 투표 및 변경 (현재 1/3, 확정까지 2표, 내 판정: TRUE_POSITIVE)"
+# 2nd analyst disagrees (1 TP : 1 FP -> 2/3, remaining 1): still open, no alert
+V2=$(api "$ANALYST2" POST "/cases/$CASE_ID/verdict" '{"verdict":"FALSE_POSITIVE","signal_feedback":{"REQ_FILE_INSTALL":"CORRECT"}}')
+echo "$V2" | grep -q '"status": *"IN_REVIEW"' && echo "$V2" | grep -q '"cast": *2' && echo "$V2" | grep -q '"remaining": *1' \
+  || { echo "$V2"; fail "1b: 2/3 (1:1) 상태에서 아직 열려 있어야 함"; }
+sleep 3
+[ "$(channel_count "최종 판정.*케이스 $CASE_ID")" = "$BEFORE" ] && pass "투표 중(1/3, 2/3)에는 최종 판정 알림 없음" || fail "투표 중에 최종 판정 알림이 나감"
+# 3rd analyst votes TRUE_POSITIVE -> 2:1 majority reached, case closes and queues 1 alert
+V3=$(api "$ANALYST3" POST "/cases/$CASE_ID/verdict" '{"verdict":"TRUE_POSITIVE","signal_feedback":{"REQ_FILE_INSTALL":"CORRECT"}}')
+echo "$V3" | grep -q '"status": *"CLOSED"' && echo "$V3" | grep -q '"verdict": *"TRUE_POSITIVE"' && echo "$V3" | grep -q '"verdict_basis": *"MAJORITY"' \
+  || { echo "$V3"; fail "1b: 2:1 과반에서 CLOSED/TRUE_POSITIVE로 확정되지 않음"; }
 wait_channel_has "최종 판정.*케이스 $CASE_ID" 30 || fail "30초 안에 #persona-alerts에 이번 케이스($CASE_ID)의 판정 알림이 오지 않음"
-pass "#persona-alerts에 이번 케이스의 최종 판정 알림 도착"
+pass "분석가 3 투표로 2:1 과반 확정 → #persona-alerts에 최종 판정 알림 1건 도착"
 alerts_in_channel | grep -q "테스트 메모" && fail "분석가 메모가 reasons 모드에서 채널에 노출됨"
 pass "분석가 메모는 채널에 없음 (ALERT_DETAIL=full에서만 포함)"
-BEFORE=$(channel_count "최종 판정.*케이스 $CASE_ID")
-api "$ANALYST" POST "/cases/$CASE_ID/verdict" '{"verdict":"TRUE_POSITIVE"}' >/dev/null
-sleep 6
-[ "$(channel_count "최종 판정.*케이스 $CASE_ID")" = "$BEFORE" ] && pass "같은 판정 재호출은 알림을 다시 보내지 않음" || fail "같은 판정이 중복 알림됨"
+# Option B: closed case refuses further verdicts (409 CONFLICT) and sends no duplicate alert
+AFTER=$(channel_count "최종 판정.*케이스 $CASE_ID")
+CLOSED_TRY=$(api "$ANALYST2" POST "/cases/$CASE_ID/verdict" '{"verdict":"FALSE_POSITIVE"}')
+echo "$CLOSED_TRY" | grep -q '"CONFLICT"' || { echo "$CLOSED_TRY"; fail "1b: 이미 닫힌 케이스가 판정을 거부(CONFLICT)하지 않음"; }
+sleep 4
+[ "$(channel_count "최종 판정.*케이스 $CASE_ID")" = "$AFTER" ] && pass "이미 닫힌 케이스는 판정을 거부(409 CONFLICT)하고 알림도 다시 보내지 않음" || fail "닫힌 케이스에 중복 알림이 감"
 api "$ADMIN" GET "/alerts?kind=VERDICT&limit=5" | grep -q '"kind": *"VERDICT"' && pass "GET /alerts?kind=VERDICT" || fail "kind 필터 실패"
 
 # ---- 4. receiver outage → retry → delivery -----------------------------------------------------
@@ -439,8 +461,8 @@ PAGE=$(dc exec -T app curl -sSi -m 10 http://127.0.0.1:8080/analyst | tr -d '\r'
 echo "$PAGE" | head -1 | grep -q " 200" || { echo "$PAGE" | head -5; fail "4: /analyst 화면이 열리지 않음"; }
 echo "$PAGE" | grep -qi "^content-security-policy: default-src 'none'" || fail "4: 화면에 엄격한 CSP 헤더가 없음"
 echo "$PAGE" | grep -qi "unsafe-inline" && fail "4: CSP에 unsafe-inline이 있음"
-dc exec -T app curl -sS -m 10 http://127.0.0.1:8080/analyst/app.js | grep -q "/verdict" || fail "4: 화면 스크립트가 열리지 않음"
-pass "4: /analyst 화면 제공 (CSP: 인라인 스크립트·외부 요청 금지)"
+dc exec -T app curl -sS -m 10 http://127.0.0.1:8080/analyst/app.js | grep -q "투표 현황" || fail "4: 화면 스크립트에 투표 현황 표시가 없음"
+pass "4: /analyst 화면 제공 (투표 현황 표시 포함, CSP: 인라인 스크립트·외부 요청 금지)"
 dc exec -T app curl -sS -m 10 -o /dev/null -w '%{http_code}' http://127.0.0.1:8080/api/v1/cases | grep -q 401 \
   || fail "4: 토큰 없이 케이스 목록이 열림"
 api "$MEMBER" GET /cases | grep -q '"error"\|forbidden\|Forbidden' || fail "4: 일반 구성원이 케이스 목록을 볼 수 있음"
@@ -454,19 +476,46 @@ CASE5=$(echo "$DETAIL5" | case_of)
 [ -n "$CASE5" ] || { echo "$DETAIL5"; fail "4: case.id가 없음"; }
 wait_channel_has "위험 신고 접수.*케이스 $CASE5" 30 || fail "4: 접수 알림($CASE5)이 오지 않음"
 # What the screen does when the analyst opens the queue and the case:
-api "$ANALYST" GET "/cases" | grep -q "$CASE5" || fail "4: 분석가 대기 목록에 이번 케이스가 없음"
-api "$ANALYST" GET "/reports/$REPORT5" | grep -q '"signals"' || fail "4: 케이스 상세(신호)를 볼 수 없음"
+api "$ANALYST1" GET "/cases" | grep -q "$CASE5" || fail "4: 분석가 대기 목록에 이번 케이스가 없음"
+api "$ANALYST1" GET "/reports/$REPORT5" | grep -q '"signals"' || fail "4: 케이스 상세(신호)를 볼 수 없음"
 pass "4: 분석가 대기 목록과 케이스 상세(신호·근거)에 이번 케이스가 보임 ($CASE5)"
-OUT=$(api "$ANALYST" POST "/cases/$CASE5/verdict" '{"verdict":"FALSE_POSITIVE","note":"화면 테스트 메모 — 채널에 나오면 안 됨","signal_feedback":{"REQ_FILE_INSTALL":"WRONG"}}')
-echo "$OUT" | grep -q '"alert_queued": *true' || { echo "$OUT"; fail "4: 판정 응답이 알림 대기열 등록을 알리지 않음"; }
+# 3-way split on the non-alerted LOW case $C -> UNDETERMINED (NO_MAJORITY), then admin reopens it:
+if [ -n "${C:-}" ]; then
+  api "$ANALYST1" POST "/cases/$C/verdict" '{"verdict":"TRUE_POSITIVE"}' | grep -q '"status": *"IN_REVIEW"' || fail "4: 3방향 불일치 1표 실패"
+  api "$ANALYST2" POST "/cases/$C/verdict" '{"verdict":"FALSE_POSITIVE"}' | grep -q '"status": *"IN_REVIEW"' || fail "4: 3방향 불일치 2표 실패"
+  SPLIT=$(api "$ANALYST3" POST "/cases/$C/verdict" '{"verdict":"UNDETERMINED"}')
+  echo "$SPLIT" | grep -q '"verdict": *"UNDETERMINED"' && echo "$SPLIT" | grep -q '"verdict_basis": *"NO_MAJORITY"' \
+    || { echo "$SPLIT"; fail "4: 3방향 불일치가 UNDETERMINED(NO_MAJORITY)로 확정되지 않음"; }
+  api "$ANALYST1" PATCH "/cases/$C" '{"status":"IN_REVIEW"}' | grep -q '"FORBIDDEN"' || fail "4: 일반 분석가가 닫힌 케이스를 다시 열 수 있음"
+  api "$ADMIN" PATCH "/cases/$C" '{"status":"IN_REVIEW"}' | grep -q '"status": *"IN_REVIEW"' || fail "4: 관리자가 닫힌 케이스를 다시 열지 못함"
+  api "$ANALYST1" GET "/cases/$C" | grep -q '"round": *2' || fail "4: 다시 연 케이스의 투표 라운드가 2로 증가하지 않음"
+  pass "4: 3방향 불일치 → UNDETERMINED(NO_MAJORITY) 확정, 관리자 재검토 오픈 시 라운드 2로 초기화 확인"
+fi
+# Now 2 analysts agree on FALSE_POSITIVE for $CASE5 (2/3 majority reached on the 2nd vote):
+OUT1=$(api "$ANALYST1" POST "/cases/$CASE5/verdict" '{"verdict":"FALSE_POSITIVE","note":"화면 테스트 메모 — 채널에 나오면 안 됨","signal_feedback":{"REQ_FILE_INSTALL":"WRONG"}}')
+echo "$OUT1" | grep -q '"status": *"IN_REVIEW"' && echo "$OUT1" | grep -q '"alert_queued": *false' \
+  || { echo "$OUT1"; fail "4: 1/3 투표인데 이미 닫히거나 알림이 예약됨"; }
+OUT2=$(api "$ANALYST2" POST "/cases/$CASE5/verdict" '{"verdict":"FALSE_POSITIVE","signal_feedback":{"REQ_FILE_INSTALL":"WRONG"}}')
+echo "$OUT2" | grep -q '"status": *"CLOSED"' && echo "$OUT2" | grep -q '"alert_queued": *true' \
+  || { echo "$OUT2"; fail "4: 2/3 과반 도달 후 판정 응답이 알림 대기열 등록을 알리지 않음"; }
 wait_channel_has "최종 판정.*케이스 $CASE5" 30 || fail "4: 30초 안에 최종 판정 알림($CASE5)이 오지 않음"
 alerts_in_channel | grep -q "화면 테스트 메모" && fail "4: 분석가 메모가 채널에 노출됨"
-pass "4: 분석가 판정 후 #persona-alerts에 최종 판정 알림 도착 (오탐, 케이스 $CASE5)"
-OUT=$(api "$ANALYST" POST "/cases/$CASE5/verdict" '{"verdict":"FALSE_POSITIVE"}')
-echo "$OUT" | grep -q '"alert_queued": *false' || { echo "$OUT"; fail "4: 같은 판정 재저장이 알림을 또 예약함"; }
-pass "4: 같은 판정을 다시 저장(더블클릭)해도 알림은 다시 가지 않음"
-# A token for trying the screen by hand (8 hours, git-ignored file; the secret never goes to the log).
-( umask 077; jwt 33333333-3333-4333-8333-333333333333 ANALYST 28800 > .analyst-token )
+pass "4: 분석가 2명 과반 합의 후 #persona-alerts에 최종 판정 알림 도착 (오탐, 케이스 $CASE5)"
+OUT3=$(api "$ANALYST3" POST "/cases/$CASE5/verdict" '{"verdict":"FALSE_POSITIVE"}')
+echo "$OUT3" | grep -q '"CONFLICT"' || { echo "$OUT3"; fail "4: 닫힌 케이스가 추가 투표를 거부하지 않음"; }
+pass "4: 확정되어 닫힌 케이스는 추가 판정을 거부(409 CONFLICT)하고 알림도 다시 가지 않음"
+# Tokens for trying the screen by hand (8 hours, git-ignored file; the secret never goes to the log).
+(
+  umask 077
+  printf '%s\n' "$ANALYST1" > .analyst-token
+  {
+    printf '# VERDICT_QUORUM=3 (과반 2표). 시크릿 창마다 다른 분석가 토큰으로 로그인해 투표 현황(현재 1/3, 확정까지 2표)을 확인하세요.\n'
+    printf 'ANALYST1=%s\n' "$ANALYST1"
+    printf 'ANALYST2=%s\n' "$ANALYST2"
+    printf 'ANALYST3=%s\n' "$ANALYST3"
+    printf 'ADMIN=%s\n' "$ADMIN"
+  } > .analyst-tokens
+)
 
 say "채팅 → 탐지 브리지 시작"
 # Recreate it: a bridge left running from an earlier run kept polling while scenario 2 stopped

@@ -96,6 +96,7 @@ fn state(pool: PgPool, webhook: Option<String>) -> AppState {
         alert_min_level: persona_guard::notify::DEFAULT_ALERT_MIN_LEVEL,
         alert_detail: persona_guard::notify::AlertDetail::default(),
         alert_verdict: persona_guard::notify::VerdictAlerts::default(),
+        verdict_quorum: persona_guard::quorum::DEFAULT_QUORUM,
         http: persona_guard::notify::http_client(),
         queue_wake: Default::default(),
         provisioning: persona_guard::provision::Provisioning::new(true, Duration::ZERO),
@@ -1094,10 +1095,9 @@ async fn a_verdict_on_an_alerted_case_is_queued_with_it_and_delivered_once(pool:
     );
     assert_ne!(hits[1].idempotency_key, hits[0].idempotency_key);
 
-    // the same verdict again (a double click in the analyst screen) announces nothing
+    // A closed case refuses further verdicts (Option B: reopen first) and announces nothing.
     let (code, again) = close_case(&app, case_id, json!({ "verdict": "TRUE_POSITIVE" })).await;
-    assert_eq!(code, StatusCode::OK, "{again}");
-    assert_eq!(again["alert_queued"], false, "{again}");
+    assert_eq!(code, StatusCode::CONFLICT, "{again}");
     assert!(!persona_guard::notify::deliver_one(&st).await.unwrap());
 }
 
@@ -1127,7 +1127,7 @@ async fn full_detail_adds_the_note_and_the_assignee(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = "./migrations")]
-async fn the_same_verdict_twice_alerts_once_and_a_changed_one_alerts_again(pool: PgPool) {
+async fn a_closed_case_refuses_verdicts_until_an_admin_reopens_it(pool: PgPool) {
     let (url, _sink) = spawn_sink(&[]).await;
     let (st, app) = setup(pool, Some(url)).await;
     let report_id = file_report(&app, risky_report("@verdict_dup", "cccc000011112224")).await;
@@ -1135,36 +1135,231 @@ async fn the_same_verdict_twice_alerts_once_and_a_changed_one_alerts_again(pool:
     let case_id = case_of(&st.pool, report_id).await;
     let verdict = |v: &str| json!({ "verdict": v });
 
-    for _ in 0..3 {
-        let (code, _) = close_case(&app, case_id, verdict("FALSE_POSITIVE")).await;
-        assert_eq!(code, StatusCode::OK);
+    let (code, _) = close_case(&app, case_id, verdict("FALSE_POSITIVE")).await;
+    assert_eq!(code, StatusCode::OK);
+    for v in ["FALSE_POSITIVE", "TRUE_POSITIVE"] {
+        let (code, _) = close_case(&app, case_id, verdict(v)).await;
+        assert_eq!(
+            code,
+            StatusCode::CONFLICT,
+            "a closed case cannot be re-judged without reopening"
+        );
     }
     assert_eq!(
         verdict_alerts(&st.pool).await.len(),
         1,
-        "a repeat is not news"
+        "rejected attempts on a closed case send nothing"
     );
 
-    // The analyst changes their mind while the case is still closed.
-    close_case(&app, case_id, verdict("TRUE_POSITIVE")).await;
-    assert_eq!(verdict_alerts(&st.pool).await.len(), 2);
-
-    // Reopened and closed with the verdict it already had: the channel heard it before, but the
-    // case really was reopened, so this is a new closing and it is announced.
-    sqlx::query("UPDATE cases SET status = 'IN_REVIEW' WHERE id = $1")
-        .bind(case_id)
-        .execute(&st.pool)
-        .await
-        .unwrap();
-    close_case(&app, case_id, verdict("TRUE_POSITIVE")).await;
+    // An analyst cannot reopen a closed case; an admin can, which starts a new voting round.
+    let (code, _) = call(
+        &app,
+        Method::PATCH,
+        &format!("/cases/{case_id}"),
+        &bearer(Uuid::new_v4(), Role::Analyst),
+        Some(json!({ "status": "IN_REVIEW" })),
+    )
+    .await;
+    assert_eq!(code, StatusCode::FORBIDDEN);
+    let (code, _) = call(
+        &app,
+        Method::PATCH,
+        &format!("/cases/{case_id}"),
+        &bearer(Uuid::new_v4(), Role::Admin),
+        Some(json!({ "status": "IN_REVIEW" })),
+    )
+    .await;
+    assert_eq!(code, StatusCode::OK);
+    let (code, _) = close_case(&app, case_id, verdict("TRUE_POSITIVE")).await;
+    assert_eq!(code, StatusCode::OK);
     let all = verdict_alerts(&st.pool).await;
-    assert_eq!(all.len(), 3);
+    assert_eq!(all.len(), 2);
     assert_eq!(
         all.iter()
             .map(|p| p["verdict"].as_str().unwrap())
             .collect::<Vec<_>>(),
-        ["FALSE_POSITIVE", "TRUE_POSITIVE", "TRUE_POSITIVE"]
+        ["FALSE_POSITIVE", "TRUE_POSITIVE"]
     );
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn quorum_voting_closes_and_alerts_only_when_decided(pool: PgPool) {
+    let (url, _sink) = spawn_sink(&[]).await;
+    let (st, app) = setup_with(pool, Some(url), |s| s.verdict_quorum = 3).await;
+    let a1 = bearer(Uuid::new_v4(), Role::Analyst);
+    let a2 = bearer(Uuid::new_v4(), Role::Analyst);
+    let a3 = bearer(Uuid::new_v4(), Role::Analyst);
+    let admin = bearer(Uuid::new_v4(), Role::Admin);
+
+    let vote = |who: &str, case_id: Uuid, body: Value| {
+        let app = app.clone();
+        let who = who.to_string();
+        async move {
+            call(
+                &app,
+                Method::POST,
+                &format!("/cases/{case_id}/verdict"),
+                &who,
+                Some(body),
+            )
+            .await
+        }
+    };
+
+    // ---- 1. 2:1 majority, with the first analyst changing their vote before the quorum closes
+    let r1 = file_report(&app, risky_report("@quorum_2to1", "dddd111122223331")).await;
+    queue::run_one(&st).await.unwrap();
+    let c1 = case_of(&st.pool, r1).await;
+
+    let (code, v1) = vote(
+        &a1,
+        c1,
+        json!({
+            "verdict": "FALSE_POSITIVE",
+            "note": "첫 판정",
+            "signal_feedback": { "REQ_FILE_INSTALL": "WRONG" }
+        }),
+    )
+    .await;
+    assert_eq!(code, StatusCode::OK, "{v1}");
+    assert_eq!(v1["status"], "IN_REVIEW");
+    assert!(v1["verdict"].is_null());
+    assert_eq!(v1["alert_queued"], false);
+    assert_eq!(v1["votes"]["cast"], 1);
+    assert_eq!(v1["votes"]["quorum"], 3);
+    assert_eq!(v1["votes"]["majority"], 2);
+    assert_eq!(v1["votes"]["remaining"], 2);
+    assert_eq!(v1["votes"]["my_verdict"], "FALSE_POSITIVE");
+    assert!(
+        verdict_alerts(&st.pool).await.is_empty(),
+        "no alert while voting is in progress"
+    );
+
+    // Same analyst votes again: replaces their vote, still 1/3.
+    let (code, v1b) = vote(
+        &a1,
+        c1,
+        json!({
+            "verdict": "TRUE_POSITIVE",
+            "note": "재확인 결과 사칭",
+            "signal_feedback": { "REQ_FILE_INSTALL": "CORRECT", "REQ_CHANNEL_MOVE": "CORRECT" }
+        }),
+    )
+    .await;
+    assert_eq!(code, StatusCode::OK, "{v1b}");
+    assert_eq!(v1b["status"], "IN_REVIEW");
+    assert_eq!(v1b["votes"]["cast"], 1);
+    assert_eq!(v1b["votes"]["remaining"], 2);
+    assert_eq!(v1b["votes"]["my_verdict"], "TRUE_POSITIVE");
+    assert_eq!(
+        v1b["votes"]["tally"],
+        json!({ "TRUE_POSITIVE": 1, "FALSE_POSITIVE": 0, "UNDETERMINED": 0 })
+    );
+
+    // Each analyst sees their own vote in GET /cases and GET /cases/:id.
+    let (_, list_a1) = call(&app, Method::GET, "/cases", &a1, None).await;
+    assert_eq!(list_a1["items"][0]["votes"]["my_verdict"], "TRUE_POSITIVE");
+    let (_, list_a2) = call(&app, Method::GET, "/cases", &a2, None).await;
+    assert!(list_a2["items"][0]["votes"]["my_verdict"].is_null());
+
+    // Second analyst disagrees (1 TP, 1 FP): still open (2/3, 1 remaining), no alert.
+    let (code, v2) = vote(
+        &a2,
+        c1,
+        json!({
+            "verdict": "FALSE_POSITIVE",
+            "signal_feedback": { "REQ_FILE_INSTALL": "CORRECT", "REQ_CHANNEL_MOVE": "WRONG" }
+        }),
+    )
+    .await;
+    assert_eq!(code, StatusCode::OK, "{v2}");
+    assert_eq!(v2["status"], "IN_REVIEW");
+    assert_eq!(v2["votes"]["cast"], 2);
+    assert_eq!(v2["votes"]["remaining"], 1);
+    assert!(verdict_alerts(&st.pool).await.is_empty());
+
+    // Third analyst votes TRUE_POSITIVE -> 2:1 majority reached, closes and queues 1 alert.
+    let (code, v3) = vote(
+        &a3,
+        c1,
+        json!({
+            "verdict": "TRUE_POSITIVE",
+            "signal_feedback": { "REQ_FILE_INSTALL": "CORRECT" }
+        }),
+    )
+    .await;
+    assert_eq!(code, StatusCode::OK, "{v3}");
+    assert_eq!(v3["status"], "CLOSED");
+    assert_eq!(v3["verdict"], "TRUE_POSITIVE");
+    assert_eq!(v3["verdict_basis"], "MAJORITY");
+    assert_eq!(v3["alert_queued"], true);
+    assert_eq!(
+        v3["signal_feedback"], 1,
+        "REQ_FILE_INSTALL won 3:0; REQ_CHANNEL_MOVE tied 1:1 and was dropped"
+    );
+    let alerts1 = verdict_alerts(&st.pool).await;
+    assert_eq!(alerts1.len(), 1);
+    assert_eq!(alerts1[0]["verdict"], "TRUE_POSITIVE");
+    assert_eq!(
+        alerts1[0]["signal_feedback"],
+        json!({ "correct": 1, "wrong": 0 })
+    );
+
+    // Closed case rejects further votes until an admin reopens it.
+    let (code, _) = vote(&a2, c1, json!({ "verdict": "TRUE_POSITIVE" })).await;
+    assert_eq!(code, StatusCode::CONFLICT);
+    assert_eq!(verdict_alerts(&st.pool).await.len(), 1);
+
+    // ---- 2. Three-way split (TP, FP, UNDETERMINED) closes as UNDETERMINED with NO_MAJORITY
+    let r2 = file_report(&app, risky_report("@quorum_split", "dddd111122223332")).await;
+    queue::run_one(&st).await.unwrap();
+    let c2 = case_of(&st.pool, r2).await;
+
+    let (_, s1) = vote(&a1, c2, json!({ "verdict": "TRUE_POSITIVE" })).await;
+    assert_eq!(s1["status"], "IN_REVIEW");
+    let (_, s2) = vote(&a2, c2, json!({ "verdict": "FALSE_POSITIVE" })).await;
+    assert_eq!(s2["status"], "IN_REVIEW");
+    assert_eq!(
+        verdict_alerts(&st.pool).await.len(),
+        1,
+        "still only c1's alert"
+    );
+
+    let (code, s3) = vote(&a3, c2, json!({ "verdict": "UNDETERMINED" })).await;
+    assert_eq!(code, StatusCode::OK, "{s3}");
+    assert_eq!(s3["status"], "CLOSED");
+    assert_eq!(s3["verdict"], "UNDETERMINED");
+    assert_eq!(s3["verdict_basis"], "NO_MAJORITY");
+    assert_eq!(s3["alert_queued"], true);
+    let alerts2 = verdict_alerts(&st.pool).await;
+    assert_eq!(alerts2.len(), 2);
+    assert_eq!(alerts2[1]["verdict"], "UNDETERMINED");
+
+    // Admin reopens c2 -> round 2 starts with 0/3 votes, earlier round stays in case_votes.
+    let (code, _) = call(
+        &app,
+        Method::PATCH,
+        &format!("/cases/{c2}"),
+        &admin,
+        Some(json!({ "status": "IN_REVIEW" })),
+    )
+    .await;
+    assert_eq!(code, StatusCode::OK);
+    let (_, detail) = call(&app, Method::GET, &format!("/cases/{c2}"), &a1, None).await;
+    assert_eq!(detail["status"], "IN_REVIEW");
+    assert!(detail["verdict"].is_null());
+    assert!(detail["verdict_basis"].is_null());
+    assert_eq!(detail["votes"]["round"], 2);
+    assert_eq!(detail["votes"]["cast"], 0);
+    assert_eq!(detail["votes"]["remaining"], 3);
+    assert!(detail["votes"]["my_verdict"].is_null());
+    let round1_rows: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM case_votes WHERE case_id = $1 AND round = 1")
+            .bind(c2)
+            .fetch_one(&st.pool)
+            .await
+            .unwrap();
+    assert_eq!(round1_rows, 3, "round 1 votes remain for the audit trail");
 }
 
 #[sqlx::test(migrations = "./migrations")]

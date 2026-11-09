@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use axum::{
     extract::{Path, Query, State},
     http::StatusCode,
@@ -15,6 +17,7 @@ use crate::{
     domain::{CaseVerdict, RiskLevel, Role},
     error::AppError,
     notify::{self, AlertDetail, VerdictAlerts},
+    quorum::{self, Outcome as QuorumOutcome, Tally},
     AppState,
 };
 
@@ -45,9 +48,16 @@ pub async fn list(
     }
     let rows = sqlx::query(
         "SELECT c.id, c.report_id, c.status::text AS status, c.verdict::text AS verdict,
+                c.verdict_basis, c.review_round,
                 c.assigned_to, c.opened_at, c.review_sampled_at,
                 l.level::text AS level, l.score::float8 AS score,
-                a.platform::text AS platform, a.handle
+                a.platform::text AS platform, a.handle,
+                COALESCE(vt.cast_votes, 0) AS cast_votes,
+                COALESCE(vt.tp, 0) AS tp_votes,
+                COALESCE(vt.fp, 0) AS fp_votes,
+                COALESCE(vt.un, 0) AS un_votes,
+                vt.my_verdict, vt.my_note,
+                COALESCE(vt.my_feedback, '{}'::jsonb) AS my_feedback
          FROM cases c
          JOIN reports r ON r.id = c.report_id
          JOIN external_accounts a ON a.id = r.account_id
@@ -55,6 +65,17 @@ pub async fn list(
              SELECT level, score FROM assessments x
              WHERE x.report_id = r.id ORDER BY x.created_at DESC LIMIT 1
          ) l ON TRUE
+         LEFT JOIN LATERAL (
+             SELECT count(*)::int AS cast_votes,
+                    count(*) FILTER (WHERE v.verdict = 'TRUE_POSITIVE')::int AS tp,
+                    count(*) FILTER (WHERE v.verdict = 'FALSE_POSITIVE')::int AS fp,
+                    count(*) FILTER (WHERE v.verdict = 'UNDETERMINED')::int AS un,
+                    max(v.verdict::text) FILTER (WHERE v.analyst_id = $4) AS my_verdict,
+                    max(v.note) FILTER (WHERE v.analyst_id = $4) AS my_note,
+                    (array_agg(v.signal_feedback) FILTER (WHERE v.analyst_id = $4))[1] AS my_feedback
+             FROM case_votes v
+             WHERE v.case_id = c.id AND v.round = c.review_round
+         ) vt ON TRUE
          WHERE ($1::text IS NULL OR c.status::text = $1)
            AND ($2::text IS NULL OR l.level::text = $2)
            AND ($3::bool IS NULL OR (c.review_sampled_at IS NOT NULL) = $3)
@@ -64,17 +85,34 @@ pub async fn list(
     .bind(p.status)
     .bind(p.level)
     .bind(p.sampled)
+    .bind(claims.sub)
     .fetch_all(&st.pool)
     .await?;
 
+    let quorum = st.verdict_quorum;
+    let majority = quorum::majority(quorum);
     let items = rows
         .iter()
         .map(|r| -> Result<Value, sqlx::Error> {
+            let status: String = r.try_get("status")?;
+            let round: i32 = r.try_get("review_round")?;
+            let cast = r.try_get::<i32, _>("cast_votes")?.max(0) as u32;
+            let remaining = if status == "CLOSED" {
+                0
+            } else {
+                quorum.saturating_sub(cast)
+            };
+            let tally = Tally {
+                true_positive: r.try_get::<i32, _>("tp_votes")?.max(0) as u32,
+                false_positive: r.try_get::<i32, _>("fp_votes")?.max(0) as u32,
+                undetermined: r.try_get::<i32, _>("un_votes")?.max(0) as u32,
+            };
             Ok(json!({
                 "id": r.try_get::<Uuid, _>("id")?,
                 "report_id": r.try_get::<Uuid, _>("report_id")?,
-                "status": r.try_get::<String, _>("status")?,
+                "status": status,
                 "verdict": r.try_get::<Option<String>, _>("verdict")?,
+                "verdict_basis": r.try_get::<Option<String>, _>("verdict_basis")?,
                 "assigned_to": r.try_get::<Option<Uuid>, _>("assigned_to")?,
                 "opened_at": r.try_get::<DateTime<Utc>, _>("opened_at")?,
                 "review_sampled_at": r.try_get::<Option<DateTime<Utc>>, _>("review_sampled_at")?,
@@ -82,6 +120,17 @@ pub async fn list(
                 "score": r.try_get::<Option<f64>, _>("score")?,
                 "platform": r.try_get::<String, _>("platform")?,
                 "handle": r.try_get::<String, _>("handle")?,
+                "votes": {
+                    "round": round,
+                    "quorum": quorum,
+                    "majority": majority,
+                    "cast": cast,
+                    "remaining": remaining,
+                    "my_verdict": r.try_get::<Option<String>, _>("my_verdict")?,
+                    "my_note": r.try_get::<Option<String>, _>("my_note")?,
+                    "my_signal_feedback": r.try_get::<Value, _>("my_feedback")?,
+                    "tally": tally.to_json(),
+                },
             }))
         })
         .collect::<Result<Vec<_>, _>>()?;
@@ -97,9 +146,16 @@ pub async fn get_one(
     claims.role.require(Role::Analyst)?;
     let c = sqlx::query(
         "SELECT c.id, c.report_id, c.status::text AS status, c.verdict::text AS verdict,
+                c.verdict_basis, c.review_round,
                 c.verdict_note, c.assigned_to, c.opened_at, c.closed_at,
                 a.platform::text AS platform, a.handle, l.level::text AS level,
-                l.score::float8 AS score
+                l.score::float8 AS score,
+                COALESCE(vt.cast_votes, 0) AS cast_votes,
+                COALESCE(vt.tp, 0) AS tp_votes,
+                COALESCE(vt.fp, 0) AS fp_votes,
+                COALESCE(vt.un, 0) AS un_votes,
+                vt.my_verdict, vt.my_note,
+                COALESCE(vt.my_feedback, '{}'::jsonb) AS my_feedback
          FROM cases c
          JOIN reports r ON r.id = c.report_id
          JOIN external_accounts a ON a.id = r.account_id
@@ -107,9 +163,21 @@ pub async fn get_one(
              SELECT level, score FROM assessments x
              WHERE x.report_id = r.id ORDER BY x.created_at DESC LIMIT 1
          ) l ON TRUE
+         LEFT JOIN LATERAL (
+             SELECT count(*)::int AS cast_votes,
+                    count(*) FILTER (WHERE v.verdict = 'TRUE_POSITIVE')::int AS tp,
+                    count(*) FILTER (WHERE v.verdict = 'FALSE_POSITIVE')::int AS fp,
+                    count(*) FILTER (WHERE v.verdict = 'UNDETERMINED')::int AS un,
+                    max(v.verdict::text) FILTER (WHERE v.analyst_id = $2) AS my_verdict,
+                    max(v.note) FILTER (WHERE v.analyst_id = $2) AS my_note,
+                    (array_agg(v.signal_feedback) FILTER (WHERE v.analyst_id = $2))[1] AS my_feedback
+             FROM case_votes v
+             WHERE v.case_id = c.id AND v.round = c.review_round
+         ) vt ON TRUE
          WHERE c.id = $1",
     )
     .bind(id)
+    .bind(claims.sub)
     .fetch_optional(&st.pool)
     .await?
     .ok_or(AppError::NotFound)?;
@@ -143,11 +211,27 @@ pub async fn get_one(
     )
     .await;
 
+    let status: String = c.try_get("status")?;
+    let round: i32 = c.try_get("review_round")?;
+    let quorum = st.verdict_quorum;
+    let cast = c.try_get::<i32, _>("cast_votes")?.max(0) as u32;
+    let remaining = if status == "CLOSED" {
+        0
+    } else {
+        quorum.saturating_sub(cast)
+    };
+    let tally = Tally {
+        true_positive: c.try_get::<i32, _>("tp_votes")?.max(0) as u32,
+        false_positive: c.try_get::<i32, _>("fp_votes")?.max(0) as u32,
+        undetermined: c.try_get::<i32, _>("un_votes")?.max(0) as u32,
+    };
+
     Ok(Json(json!({
         "id": id,
         "report_id": c.try_get::<Uuid, _>("report_id")?,
-        "status": c.try_get::<String, _>("status")?,
+        "status": status,
         "verdict": c.try_get::<Option<String>, _>("verdict")?,
+        "verdict_basis": c.try_get::<Option<String>, _>("verdict_basis")?,
         "verdict_note": c.try_get::<Option<String>, _>("verdict_note")?,
         "assigned_to": c.try_get::<Option<Uuid>, _>("assigned_to")?,
         "opened_at": c.try_get::<DateTime<Utc>, _>("opened_at")?,
@@ -158,6 +242,17 @@ pub async fn get_one(
         },
         "level": c.try_get::<Option<String>, _>("level")?,
         "score": c.try_get::<Option<f64>, _>("score")?,
+        "votes": {
+            "round": round,
+            "quorum": quorum,
+            "majority": quorum::majority(quorum),
+            "cast": cast,
+            "remaining": remaining,
+            "my_verdict": c.try_get::<Option<String>, _>("my_verdict")?,
+            "my_note": c.try_get::<Option<String>, _>("my_note")?,
+            "my_signal_feedback": c.try_get::<Value, _>("my_feedback")?,
+            "tally": tally.to_json(),
+        },
         "events": events,
     })))
 }
@@ -230,9 +325,11 @@ pub async fn patch(
 
     let set_assignee = body.assigned_to.is_some();
     let assignee = body.assigned_to.flatten();
-    // Reopening a closed case drops the old label: it no longer describes the case. The same
-    // goes for the per-signal feedback given with it.
-    if new_status.is_some() && old_status == "CLOSED" {
+    // Reopening a closed case is an admin action: it drops the confirmed verdict and its
+    // per-signal feedback and starts a new voting round (earlier rounds stay in `case_votes`).
+    let reopening = new_status.is_some() && old_status == "CLOSED";
+    if reopening {
+        claims.role.require(Role::Admin)?;
         sqlx::query("DELETE FROM signal_feedback WHERE case_id = $1")
             .bind(id)
             .execute(&mut *tx)
@@ -242,7 +339,9 @@ pub async fn patch(
         "UPDATE cases SET
              status = COALESCE($2::text::case_status, status),
              assigned_to = CASE WHEN $3 THEN $4 ELSE assigned_to END,
+             review_round = CASE WHEN $2::text IS NOT NULL AND status = 'CLOSED' THEN review_round + 1 ELSE review_round END,
              verdict = CASE WHEN $2::text IS NOT NULL AND status = 'CLOSED' THEN NULL ELSE verdict END,
+             verdict_basis = CASE WHEN $2::text IS NOT NULL AND status = 'CLOSED' THEN NULL ELSE verdict_basis END,
              verdict_note = CASE WHEN $2::text IS NOT NULL AND status = 'CLOSED' THEN NULL ELSE verdict_note END,
              closed_at = CASE WHEN $2::text IS NOT NULL AND status = 'CLOSED' THEN NULL ELSE closed_at END
          WHERE id = $1",
@@ -366,7 +465,9 @@ impl SignalJudgement {
 
 const MAX_SIGNAL_FEEDBACK: usize = 32;
 
-/// `POST /cases/:id/verdict` — close a case with a true/false-positive label (training feedback).
+/// `POST /cases/:id/verdict` — record an analyst's verdict vote; close the case once the quorum
+/// reaches a majority (or fills up without one). Closed cases refuse further votes until an admin
+/// reopens them (`PATCH /cases/:id`).
 pub async fn verdict(
     State(st): State<AppState>,
     Auth(claims): Auth,
@@ -386,44 +487,29 @@ pub async fn verdict(
     }
 
     let mut tx = st.pool.begin().await?;
-    // Read the previous state under a row lock, so that two concurrent calls with the same verdict
-    // cannot both see "not closed yet" and both announce it.
-    let (was_closed, previous_verdict): (bool, Option<String>) = sqlx::query_as(
-        "SELECT status = 'CLOSED', verdict::text FROM cases WHERE id = $1 FOR UPDATE",
+    // Lock the case row so concurrent votes in the same round are serialized and only the vote
+    // that reaches the quorum closes the case and queues the verdict alert.
+    let (was_closed, round, report_id): (bool, i32, Uuid) = sqlx::query_as(
+        "SELECT status = 'CLOSED', review_round, report_id FROM cases WHERE id = $1 FOR UPDATE",
     )
     .bind(id)
     .fetch_optional(&mut *tx)
     .await?
     .ok_or(AppError::NotFound)?;
-    let verdict_changed = !was_closed || previous_verdict.as_deref() != Some(body.verdict.as_str());
-    let report_id: Uuid = sqlx::query_scalar(
-        "UPDATE cases
-         SET verdict = $2::text::case_verdict, verdict_note = $3, status = 'CLOSED',
-             closed_at = now(), assigned_to = COALESCE(assigned_to, $4)
-         WHERE id = $1
-         RETURNING report_id",
-    )
-    .bind(id)
-    .bind(body.verdict.as_str())
-    .bind(&body.note)
-    .bind(claims.sub)
-    .fetch_optional(&mut *tx)
-    .await?
-    .ok_or(AppError::NotFound)?;
+    if was_closed {
+        return Err(AppError::conflict(
+            "case is already closed; an admin can reopen it for re-review",
+        ));
+    }
 
-    // The verdict call is the whole judgement: its feedback replaces any earlier feedback.
-    sqlx::query("DELETE FROM signal_feedback WHERE case_id = $1")
-        .bind(id)
-        .execute(&mut *tx)
-        .await?;
+    let latest_assessment: Option<Uuid> = sqlx::query_scalar(
+        "SELECT id FROM assessments WHERE report_id = $1 ORDER BY created_at DESC LIMIT 1",
+    )
+    .bind(report_id)
+    .fetch_optional(&mut *tx)
+    .await?;
     if !body.signal_feedback.is_empty() {
-        let latest: Option<Uuid> = sqlx::query_scalar(
-            "SELECT id FROM assessments WHERE report_id = $1 ORDER BY created_at DESC LIMIT 1",
-        )
-        .bind(report_id)
-        .fetch_optional(&mut *tx)
-        .await?;
-        let Some(assessment_id) = latest else {
+        let Some(assessment_id) = latest_assessment else {
             return Err(AppError::bad_request(
                 "signal_feedback: the report has no assessment yet",
             ));
@@ -435,99 +521,277 @@ pub async fn verdict(
         .bind(assessment_id)
         .fetch_all(&mut *tx)
         .await?;
-        // Dropping `tx` on an error rolls the verdict back too: all or nothing.
+        // Dropping `tx` on an error rolls the vote back too: all or nothing.
         if let Some(code) = body.signal_feedback.keys().find(|c| !fired.contains(c)) {
             return Err(AppError::bad_request(format!(
                 "signal_feedback: {code} did not fire in the assessment being judged"
             )));
         }
-        for (code, judgement) in &body.signal_feedback {
+    }
+
+    let fb_map: BTreeMap<String, String> = body
+        .signal_feedback
+        .iter()
+        .map(|(k, v)| (k.clone(), v.as_str().to_string()))
+        .collect();
+    sqlx::query(
+        "INSERT INTO case_votes (case_id, round, analyst_id, verdict, note, signal_feedback, assessment_id)
+         VALUES ($1, $2, $3, $4::text::case_verdict, $5, $6, $7)
+         ON CONFLICT (case_id, round, analyst_id) DO UPDATE SET
+             verdict = EXCLUDED.verdict,
+             note = EXCLUDED.note,
+             signal_feedback = EXCLUDED.signal_feedback,
+             assessment_id = EXCLUDED.assessment_id,
+             updated_at = now()",
+    )
+    .bind(id)
+    .bind(round)
+    .bind(claims.sub)
+    .bind(body.verdict.as_str())
+    .bind(&body.note)
+    .bind(sqlx::types::Json(&fb_map))
+    .bind(latest_assessment)
+    .execute(&mut *tx)
+    .await?;
+
+    let vote_rows = sqlx::query(
+        "SELECT verdict::text AS verdict, note, signal_feedback
+         FROM case_votes WHERE case_id = $1 AND round = $2
+         ORDER BY created_at, analyst_id",
+    )
+    .bind(id)
+    .bind(round)
+    .fetch_all(&mut *tx)
+    .await?;
+    let mut verdicts = Vec::with_capacity(vote_rows.len());
+    let mut notes = Vec::new();
+    let mut feedbacks: Vec<BTreeMap<String, String>> = Vec::with_capacity(vote_rows.len());
+    for r in &vote_rows {
+        let v_str: String = r.try_get("verdict")?;
+        if let Some(v) = CaseVerdict::parse(&v_str) {
+            verdicts.push(v);
+        }
+        if let Some(n) = r
+            .try_get::<Option<String>, _>("note")?
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+        {
+            notes.push(n);
+        }
+        let fb: Value = r.try_get("signal_feedback")?;
+        if let Some(obj) = fb.as_object() {
+            let m = obj
+                .iter()
+                .filter_map(|(k, v)| v.as_str().map(|s| (k.clone(), s.to_string())))
+                .collect();
+            feedbacks.push(m);
+        }
+    }
+
+    let tally = Tally::of(&verdicts);
+    let quorum = st.verdict_quorum;
+    let majority = quorum::majority(quorum);
+    match quorum::tally(&verdicts, quorum) {
+        QuorumOutcome::Pending { cast, remaining } => {
             sqlx::query(
-                "INSERT INTO signal_feedback (case_id, rule_code, assessment_id, judgement, actor_id)
-                 VALUES ($1, $2, $3, $4, $5)",
+                "UPDATE cases
+                 SET status = 'IN_REVIEW', assigned_to = COALESCE(assigned_to, $2)
+                 WHERE id = $1",
             )
             .bind(id)
-            .bind(code)
-            .bind(assessment_id)
-            .bind(judgement.as_str())
             .bind(claims.sub)
             .execute(&mut *tx)
             .await?;
-        }
-    }
+            sqlx::query(
+                "INSERT INTO case_events (case_id, actor_id, event_type, body)
+                 VALUES ($1, $2, 'VOTE', $3)",
+            )
+            .bind(id)
+            .bind(claims.sub)
+            .bind(body.verdict.as_str())
+            .execute(&mut *tx)
+            .await?;
+            tx.commit().await?;
 
-    sqlx::query(
-        "INSERT INTO case_events (case_id, actor_id, event_type, body)
-         VALUES ($1, $2, 'VERDICT', $3)",
-    )
-    .bind(id)
-    .bind(claims.sub)
-    .bind(body.verdict.as_str())
-    .execute(&mut *tx)
-    .await?;
-    let mut alert_queued = false;
-    // The verdict alert is part of the verdict: queued in this transaction, so it exists exactly
-    // when the verdict was stored (see `notify`). Without a webhook there is nothing to queue.
-    if st.webhook_url.is_some() && verdict_changed && st.alert_verdict != VerdictAlerts::Off {
-        let alerted = st.alert_verdict == VerdictAlerts::All
-            || report_was_alerted(&mut tx, report_id, st.alert_min_level).await?;
-        if notify::should_alert_verdict(st.alert_verdict, verdict_changed, alerted) {
-            let initial = initial_assessment(&mut tx, report_id).await?;
-            let assignee: Option<String> = if st.alert_detail == AlertDetail::Full {
-                sqlx::query_scalar(
-                    "SELECT u.display_name FROM cases c JOIN users u ON u.id = c.assigned_to
-                     WHERE c.id = $1",
+            db::audit(
+                &st.pool,
+                claims.sub,
+                "CASE_VOTE",
+                "case",
+                Some(id),
+                json!({
+                    "round": round,
+                    "verdict": body.verdict.as_str(),
+                    "cast": cast,
+                    "quorum": quorum,
+                    "report_id": report_id,
+                    "signal_feedback": body.signal_feedback.len(),
+                }),
+            )
+            .await;
+
+            Ok(Json(json!({
+                "id": id,
+                "status": "IN_REVIEW",
+                "verdict": Value::Null,
+                "verdict_basis": Value::Null,
+                "my_verdict": body.verdict.as_str(),
+                "signal_feedback": body.signal_feedback.len(),
+                "alert_queued": false,
+                "votes": {
+                    "round": round,
+                    "quorum": quorum,
+                    "majority": majority,
+                    "cast": cast,
+                    "remaining": remaining,
+                    "my_verdict": body.verdict.as_str(),
+                    "tally": tally.to_json(),
+                },
+            })))
+        }
+        QuorumOutcome::Decided {
+            verdict: final_verdict,
+            basis,
+        } => {
+            let combined_note = (!notes.is_empty()).then(|| notes.join("\n"));
+            sqlx::query(
+                "UPDATE cases
+                 SET verdict = $2::text::case_verdict, verdict_basis = $3, verdict_note = $4,
+                     status = 'CLOSED', closed_at = now(), assigned_to = COALESCE(assigned_to, $5)
+                 WHERE id = $1",
+            )
+            .bind(id)
+            .bind(final_verdict.as_str())
+            .bind(basis.as_str())
+            .bind(&combined_note)
+            .bind(claims.sub)
+            .execute(&mut *tx)
+            .await?;
+
+            let merged_feedback = quorum::merge_feedback(&feedbacks);
+            sqlx::query("DELETE FROM signal_feedback WHERE case_id = $1")
+                .bind(id)
+                .execute(&mut *tx)
+                .await?;
+            if !merged_feedback.is_empty() {
+                if let Some(assessment_id) = latest_assessment {
+                    for (code, judgement) in &merged_feedback {
+                        sqlx::query(
+                            "INSERT INTO signal_feedback (case_id, rule_code, assessment_id, judgement, actor_id)
+                             VALUES ($1, $2, $3, $4, $5)",
+                        )
+                        .bind(id)
+                        .bind(code)
+                        .bind(assessment_id)
+                        .bind(judgement)
+                        .bind(claims.sub)
+                        .execute(&mut *tx)
+                        .await?;
+                    }
+                }
+            }
+
+            if quorum > 1 {
+                sqlx::query(
+                    "INSERT INTO case_events (case_id, actor_id, event_type, body)
+                     VALUES ($1, $2, 'VOTE', $3)",
                 )
                 .bind(id)
-                .fetch_optional(&mut *tx)
-                .await?
-            } else {
-                None
-            };
-            let count =
-                |j: SignalJudgement| body.signal_feedback.values().filter(|v| **v == j).count();
-            let payload = notify::verdict_payload(
-                &notify::VerdictAlert {
-                    report_id,
-                    case_id: id,
-                    verdict: body.verdict,
-                    initial,
-                    signals_correct: count(SignalJudgement::Correct),
-                    signals_wrong: count(SignalJudgement::Wrong),
-                    note: body.note.as_deref(),
-                    assignee: assignee.as_deref(),
+                .bind(claims.sub)
+                .bind(body.verdict.as_str())
+                .execute(&mut *tx)
+                .await?;
+            }
+            sqlx::query(
+                "INSERT INTO case_events (case_id, actor_id, event_type, body)
+                 VALUES ($1, $2, 'VERDICT', $3)",
+            )
+            .bind(id)
+            .bind(claims.sub)
+            .bind(final_verdict.as_str())
+            .execute(&mut *tx)
+            .await?;
+
+            let mut alert_queued = false;
+            // The verdict alert is part of the confirmed verdict: queued in this transaction, so
+            // it exists exactly when the case closes (see `notify`). Voting in progress sends nothing.
+            if st.webhook_url.is_some() && st.alert_verdict != VerdictAlerts::Off {
+                let alerted = st.alert_verdict == VerdictAlerts::All
+                    || report_was_alerted(&mut tx, report_id, st.alert_min_level).await?;
+                if notify::should_alert_verdict(st.alert_verdict, true, alerted) {
+                    let initial = initial_assessment(&mut tx, report_id).await?;
+                    let assignee: Option<String> = if st.alert_detail == AlertDetail::Full {
+                        sqlx::query_scalar(
+                            "SELECT u.display_name FROM cases c JOIN users u ON u.id = c.assigned_to
+                             WHERE c.id = $1",
+                        )
+                        .bind(id)
+                        .fetch_optional(&mut *tx)
+                        .await?
+                    } else {
+                        None
+                    };
+                    let count =
+                        |j: &str| merged_feedback.values().filter(|v| v.as_str() == j).count();
+                    let payload = notify::verdict_payload(
+                        &notify::VerdictAlert {
+                            report_id,
+                            case_id: id,
+                            verdict: final_verdict,
+                            initial,
+                            signals_correct: count("CORRECT"),
+                            signals_wrong: count("WRONG"),
+                            note: combined_note.as_deref(),
+                            assignee: assignee.as_deref(),
+                        },
+                        st.alert_detail,
+                    );
+                    notify::enqueue_kind(&mut *tx, report_id, notify::KIND_VERDICT, &payload)
+                        .await?;
+                    alert_queued = true;
+                }
+            }
+            tx.commit().await?;
+
+            db::audit(
+                &st.pool,
+                claims.sub,
+                "CASE_VERDICT",
+                "case",
+                Some(id),
+                json!({
+                    "round": round,
+                    "verdict": final_verdict.as_str(),
+                    "verdict_basis": basis.as_str(),
+                    "my_verdict": body.verdict.as_str(),
+                    "cast": tally.cast(),
+                    "quorum": quorum,
+                    "report_id": report_id,
+                    "signal_feedback": merged_feedback.len(),
+                }),
+            )
+            .await;
+
+            Ok(Json(json!({
+                "id": id,
+                "status": "CLOSED",
+                "verdict": final_verdict.as_str(),
+                "verdict_basis": basis.as_str(),
+                "my_verdict": body.verdict.as_str(),
+                "signal_feedback": merged_feedback.len(),
+                "alert_queued": alert_queued,
+                "votes": {
+                    "round": round,
+                    "quorum": quorum,
+                    "majority": majority,
+                    "cast": tally.cast(),
+                    "remaining": 0,
+                    "my_verdict": body.verdict.as_str(),
+                    "tally": tally.to_json(),
                 },
-                st.alert_detail,
-            );
-            notify::enqueue_kind(&mut *tx, report_id, notify::KIND_VERDICT, &payload).await?;
-            alert_queued = true;
+            })))
         }
     }
-    tx.commit().await?;
-
-    db::audit(
-        &st.pool,
-        claims.sub,
-        "CASE_VERDICT",
-        "case",
-        Some(id),
-        json!({
-            "verdict": body.verdict.as_str(),
-            "report_id": report_id,
-            "signal_feedback": body.signal_feedback.len(),
-        }),
-    )
-    .await;
-
-    Ok(Json(json!({
-        "id": id,
-        "status": "CLOSED",
-        "verdict": body.verdict.as_str(),
-        "signal_feedback": body.signal_feedback.len(),
-        // Whether this call queued a verdict alert (false: same verdict repeated, the case was
-        // never alerted and `ALERT_VERDICT=alerted`, or alerts are off). Lets a client say so.
-        "alert_queued": alert_queued,
-    })))
 }
 
 /// Whether the report raised (or would have raised) an assessment alert: an `ASSESSMENT` alert was

@@ -31,6 +31,7 @@ fn state(pool: PgPool) -> AppState {
         alert_min_level: persona_guard::notify::DEFAULT_ALERT_MIN_LEVEL,
         alert_detail: persona_guard::notify::AlertDetail::default(),
         alert_verdict: persona_guard::notify::VerdictAlerts::default(),
+        verdict_quorum: persona_guard::quorum::DEFAULT_QUORUM,
         http: persona_guard::notify::http_client(),
         queue_wake: Default::default(),
         // Zero TTL: every request re-checks `users.is_active`.
@@ -1582,12 +1583,26 @@ async fn labels_signal_feedback_review_sampling_stats_and_export(pool: PgPool) {
             .unwrap();
     assert_eq!(audited, 2);
 
-    // Reopening drops the label and the feedback that came with it.
-    let (code, b) = call(
+    // Reopening a closed case requires an admin, drops the label and the feedback that came with
+    // it, and starts a new voting round.
+    let (code, _) = call(
         &app,
         Method::PATCH,
         &format!("/cases/{risky_case}"),
         &analyst,
+        Some(json!({ "status": "IN_REVIEW" })),
+    )
+    .await;
+    assert_eq!(
+        code,
+        StatusCode::FORBIDDEN,
+        "only an admin may reopen a closed case"
+    );
+    let (code, b) = call(
+        &app,
+        Method::PATCH,
+        &format!("/cases/{risky_case}"),
+        &admin,
         Some(json!({ "status": "IN_REVIEW" })),
     )
     .await;
