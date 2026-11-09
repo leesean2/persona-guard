@@ -27,7 +27,7 @@ pub fn majority(quorum: u32) -> u32 {
 
 /// Checks a `VERDICT_QUORUM` value. Odd, so that two-way splits always produce a majority.
 pub fn validate(quorum: u32) -> Result<u32, String> {
-    if quorum == 0 || quorum > MAX_QUORUM || quorum % 2 == 0 {
+    if quorum == 0 || quorum > MAX_QUORUM || quorum.is_multiple_of(2) {
         return Err(format!(
             "VERDICT_QUORUM must be an odd number between 1 and {MAX_QUORUM}"
         ));
