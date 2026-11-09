@@ -48,6 +48,8 @@ services:
       # Which closed cases announce their verdict: alerted (default; only cases that were alerted)
       # | all | off. See README, "최종 판정 알림".
       ALERT_VERDICT: ${ALERT_VERDICT:-alerted}
+      # Analysts whose votes decide a case: odd 1..=9 (default 1 = one analyst decides).
+      VERDICT_QUORUM: ${VERDICT_QUORUM:-1}
     # A private CA for the SSO's TLS certificate: mount the PEM and point OIDC_CA_FILE at it.
     # volumes:
     #   - ./corp-ca.pem:/etc/persona-guard/corp-ca.pem:ro

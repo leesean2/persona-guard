@@ -18,6 +18,8 @@ pub struct Config {
     pub alert_detail: crate::notify::AlertDetail,
     /// Which closed cases announce their verdict (`ALERT_VERDICT`: all | alerted | off, default alerted).
     pub alert_verdict: crate::notify::VerdictAlerts,
+    /// Analysts whose votes decide a case (`VERDICT_QUORUM`: odd, 1..=9, default 1).
+    pub verdict_quorum: u32,
     /// Evaluation workers started in this process. 0 = only enqueue (workers run elsewhere).
     pub eval_workers: usize,
     /// Create `users` rows from SSO tokens on first request (default on).
@@ -72,6 +74,15 @@ impl Config {
             Ok(v) if !v.trim().is_empty() => crate::notify::VerdictAlerts::parse(&v)
                 .context("ALERT_VERDICT must be one of all, alerted, off")?,
             _ => crate::notify::VerdictAlerts::default(),
+        };
+        let verdict_quorum = match std::env::var("VERDICT_QUORUM") {
+            Ok(v) if !v.trim().is_empty() => v
+                .trim()
+                .parse::<u32>()
+                .map_err(|_| crate::quorum::validate(0).unwrap_err())
+                .and_then(crate::quorum::validate)
+                .map_err(anyhow::Error::msg)?,
+            _ => crate::quorum::DEFAULT_QUORUM,
         };
         let eval_workers = match std::env::var("EVAL_WORKERS") {
             Ok(v) => v
@@ -135,6 +146,7 @@ impl Config {
             alert_min_level,
             alert_detail,
             alert_verdict,
+            verdict_quorum,
             database_url: std::env::var("DATABASE_URL").context("DATABASE_URL is required")?,
             jwt_secret,
             oidc,

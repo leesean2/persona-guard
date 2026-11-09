@@ -40,6 +40,8 @@ services:
       ALERT_DETAIL: ${ALERT_DETAIL:-reasons}
       # alerted | all | off  (override: ALERT_VERDICT=all scripts/onprem-test.sh)
       ALERT_VERDICT: ${ALERT_VERDICT:-alerted}
+      # Quorum of 3 analysts (majority = 2) for the multi-analyst scenarios in scripts/onprem-test.sh.
+      VERDICT_QUORUM: ${VERDICT_QUORUM:-3}
       # Registry (RDAP) lookups for sender, company and link domains. This network has no internet,
       # so they go to the rdap-relay below, the only host the app asks (see src/domaincheck.rs).
       DOMAIN_CHECKS: "true"

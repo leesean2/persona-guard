@@ -10,12 +10,15 @@
   };
   const STATUS = { NEW: "신규", IN_REVIEW: "검토 중", CLOSED: "완료" };
   const THRESHOLDS = [30, 55, 80]; // MEDIUM, HIGH, CRITICAL start here
+  const POLL_MS = 3000;
 
   let token = "";
   let cases = [];
   let selected = null; // case id
   let filter = "open";
   let msgTimer = null;
+  let pollTimer = null;
+  let polling = false;
 
   function el(tag, props, ...kids) {
     const n = document.createElement(tag);
@@ -45,15 +48,31 @@
   // ---- queue ----------------------------------------------------------------------------------
   const isOpen = (c) => c.status !== "CLOSED";
   function visible() { return cases.filter((c) => filter === "all" || (filter === "closed" ? !isOpen(c) : isOpen(c))); }
+  function voteStatusText(c) {
+    const vt = c.votes || { round: 1, quorum: 1, majority: 1, cast: 0, remaining: 1, my_verdict: null };
+    const closed = c.status === "CLOSED";
+    const myVerdictLabel = vt.my_verdict ? ((VERDICTS[vt.my_verdict] || [vt.my_verdict])[0]) : "미투표";
+    return closed
+      ? "투표 현황: 현재 " + vt.cast + "/" + vt.quorum + " (확정 완료) · 내 판정: " + myVerdictLabel
+      : "투표 현황: 현재 " + vt.cast + "/" + vt.quorum + ", 확정까지 " + vt.remaining + "표 (과반 " + vt.majority + "표) · 내 판정: " + myVerdictLabel;
+  }
+  function caseKey(c) {
+    const vt = c.votes || {};
+    return [c.id, c.status, c.verdict, c.verdict_basis, c.score, c.level, vt.round, vt.cast, vt.remaining, vt.my_verdict].join("|");
+  }
   function renderList() {
     $("n-open").textContent = cases.filter(isOpen).length;
     $("n-closed").textContent = cases.filter((c) => !isOpen(c)).length;
     for (const b of $("tabs").querySelectorAll("[data-f]")) b.setAttribute("aria-pressed", String(b.dataset.f === filter));
-    const ul = $("cases"); ul.replaceChildren();
+    const ul = $("cases");
+    const focusedCase = ul.contains(document.activeElement) && document.activeElement.dataset ? document.activeElement.dataset.case : null;
+    ul.replaceChildren();
     const rows = visible();
     $("empty").hidden = rows.length > 0;
     for (const c of rows) {
-      const state = isOpen(c) ? (STATUS[c.status] || c.status) : ((VERDICTS[c.verdict] || [c.verdict || "완료"])[0]);
+      const vt = c.votes;
+      const voteTag = isOpen(c) && vt && vt.quorum > 1 ? " · " + vt.cast + "/" + vt.quorum : "";
+      const state = isOpen(c) ? ((STATUS[c.status] || c.status) + voteTag) : ((VERDICTS[c.verdict] || [c.verdict || "완료"])[0]);
       const hi = c.level === "HIGH" || c.level === "CRITICAL";
       const li = el("li", { class: hi && isOpen(c) ? "hi" : "", role: "option", tabindex: "0", "aria-selected": String(c.id === selected), "data-case": c.id },
         dot(c.level),
@@ -66,11 +85,40 @@
         else if (e.key === "ArrowUp" && li.previousElementSibling) { e.preventDefault(); li.previousElementSibling.focus(); }
       });
       ul.append(li);
+      if (focusedCase && c.id === focusedCase) li.focus();
     }
   }
   async function loadCases() {
     try { cases = (await api("/cases")).items; renderList(); }
     catch (e) { say(e.message, "err"); throw e; }
+  }
+  async function pollCases() {
+    if (!token || polling || document.visibilityState === "hidden") return;
+    polling = true;
+    try {
+      const prevById = new Map(cases.map((c) => [c.id, c]));
+      const prevSig = cases.map(caseKey).join(";");
+      const fresh = (await api("/cases")).items;
+      const nextSig = fresh.map(caseKey).join(";");
+      const newCount = prevById.size > 0 ? fresh.filter((c) => !prevById.has(c.id)).length : 0;
+      cases = fresh;
+      if (prevSig !== nextSig) renderList();
+      if (newCount > 0) say("새 신고 " + newCount + "건이 접수되었습니다", "ok");
+      if (selected) {
+        const prev = prevById.get(selected);
+        const cur = fresh.find((c) => c.id === selected);
+        if (cur && prev) {
+          const vs = $("detail").querySelector(".vote-status");
+          if (vs) vs.textContent = voteStatusText(cur);
+          const prevRound = (prev.votes && prev.votes.round) || 1;
+          const curRound = (cur.votes && cur.votes.round) || 1;
+          if (prev.status !== cur.status || prevRound !== curRound || prev.score !== cur.score) {
+            await openCase(cur);
+          }
+        }
+      }
+    } catch (_) { /* background poll keeps quiet unless user interacts */ }
+    finally { polling = false; }
   }
 
   // ---- detail ---------------------------------------------------------------------------------
@@ -123,7 +171,9 @@
     box.append(el("h3", { text: "신고 내용" }), el("p", { class: "summary", text: r.summary }));
     if (r.request_types && r.request_types.length) box.append(el("p", { class: "req", text: "요청 유형 " + r.request_types.join(" · ") + (r.attachments_received ? " · 첨부 수신" : "") }));
 
-    const feedback = {};
+    const vt = c.votes || { round: 1, quorum: 1, majority: 1, cast: 0, remaining: 1, my_verdict: null, my_note: null, my_signal_feedback: {} };
+    const closed = c.status === "CLOSED";
+    const feedback = Object.assign({}, (!closed && vt.my_signal_feedback) || {});
     box.append(el("h3", { text: "탐지된 신호" + (a && a.signals.length ? " " + a.signals.length : "") }));
     if (a && a.signals.length === 0) box.append(el("p", { class: "none", text: "탐지된 신호가 없습니다" }));
     else if (a) {
@@ -131,8 +181,10 @@
       for (const s of a.signals) {
         const ctl = el("div", { class: "seg-ctl", role: "group", "aria-label": s.rule + " 신호가 맞았는지" });
         const choices = [["", "판단 안 함"], ["CORRECT", "신호가 맞음"], ["WRONG", "신호가 틀림"]];
+        const initVal = feedback[s.rule] || "";
         const buttons = choices.map(([val, label]) => {
-          const b = el("button", { type: "button", "aria-pressed": String(val === ""), text: label });
+          const b = el("button", { type: "button", "aria-pressed": String(val === initVal), text: label });
+          b.disabled = closed;
           b.addEventListener("click", () => {
             if (val) feedback[s.rule] = val; else delete feedback[s.rule];
             for (const x of buttons) x.setAttribute("aria-pressed", String(x === b));
@@ -152,36 +204,64 @@
       box.append(el("h3", { text: "확인 절차" }), el("ul", { class: "actions-list" }, ...a.recommended_actions.map((t) => el("li", { text: typeof t === "string" ? t : (t.text || JSON.stringify(t)) }))));
     }
 
-    // ---- verdict
+    // ---- verdict (quorum voting; closed cases refuse further votes until an admin reopens them)
     const panel = el("div", { class: "verdict" });
-    if (c.status === "CLOSED") panel.append(el("p", { class: "closed-note", text: "이미 판정됨: " + ((VERDICTS[c.verdict] || [c.verdict])[0]) + ". 다른 판정으로 바꾸면 변경 알림이 다시 전송될 수 있고, 같은 판정을 다시 저장하면 알림은 가지 않습니다." }));
-    const fs = el("fieldset", { class: "opts" });
-    fs.append(el("legend", { class: "muted", text: "판정 선택" }));
-    for (const [v, [label, meaning]] of Object.entries(VERDICTS)) {
-      fs.append(el("label", { class: "opt" }, el("input", { type: "radio", name: "verdict", value: v }), el("div", {}, el("b", { text: label }), el("span", { text: meaning }))));
-    }
-    const note = el("textarea", { maxlength: "2000", placeholder: "판정 근거 (예: 공식 대표번호로 담당자 확인)", "aria-label": "판정 메모" });
-    const save = el("button", { type: "button", class: "primary", text: "판정 저장" });
-    const hint = el("span", { class: "hint", text: "한 번 더 누르면 저장됩니다. 접수 알림이 갔던 케이스는 저장 후 최종 판정 알림이 채널로 전송됩니다." });
-    let armed = null;
-    const reset = () => { armed = null; save.textContent = "판정 저장"; save.classList.remove("armed"); };
-    save.addEventListener("click", async () => {
-      const v = (fs.querySelector("input:checked") || {}).value;
-      if (!v) { say("판정을 먼저 고르세요", "err"); return; }
-      if (!armed) { // two clicks: a verdict closes the case and can notify the channel
-        save.textContent = "저장 · " + VERDICTS[v][0]; save.classList.add("armed");
-        armed = setTimeout(reset, 6000); return;
+    panel.append(el("p", { class: "vote-status", text: voteStatusText(c) }));
+
+    if (closed) {
+      const finalLabel = (VERDICTS[c.verdict] || [c.verdict || "완료"])[0];
+      const basisNote = c.verdict_basis === "NO_MAJORITY" ? " (세 판정이 갈려 과반 없음 → 판단 불가로 확정)" : "";
+      panel.append(el("p", { class: "closed-note", text: "확정된 판정: " + finalLabel + basisNote + ". 닫힌 케이스는 판정을 바꿀 수 없으며, 관리자가 재검토로 다시 열면 투표를 처음부터 다시 받습니다." }));
+      const reopen = el("button", { type: "button", text: "재검토를 위해 다시 열기 (관리자)" });
+      reopen.addEventListener("click", async () => {
+        reopen.disabled = true;
+        try {
+          await api("/cases/" + c.id, { method: "PATCH", body: JSON.stringify({ status: "IN_REVIEW" }) });
+          say("케이스를 다시 열었습니다. 새 투표 라운드가 시작됩니다.", "ok");
+          await loadCases(); const fresh = cases.find((x) => x.id === c.id); if (fresh) await openCase(fresh);
+        } catch (e) { say(e.message, "err"); reopen.disabled = false; }
+      });
+      panel.append(el("div", { class: "save-row" }, reopen));
+    } else {
+      const fs = el("fieldset", { class: "opts" });
+      fs.append(el("legend", { class: "muted", text: vt.my_verdict ? "판정 선택 (다시 저장하면 내 투표가 바뀝니다)" : "판정 선택" }));
+      for (const [v, [label, meaning]] of Object.entries(VERDICTS)) {
+        const input = el("input", { type: "radio", name: "verdict", value: v });
+        if (vt.my_verdict === v) input.checked = true;
+        fs.append(el("label", { class: "opt" }, input, el("div", {}, el("b", { text: label }), el("span", { text: meaning }))));
       }
-      clearTimeout(armed); armed = null; save.disabled = true;
-      try {
-        const out = await api("/cases/" + c.id + "/verdict", { method: "POST", body: JSON.stringify({ verdict: v, note: note.value.trim() || null, signal_feedback: feedback }) });
-        say("판정을 저장했습니다: " + ((VERDICTS[out.verdict] || [out.verdict])[0]) + ". " + (out.alert_queued
-          ? "최종 판정 알림을 보냈습니다. 설정된 채널(Mattermost·Slack)에서 확인하세요."
-          : "이 판정은 알림 대상이 아닙니다 (같은 판정이거나, 접수 알림이 가지 않은 케이스이거나, 알림이 꺼져 있음)."), "ok");
-        await loadCases(); const fresh = cases.find((x) => x.id === c.id); if (fresh) await openCase(fresh);
-      } catch (e) { say(e.message, "err"); save.disabled = false; reset(); }
-    });
-    panel.append(fs, note, el("div", { class: "save-row" }, save, hint));
+      const note = el("textarea", { maxlength: "2000", placeholder: "판정 근거 (예: 공식 대표번호로 담당자 확인)", "aria-label": "판정 메모" });
+      if (vt.my_note) note.value = vt.my_note;
+      const defaultBtnText = vt.my_verdict ? "내 판정 변경" : "판정 저장";
+      const save = el("button", { type: "button", class: "primary", text: defaultBtnText });
+      const hint = el("span", { class: "hint", text: vt.quorum > 1
+        ? "한 번 더 누르면 저장됩니다. 과반(" + vt.majority + "/" + vt.quorum + ")이 모인 순간에만 케이스가 닫히고 최종 판정 알림이 전송됩니다."
+        : "한 번 더 누르면 저장됩니다. 접수 알림이 갔던 케이스는 저장 후 최종 판정 알림이 채널로 전송됩니다." });
+      let armed = null;
+      const reset = () => { armed = null; save.textContent = defaultBtnText; save.classList.remove("armed"); };
+      save.addEventListener("click", async () => {
+        const v = (fs.querySelector("input:checked") || {}).value;
+        if (!v) { say("판정을 먼저 고르세요", "err"); return; }
+        if (!armed) { // two clicks: a vote can close the case and notify the channel
+          save.textContent = "저장 · " + VERDICTS[v][0]; save.classList.add("armed");
+          armed = setTimeout(reset, 6000); return;
+        }
+        clearTimeout(armed); armed = null; save.disabled = true;
+        try {
+          const out = await api("/cases/" + c.id + "/verdict", { method: "POST", body: JSON.stringify({ verdict: v, note: note.value.trim() || null, signal_feedback: feedback }) });
+          const ov = out.votes || vt;
+          if (out.status === "CLOSED") {
+            say("판정이 확정되었습니다: " + ((VERDICTS[out.verdict] || [out.verdict])[0]) + " (" + ov.cast + "/" + ov.quorum + "). " + (out.alert_queued
+              ? "최종 판정 알림을 보냈습니다. 설정된 채널(Mattermost·Slack)에서 확인하세요."
+              : "이 케이스는 최종 판정 알림 대상이 아닙니다 (접수 알림이 가지 않았거나, 알림이 꺼져 있음)."), "ok");
+          } else {
+            say("투표를 저장했습니다: 현재 " + ov.cast + "/" + ov.quorum + ", 확정까지 " + ov.remaining + "표 · 내 판정: " + ((VERDICTS[out.my_verdict] || [out.my_verdict])[0]) + ". 확정 전에는 알림이 가지 않습니다.", "ok");
+          }
+          await loadCases(); const fresh = cases.find((x) => x.id === c.id); if (fresh) await openCase(fresh);
+        } catch (e) { say(e.message, "err"); save.disabled = false; reset(); }
+      });
+      panel.append(fs, note, el("div", { class: "save-row" }, save, hint));
+    }
     box.append(el("h3", { text: "판정" }), panel);
   }
 
@@ -189,13 +269,15 @@
   function connected(on) {
     $("app").hidden = !on; $("gate").hidden = on;
     $("login").hidden = on; $("session").hidden = !on;
+    clearInterval(pollTimer); pollTimer = null;
+    if (on) pollTimer = setInterval(pollCases, POLL_MS);
   }
   $("login").addEventListener("submit", async (e) => {
     e.preventDefault();
     token = $("token").value.trim().replace(/^Bearer\s+/i, "");
     $("token").value = "";
     if (!token) return;
-    try { await loadCases(); connected(true); say("연결되었습니다", "ok"); }
+    try { await loadCases(); connected(true); say("연결되었습니다 (3초마다 실시간 자동 갱신)", "ok"); }
     catch (_) { token = ""; connected(false); }
   });
   $("disconnect").addEventListener("click", () => {
@@ -205,4 +287,7 @@
   });
   $("tabs").addEventListener("click", (e) => { const f = e.target.closest("[data-f]"); if (f) { filter = f.dataset.f; renderList(); } });
   $("reload").addEventListener("click", () => loadCases().catch(() => {}));
+  document.addEventListener("visibilitychange", () => {
+    if (token && document.visibilityState === "visible") pollCases();
+  });
 })();

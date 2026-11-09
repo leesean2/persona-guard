@@ -18,6 +18,7 @@ pub mod notify;
 pub mod oidc;
 pub mod provision;
 pub mod queue;
+pub mod quorum;
 pub mod replay;
 pub mod retention;
 pub mod scoring;
@@ -41,6 +42,8 @@ pub struct AppState {
     pub alert_detail: notify::AlertDetail,
     /// Which closed cases announce their verdict (`ALERT_VERDICT`, default `alerted`).
     pub alert_verdict: notify::VerdictAlerts,
+    /// Analysts whose votes decide a case (`VERDICT_QUORUM`, odd, default 1; see `quorum`).
+    pub verdict_quorum: u32,
     pub http: reqwest::Client,
     /// Wakes idle evaluation workers right after a job is enqueued (they also poll).
     pub queue_wake: std::sync::Arc<tokio::sync::Notify>,

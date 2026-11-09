@@ -4,6 +4,7 @@
 *.log
 /.docker-nocreds/
 /.analyst-token
+/.analyst-tokens
 /_to_delete/
 __pycache__/
 *.pyc
