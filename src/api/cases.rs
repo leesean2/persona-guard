@@ -731,12 +731,8 @@ pub async fn verdict(
                     } else {
                         None
                     };
-                    let count = |j: &str| {
-                        merged_feedback
-                            .values()
-                            .filter(|v| v.as_str() == j)
-                            .count()
-                    };
+                    let count =
+                        |j: &str| merged_feedback.values().filter(|v| v.as_str() == j).count();
                     let payload = notify::verdict_payload(
                         &notify::VerdictAlert {
                             report_id,

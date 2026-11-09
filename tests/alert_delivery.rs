@@ -1359,10 +1359,7 @@ async fn quorum_voting_closes_and_alerts_only_when_decided(pool: PgPool) {
             .fetch_one(&st.pool)
             .await
             .unwrap();
-    assert_eq!(
-        round1_rows, 3,
-        "round 1 votes remain for the audit trail"
-    );
+    assert_eq!(round1_rows, 3, "round 1 votes remain for the audit trail");
 }
 
 #[sqlx::test(migrations = "./migrations")]

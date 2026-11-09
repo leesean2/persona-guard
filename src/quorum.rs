@@ -96,8 +96,14 @@ impl Tally {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Outcome {
     /// Not decided yet. `remaining` = votes until the quorum is full (it can close earlier).
-    Pending { cast: u32, remaining: u32 },
-    Decided { verdict: CaseVerdict, basis: Basis },
+    Pending {
+        cast: u32,
+        remaining: u32,
+    },
+    Decided {
+        verdict: CaseVerdict,
+        basis: Basis,
+    },
 }
 
 /// Decides a round from its votes.
@@ -237,12 +243,33 @@ mod tests {
 
     #[test]
     fn open_rounds_report_how_many_votes_are_left() {
-        assert_eq!(tally(&[], 3), Outcome::Pending { cast: 0, remaining: 3 });
-        assert_eq!(tally(&[TP], 3), Outcome::Pending { cast: 1, remaining: 2 });
-        assert_eq!(tally(&[TP, FP], 3), Outcome::Pending { cast: 2, remaining: 1 });
+        assert_eq!(
+            tally(&[], 3),
+            Outcome::Pending {
+                cast: 0,
+                remaining: 3
+            }
+        );
+        assert_eq!(
+            tally(&[TP], 3),
+            Outcome::Pending {
+                cast: 1,
+                remaining: 2
+            }
+        );
+        assert_eq!(
+            tally(&[TP, FP], 3),
+            Outcome::Pending {
+                cast: 2,
+                remaining: 1
+            }
+        );
         assert_eq!(
             tally(&[TP, FP, UN, TP], 5),
-            Outcome::Pending { cast: 4, remaining: 1 }
+            Outcome::Pending {
+                cast: 4,
+                remaining: 1
+            }
         );
     }
 
@@ -250,7 +277,8 @@ mod tests {
     fn two_way_splits_always_reach_a_majority_once_the_quorum_is_full() {
         for q in [1u32, 3, 5, 7, 9] {
             for tp in 0..=q {
-                let votes: Vec<CaseVerdict> = (0..q).map(|i| if i < tp { TP } else { FP }).collect();
+                let votes: Vec<CaseVerdict> =
+                    (0..q).map(|i| if i < tp { TP } else { FP }).collect();
                 assert!(
                     matches!(
                         tally(&votes, q),
