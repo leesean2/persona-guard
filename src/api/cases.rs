@@ -14,6 +14,7 @@ use crate::{
     db,
     domain::{CaseVerdict, RiskLevel, Role},
     error::AppError,
+    notify::{self, AlertDetail, VerdictAlerts},
     AppState,
 };
 
@@ -385,6 +386,16 @@ pub async fn verdict(
     }
 
     let mut tx = st.pool.begin().await?;
+    // Read the previous state under a row lock, so that two concurrent calls with the same verdict
+    // cannot both see "not closed yet" and both announce it.
+    let (was_closed, previous_verdict): (bool, Option<String>) = sqlx::query_as(
+        "SELECT status = 'CLOSED', verdict::text FROM cases WHERE id = $1 FOR UPDATE",
+    )
+    .bind(id)
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or(AppError::NotFound)?;
+    let verdict_changed = !was_closed || previous_verdict.as_deref() != Some(body.verdict.as_str());
     let report_id: Uuid = sqlx::query_scalar(
         "UPDATE cases
          SET verdict = $2::text::case_verdict, verdict_note = $3, status = 'CLOSED',
@@ -454,6 +465,44 @@ pub async fn verdict(
     .bind(body.verdict.as_str())
     .execute(&mut *tx)
     .await?;
+    let mut alert_queued = false;
+    // The verdict alert is part of the verdict: queued in this transaction, so it exists exactly
+    // when the verdict was stored (see `notify`). Without a webhook there is nothing to queue.
+    if st.webhook_url.is_some() && verdict_changed && st.alert_verdict != VerdictAlerts::Off {
+        let alerted = st.alert_verdict == VerdictAlerts::All
+            || report_was_alerted(&mut tx, report_id, st.alert_min_level).await?;
+        if notify::should_alert_verdict(st.alert_verdict, verdict_changed, alerted) {
+            let initial = initial_assessment(&mut tx, report_id).await?;
+            let assignee: Option<String> = if st.alert_detail == AlertDetail::Full {
+                sqlx::query_scalar(
+                    "SELECT u.display_name FROM cases c JOIN users u ON u.id = c.assigned_to
+                     WHERE c.id = $1",
+                )
+                .bind(id)
+                .fetch_optional(&mut *tx)
+                .await?
+            } else {
+                None
+            };
+            let count =
+                |j: SignalJudgement| body.signal_feedback.values().filter(|v| **v == j).count();
+            let payload = notify::verdict_payload(
+                &notify::VerdictAlert {
+                    report_id,
+                    case_id: id,
+                    verdict: body.verdict,
+                    initial,
+                    signals_correct: count(SignalJudgement::Correct),
+                    signals_wrong: count(SignalJudgement::Wrong),
+                    note: body.note.as_deref(),
+                    assignee: assignee.as_deref(),
+                },
+                st.alert_detail,
+            );
+            notify::enqueue_kind(&mut *tx, report_id, notify::KIND_VERDICT, &payload).await?;
+            alert_queued = true;
+        }
+    }
     tx.commit().await?;
 
     db::audit(
@@ -475,7 +524,44 @@ pub async fn verdict(
         "status": "CLOSED",
         "verdict": body.verdict.as_str(),
         "signal_feedback": body.signal_feedback.len(),
+        // Whether this call queued a verdict alert (false: same verdict repeated, the case was
+        // never alerted and `ALERT_VERDICT=alerted`, or alerts are off). Lets a client say so.
+        "alert_queued": alert_queued,
     })))
+}
+
+/// Whether the report raised (or would have raised) an assessment alert: an `ASSESSMENT` alert was
+/// queued for it, or its first automatic assessment reached `min_level`. The first covers a report
+/// that only got there on re-evaluation, the second one alerted before `ALERT_MIN_LEVEL` changed.
+async fn report_was_alerted(
+    tx: &mut sqlx::PgConnection,
+    report_id: Uuid,
+    min_level: RiskLevel,
+) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM alert_deliveries WHERE report_id = $1 AND kind = 'ASSESSMENT')
+             OR COALESCE((SELECT level >= $2::text::risk_level FROM assessments
+                          WHERE report_id = $1 ORDER BY created_at ASC LIMIT 1), FALSE)",
+    )
+    .bind(report_id)
+    .bind(min_level.as_str())
+    .fetch_one(tx)
+    .await
+}
+
+/// Level and score of the report's first automatic assessment.
+async fn initial_assessment(
+    tx: &mut sqlx::PgConnection,
+    report_id: Uuid,
+) -> Result<Option<(RiskLevel, f64)>, sqlx::Error> {
+    let row: Option<(String, f64)> = sqlx::query_as(
+        "SELECT level::text, score::float8 FROM assessments
+         WHERE report_id = $1 ORDER BY created_at ASC LIMIT 1",
+    )
+    .bind(report_id)
+    .fetch_optional(tx)
+    .await?;
+    Ok(row.and_then(|(l, s)| RiskLevel::parse(&l).map(|l| (l, s))))
 }
 
 #[derive(Deserialize)]

@@ -28,6 +28,9 @@ fn state(pool: PgPool) -> AppState {
         oidc: None,
         retention_days: 90,
         webhook_url: None,
+        alert_min_level: persona_guard::notify::DEFAULT_ALERT_MIN_LEVEL,
+        alert_detail: persona_guard::notify::AlertDetail::default(),
+        alert_verdict: persona_guard::notify::VerdictAlerts::default(),
         http: persona_guard::notify::http_client(),
         queue_wake: Default::default(),
         // Zero TTL: every request re-checks `users.is_active`.
@@ -1148,6 +1151,76 @@ async fn registry_facts_are_looked_up_once_cached_and_used_by_the_rules(pool: Pg
     );
 }
 
+#[sqlx::test(migrations = "./migrations")]
+async fn link_domains_are_looked_up_and_re_evaluated_once_the_registry_answers(pool: PgPool) {
+    use persona_guard::domaincheck::{recheck_undecided, Checker};
+    use std::sync::{atomic::Ordering, Arc};
+
+    let (bootstrap, up) = flaky_registry().await;
+    db::seed_rules(&pool).await.unwrap();
+    let mut st = state(pool);
+    let checker = Arc::new(Checker::insecure_for_tests(bootstrap));
+    st.domain_checker = Some(checker.clone());
+    let app = api::router(st.clone());
+    let reporter = Uuid::new_v4();
+
+    // One report gives the link as an explicit url, the other only in its summary (subdomain).
+    let mut a = report_body("@link-a", "5555555555555555");
+    a["urls"] = json!(["https://payload-site.com/setup.sh"]);
+    let mut b = report_body("@link-b", "6666666666666666");
+    b["summary"] = json!("asked me to open https://portal.payload-site.com/start and log in");
+    let (ra, _) = create_report_with(&app, &st, reporter, a).await;
+    let (rb, _) = create_report_with(&app, &st, reporter, b).await;
+    while queue::run_one(&st).await.unwrap() {}
+
+    let rules_of = |id: Uuid| {
+        let app = app.clone();
+        async move {
+            let (_, r) = call(
+                &app,
+                Method::GET,
+                &format!("/reports/{id}"),
+                &bearer(reporter, Role::Member),
+                None,
+            )
+            .await;
+            r["assessment"]["signals"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|s| s["rule"].as_str().unwrap().to_string())
+                .collect::<Vec<_>>()
+        }
+    };
+
+    // The link domain was asked about (once, shared by both reports), but the registry was down.
+    let status: String =
+        sqlx::query_scalar("SELECT status FROM domain_checks WHERE domain = 'payload-site.com'")
+            .fetch_one(&st.pool)
+            .await
+            .unwrap();
+    assert_eq!(status, "UNKNOWN");
+    assert!(!rules_of(ra)
+        .await
+        .contains(&"NET_LINK_DOMAIN_NEW".to_string()));
+
+    // The registry answers (5 days old): both reports that link to it are re-evaluated.
+    up.store(true, Ordering::SeqCst);
+    sqlx::query("UPDATE domain_checks SET checked_at = now() - interval '2 hours'")
+        .execute(&st.pool)
+        .await
+        .unwrap();
+    assert_eq!(recheck_undecided(&st.pool, &checker).await.unwrap(), 2);
+    while queue::run_one(&st).await.unwrap() {}
+    for id in [ra, rb] {
+        let rules = rules_of(id).await;
+        assert!(
+            rules.contains(&"NET_LINK_DOMAIN_NEW".to_string()),
+            "{rules:?}"
+        );
+    }
+}
+
 /// A fake registry that can be taken down: while down, domain queries answer 503.
 async fn flaky_registry() -> (String, std::sync::Arc<std::sync::atomic::AtomicBool>) {
     use axum::{extract::Path, response::IntoResponse, routing::get, Json};
@@ -1724,4 +1797,50 @@ async fn shared_secret_tokens_still_work_next_to_company_sso_and_sso_tokens_need
             .0,
         StatusCode::OK
     );
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn call_request_types_are_stored_and_scored(pool: PgPool) {
+    // The new request types must exist in the database enum, not only in Rust.
+    let (st, app) = setup(pool).await;
+    let reporter = Uuid::new_v4();
+    let body = json!({
+        "platform": "LINKEDIN", "handle": "@deepfake_interviewer", "channel": "LINKEDIN",
+        "summary": "on the zoom interview they asked me to install a tool and give remote control",
+        "request_types": ["JOB_OFFER", "DURING_CALL", "REMOTE_CONTROL", "SCREEN_SHARE",
+                          "UNSCHEDULED_CALL"],
+        "attachments_received": false, "snapshot": {},
+    });
+    let (report_id, _) = create_report_with(&app, &st, reporter, body).await;
+    while queue::run_one(&st).await.unwrap() {}
+
+    let (code, r) = call(
+        &app,
+        Method::GET,
+        &format!("/reports/{report_id}"),
+        &bearer(reporter, Role::Member),
+        None,
+    )
+    .await;
+    assert_eq!(code, StatusCode::OK, "{r}");
+    let rules: Vec<&str> = r["assessment"]["signals"]
+        .as_array()
+        .expect("assessed")
+        .iter()
+        .map(|s| s["rule"].as_str().unwrap())
+        .collect();
+    for want in [
+        "REQ_REMOTE_CONTROL",
+        "REQ_ACTION_DURING_CALL",
+        "REQ_UNSCHEDULED_CALL",
+    ] {
+        assert!(rules.contains(&want), "{want} missing: {rules:?}");
+    }
+    let stored: Vec<String> =
+        sqlx::query_scalar("SELECT unnest(request_types)::text FROM reports WHERE id = $1")
+            .bind(report_id)
+            .fetch_all(&st.pool)
+            .await
+            .unwrap();
+    assert!(stored.contains(&"SCREEN_SHARE".to_string()), "{stored:?}");
 }

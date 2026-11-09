@@ -26,6 +26,9 @@ fn app() -> Router {
         oidc: None,
         retention_days: 90,
         webhook_url: None,
+        alert_min_level: persona_guard::notify::DEFAULT_ALERT_MIN_LEVEL,
+        alert_detail: persona_guard::notify::AlertDetail::default(),
+        alert_verdict: persona_guard::notify::VerdictAlerts::default(),
         http: persona_guard::notify::http_client(),
         queue_wake: Default::default(),
         // These tests never reach a database; the provisioning path is covered by the E2E suite.
@@ -333,4 +336,62 @@ async fn report_input_is_validated_before_touching_the_database() {
     ))
     .await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn the_analyst_screen_is_static_locked_down_and_carries_no_data() {
+    for (path, ct) in [
+        ("/analyst", "text/html"),
+        ("/analyst/app.js", "text/javascript"),
+        ("/analyst/app.css", "text/css"),
+    ] {
+        let res = app().oneshot(get(path, None)).await.unwrap();
+        assert_eq!(res.status(), StatusCode::OK, "{path}");
+        let h = res.headers();
+        assert!(
+            h[header::CONTENT_TYPE].to_str().unwrap().starts_with(ct),
+            "{path}"
+        );
+        let csp = h[header::CONTENT_SECURITY_POLICY].to_str().unwrap();
+        assert!(
+            csp.contains("default-src 'none'") && csp.contains("script-src 'self'"),
+            "{csp}"
+        );
+        assert!(!csp.contains("unsafe-inline"), "{csp}");
+        assert_eq!(h[header::X_CONTENT_TYPE_OPTIONS], "nosniff");
+        assert_eq!(h[header::CACHE_CONTROL], "no-store");
+    }
+    // The data stays behind the API's own token and role checks.
+    let (code, _) = call(get("/api/v1/cases", None)).await;
+    assert_eq!(code, StatusCode::UNAUTHORIZED);
+    let (code, _) = call(get("/api/v1/cases", Some(bearer(Role::Member)))).await;
+    assert_eq!(code, StatusCode::FORBIDDEN);
+}
+
+#[test]
+fn the_analyst_screen_never_builds_markup_from_report_text() {
+    // Report fields (handles, summaries, URLs) are attacker-controlled; the page may only use
+    // textContent. No inline script/handlers, no HTML sinks, no storage of the token.
+    let js = include_str!("../static/analyst/app.js");
+    let html = include_str!("../static/analyst/index.html");
+    for bad in [
+        "innerHTML",
+        "outerHTML",
+        "insertAdjacentHTML",
+        "document.write",
+        "eval(",
+        "localStorage",
+        "sessionStorage",
+        "document.cookie",
+    ] {
+        assert!(!js.contains(bad), "app.js uses {bad}");
+    }
+    assert!(
+        !html.contains("<script>") && !html.contains(" onclick="),
+        "no inline script"
+    );
+    assert!(
+        !html.contains("style=") && !html.contains("<style"),
+        "no inline style"
+    );
 }

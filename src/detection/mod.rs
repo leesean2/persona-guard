@@ -10,6 +10,7 @@ mod content;
 mod image;
 mod ioc;
 mod lookalike;
+pub mod meeting;
 mod metadata;
 mod normalize;
 mod registration;
@@ -45,7 +46,7 @@ pub struct RuleContext<'a> {
     pub messages: &'a [ContextMessage],
     /// How many *other* reported accounts sent a near-identical inbound message template.
     pub template_reuse_accounts: u32,
-    /// Registry facts about the identity domains (see [`identity_domains`]), keyed by
+    /// Registry facts about the identity and link domains (see [`lookup_domains`]), keyed by
     /// [`registrable_domain`]. Looked up before evaluation; empty when lookups are disabled.
     pub domain_checks: &'a DomainChecks,
 }
@@ -147,6 +148,53 @@ pub fn identity_domains(s: &SnapshotInput) -> Vec<(String, Vec<IdentityRole>)> {
             None => out.push((d, vec![role])),
         }
     }
+    out
+}
+
+/// At most this many link domains are asked about per report: a message pasted with dozens of
+/// links must not turn one report into dozens of registry requests.
+pub const MAX_LINK_DOMAINS: usize = 10;
+
+/// Registered domains of the report's links worth a registry lookup, in first-seen order.
+///
+/// Skipped, because their age says nothing about the contact: the identity domains (asked about
+/// already, and scored by `NET_DOMAIN_NEW`), well-known and trusted hiring/meeting platforms, URL
+/// shorteners (the link leads elsewhere), and shared hosting where anyone gets a subdomain of an
+/// old domain (`*.github.io`, `*.vercel.app`, ...; see [`registration::SHARED_HOSTING`]).
+pub fn link_domains(urls: &[String], snapshot: &SnapshotInput) -> Vec<String> {
+    let identity: Vec<String> = identity_domains(snapshot)
+        .into_iter()
+        .map(|(d, _)| d)
+        .collect();
+    let mut out: Vec<String> = Vec::new();
+    for host in urls.iter().filter_map(|u| host_of(u)) {
+        if ioc::is_allowed(&lookalike::display_host(&host), &[])
+            || sequence::is_shortener_host(&host)
+            || registration::is_shared_hosting(&host)
+        {
+            continue;
+        }
+        let Some(d) = registrable_domain(&host) else {
+            continue; // IP address or not a domain
+        };
+        if identity.contains(&d) || out.contains(&d) {
+            continue;
+        }
+        out.push(d);
+        if out.len() == MAX_LINK_DOMAINS {
+            break;
+        }
+    }
+    out
+}
+
+/// Every domain a report needs registry answers for: the identity domains, then the link domains.
+pub fn lookup_domains(snapshot: &SnapshotInput, urls: &[String]) -> Vec<String> {
+    let mut out: Vec<String> = identity_domains(snapshot)
+        .into_iter()
+        .map(|(d, _)| d)
+        .collect();
+    out.extend(link_domains(urls, snapshot));
     out
 }
 
@@ -466,6 +514,34 @@ pub const RULE_SPECS: &[RuleSpec] = &[
         params_json: "{}",
     },
     RuleSpec {
+        code: "REQ_REMOTE_CONTROL",
+        category: "REQUEST",
+        description: "Asked to allow remote control or install a remote-access tool",
+        explanation_template: "원격 제어 허용 또는 원격 접속 도구 설치를 요청",
+        // Same as REQ_FILE_INSTALL: handing over the keyboard is as bad as running their code.
+        weight: 25.0,
+        is_critical: false,
+        params_json: "{}",
+    },
+    RuleSpec {
+        code: "REQ_ACTION_DURING_CALL",
+        category: "REQUEST",
+        description: "Install / remote control / link requested on a video call, where the face proves nothing",
+        explanation_template: "화상 통화 중(또는 직후)에 기기 조작을 요구: {requests}",
+        weight: 15.0,
+        is_critical: false,
+        params_json: "{}",
+    },
+    RuleSpec {
+        code: "REQ_UNSCHEDULED_CALL",
+        category: "REQUEST",
+        description: "Pushed into a call without notice or with urgency",
+        explanation_template: "예고 없이 또는 급하게 통화를 요구",
+        weight: 10.0,
+        is_critical: false,
+        params_json: "{}",
+    },
+    RuleSpec {
         code: "IOC_DOMAIN_MATCH",
         category: "IOC",
         description: "A link or the sender e-mail domain is on the threat-intelligence list",
@@ -493,6 +569,16 @@ pub const RULE_SPECS: &[RuleSpec] = &[
         params_json: r#"{"protected_domains":[],"max_distance":1,"min_len":6,"allow_domains":[]}"#,
     },
     RuleSpec {
+        code: "NET_MEETING_LOOKALIKE",
+        category: "NETWORK",
+        description: "Link or sender domain imitates a video-meeting or scheduling platform (Zoom, Teams, Meet, ...)",
+        explanation_template: "{source} {host}이(가) 회의 플랫폼 {platform}을(를) 사칭 ({kind})",
+        // Same weight as the other imitation rules (NET_BRAND_LOOKALIKE, IOC_DOMAIN_LOOKALIKE).
+        weight: 35.0,
+        is_critical: false,
+        params_json: r#"{"allow_domains":[]}"#,
+    },
+    RuleSpec {
         code: "NET_DOMAIN_UNREGISTERED",
         category: "NETWORK",
         description: "The sender or claimed company domain does not exist at its registry",
@@ -509,6 +595,17 @@ pub const RULE_SPECS: &[RuleSpec] = &[
         weight: 30.0,
         is_critical: false,
         params_json: r#"{"max_age_days":180}"#,
+    },
+    RuleSpec {
+        code: "NET_LINK_DOMAIN_NEW",
+        category: "NETWORK",
+        description: "A link in the report points to a domain registered shortly before first contact",
+        explanation_template: "링크 도메인 {domain}은(는) 등록 {days}일 된 신규 도메인 (기준 {limit}일 미만)",
+        // Below MEDIUM on its own: genuine new sites exist (a startup, an event page). Together
+        // with what the link is for (a meeting imitation, an install request) it adds up.
+        weight: 20.0,
+        is_critical: false,
+        params_json: r#"{"max_age_days":30}"#,
     },
     RuleSpec {
         code: "IOC_HANDLE_MATCH",
@@ -546,6 +643,18 @@ pub const RULE_SPECS: &[RuleSpec] = &[
         is_critical: false,
         params_json: r#"{"min_stages":2,"trusted_domains":[]}"#,
     },
+    RuleSpec {
+        code: "SEQ_DIRECT_PAYLOAD",
+        category: "BEHAVIOR",
+        description: "Hiring contact asks to run/install something without moving to another channel first",
+        explanation_template: "다른 채널로 옮기지 않고 채용 맥락에서 바로 실행·설치를 요청 ({n}번째 메시지)",
+        // Half of SEQ_GROOMING_TO_PAYLOAD: honest take-homes have this exact shape, and there is
+        // no channel move to corroborate it. It lifts a quiet report into review, never alone
+        // into an alert.
+        weight: 10.0,
+        is_critical: false,
+        params_json: r#"{"trusted_domains":[]}"#,
+    },
 ];
 
 pub fn spec_for(code: &str) -> Option<&'static RuleSpec> {
@@ -564,15 +673,21 @@ fn all_rules() -> Vec<Box<dyn Rule>> {
         Box::new(request::CodingTestExternal),
         Box::new(request::ChannelMove),
         Box::new(request::VideoAvoid),
+        Box::new(request::RemoteControl),
+        Box::new(request::ActionDuringCall),
+        Box::new(request::UnscheduledCall),
         Box::new(ioc::DomainMatch),
         Box::new(ioc::DomainLookalike),
         Box::new(brand::BrandLookalike),
+        Box::new(meeting::MeetingLookalike),
         Box::new(registration::DomainUnregistered),
         Box::new(registration::DomainNew),
+        Box::new(registration::LinkDomainNew),
         Box::new(ioc::HandleMatch),
         Box::new(image::HashReuse),
         Box::new(content::TemplateReuse),
         Box::new(sequence::GroomingSequence),
+        Box::new(sequence::DirectPayloadRequest),
     ]
 }
 
@@ -1458,6 +1573,127 @@ mod tests {
         let mut f = Fixture::benign();
         f.urls = vec!["https://verifyid-login.example/x".into()];
         assert!(f.eval(&Engine::with_defaults()).signals.is_empty());
+    }
+
+    #[test]
+    fn direct_payload_fires_without_a_channel_move_and_never_with_one() {
+        let msgs = |bodies: &[&str]| -> Vec<ContextMessage> {
+            bodies
+                .iter()
+                .map(|b| ContextMessage {
+                    inbound: true,
+                    body: b.to_string(),
+                })
+                .collect()
+        };
+        let engine = Engine::with_defaults();
+
+        // An established (possibly taken-over) account that keeps the lure on LinkedIn.
+        let mut f = Fixture::benign();
+        f.snapshot.claimed_title = Some("Technical Recruiter".into());
+        f.request_types = vec![RequestType::JobOffer, RequestType::CodingTest];
+        f.urls = vec!["https://github.com/defi-labs-hr/assessment".into()];
+        f.messages = msgs(&[
+            "Hi, we are hiring",
+            "Take-home: https://github.com/defi-labs-hr/assessment clone it and run npm start",
+        ]);
+        let e = f.eval(&engine);
+        assert_eq!(
+            codes(&e),
+            vec!["REQ_CODING_TEST_EXTERNAL", "SEQ_DIRECT_PAYLOAD"]
+        );
+        assert_eq!(e.score, 35.0);
+        assert_eq!(e.level, RiskLevel::Medium); // into review, not into an alert
+        let s = e
+            .signals
+            .iter()
+            .find(|s| s.rule == "SEQ_DIRECT_PAYLOAD")
+            .unwrap();
+        assert_eq!(s.evidence["payload_position"], 2);
+        assert_eq!(s.evidence["hiring_context"], "MESSAGE");
+        assert!(!s.evidence.to_string().contains("github"));
+
+        // a channel move first: only SEQ_GROOMING_TO_PAYLOAD, the same evidence is not counted twice
+        f.messages = msgs(&[
+            "Hi, we are hiring",
+            "Let's talk on Telegram",
+            "Take-home: https://github.com/defi-labs-hr/assessment clone it and run npm start",
+        ]);
+        let c = codes(&f.eval(&engine)).join(",");
+        assert!(c.contains("SEQ_GROOMING_TO_PAYLOAD") && !c.contains("SEQ_DIRECT_PAYLOAD"));
+
+        // hiring context from the reporter's request type alone
+        let mut g = Fixture::benign();
+        g.messages = msgs(&["run the attached installer before Monday"]);
+        assert!(!codes(&g.eval(&engine)).contains(&"SEQ_DIRECT_PAYLOAD"));
+        g.request_types = vec![RequestType::Investment];
+        let e = g.eval(&engine);
+        let s = e
+            .signals
+            .iter()
+            .find(|s| s.rule == "SEQ_DIRECT_PAYLOAD")
+            .unwrap();
+        assert_eq!(s.evidence["hiring_context"], "REQUEST_TYPE");
+
+        // the organisation's own domains are trusted through the rule's parameter
+        let mut h = Fixture::benign();
+        h.messages = msgs(&[
+            "Welcome aboard! Before your first day in the role",
+            "please install the VPN client from https://vpn.acme-corp.com/client",
+        ]);
+        assert!(codes(&h.eval(&engine)).contains(&"SEQ_DIRECT_PAYLOAD"));
+        let mut cfg = spec_for("SEQ_DIRECT_PAYLOAD").unwrap().default_config();
+        cfg.params = serde_json::json!({ "trusted_domains": ["acme-corp.com"] });
+        let ours = Engine::new(&HashMap::from([("SEQ_DIRECT_PAYLOAD".to_string(), cfg)]));
+        assert!(!codes(&h.eval(&ours)).contains(&"SEQ_DIRECT_PAYLOAD"));
+    }
+
+    #[test]
+    fn call_context_rules_score_what_was_asked_on_a_call() {
+        use RequestType::*;
+        let engine = Engine::with_defaults();
+        let run = |types: &[RequestType]| {
+            let mut f = Fixture::benign();
+            f.request_types = types.to_vec();
+            f.eval(&engine)
+        };
+        let codes_of = |types: &[RequestType]| {
+            let mut c: Vec<String> = run(types).signals.iter().map(|s| s.rule.clone()).collect();
+            c.sort();
+            c
+        };
+
+        assert_eq!(codes_of(&[RemoteControl]), vec!["REQ_REMOTE_CONTROL"]);
+        assert_eq!(
+            codes_of(&[DuringCall, FileInstall]),
+            vec!["REQ_ACTION_DURING_CALL", "REQ_FILE_INSTALL"]
+        );
+        assert_eq!(
+            codes_of(&[DuringCall, RemoteControl]),
+            vec!["REQ_ACTION_DURING_CALL", "REQ_REMOTE_CONTROL"]
+        );
+        // screen sharing on a call is routine in live-coding interviews: recorded, not scored
+        assert!(codes_of(&[DuringCall, ScreenShare]).is_empty());
+        assert!(codes_of(&[ScreenShare]).is_empty());
+        // a call alone, or a request outside a call, is not a call request
+        assert!(codes_of(&[DuringCall]).is_empty());
+        assert!(!codes_of(&[FileInstall]).contains(&"REQ_ACTION_DURING_CALL".to_string()));
+        assert_eq!(codes_of(&[UnscheduledCall]), vec!["REQ_UNSCHEDULED_CALL"]);
+
+        // evidence names what was asked, and whether the screen was shared too
+        let e = run(&[DuringCall, LinkClick, ScreenShare]);
+        let s = e
+            .signals
+            .iter()
+            .find(|s| s.rule == "REQ_ACTION_DURING_CALL")
+            .unwrap();
+        assert_eq!(s.evidence["requests"], serde_json::json!(["LINK_CLICK"]));
+        assert_eq!(s.evidence["screen_shared"], true);
+
+        // a convincing interviewer on a real Zoom call who asks for a tool and remote control
+        let e = run(&[JobOffer, DuringCall, RemoteControl, FileInstall]);
+        assert_eq!(e.score, 65.0);
+        assert_eq!(e.level, RiskLevel::High);
     }
 
     #[test]

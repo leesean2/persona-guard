@@ -41,6 +41,13 @@ services:
       EVAL_WORKERS: ${EVAL_WORKERS:-2}
       AUTO_PROVISION_USERS: ${AUTO_PROVISION_USERS:-true}
       ALERT_WEBHOOK_URL: ${ALERT_WEBHOOK_URL:-}
+      # Lowest level that triggers an alert: LOW | MEDIUM | HIGH | CRITICAL (default HIGH).
+      ALERT_MIN_LEVEL: ${ALERT_MIN_LEVEL:-HIGH}
+      # How much an alert explains: minimal | reasons (default) | full. See README, "알림".
+      ALERT_DETAIL: ${ALERT_DETAIL:-reasons}
+      # Which closed cases announce their verdict: alerted (default; only cases that were alerted)
+      # | all | off. See README, "최종 판정 알림".
+      ALERT_VERDICT: ${ALERT_VERDICT:-alerted}
     # A private CA for the SSO's TLS certificate: mount the PEM and point OIDC_CA_FILE at it.
     # volumes:
     #   - ./corp-ca.pem:/etc/persona-guard/corp-ca.pem:ro

@@ -11,6 +11,8 @@ RUN mkdir -p src && echo 'fn main() {}' > src/main.rs && echo '' > src/lib.rs \
 
 COPY migrations ./migrations
 COPY src ./src
+# The analyst screen is embedded into the binary (include_str!).
+COPY static ./static
 # Copied files can be older than the stub build output; force cargo to rebuild the real crate.
 RUN touch src/main.rs src/lib.rs && cargo build --release
 

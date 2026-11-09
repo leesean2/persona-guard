@@ -19,6 +19,7 @@ mod labels;
 mod reports;
 mod rules;
 mod stats;
+mod ui;
 
 /// `GET /ready` — 200 when a trivial query succeeds within 2 seconds, otherwise 503. The body
 /// never says why: this endpoint is unauthenticated and must not leak connection details.
@@ -70,5 +71,6 @@ pub fn router(state: AppState) -> Router {
         // Readiness: this instance can serve requests, i.e. the database answers.
         .route("/ready", get(ready))
         .nest("/api/v1", v1)
+        .merge(ui::routes())
         .with_state(state)
 }

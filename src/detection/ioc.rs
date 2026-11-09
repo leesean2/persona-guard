@@ -22,6 +22,9 @@ const WELL_KNOWN: &[&str] = &[
     "docker.com",
     "npmjs.com",
     "linkedin.com",
+    // LinkedIn's own shortener: genuine (never an imitation), but no longer a trusted link host
+    // in `sequence`, since it can wrap any destination.
+    "lnkd.in",
     "x.com",
     "twitter.com",
     "facebook.com",

@@ -104,7 +104,7 @@ pub fn split_registrable(host: &str) -> Option<Registrable> {
 /// Folds characters people confuse so that `micros0ft`, `rnicrosoft`, `micro-soft` and Cyrillic
 /// look-alikes all reduce to the same string as `microsoft`. Applied to both sides, so the
 /// mapping only has to be consistent, not linguistically correct.
-fn skeleton(name: &str) -> String {
+pub(super) fn skeleton(name: &str) -> String {
     let single: String = name
         .chars()
         .filter(|c| *c != '-')

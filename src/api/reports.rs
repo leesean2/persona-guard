@@ -237,7 +237,7 @@ pub async fn preview(
     let domain_checks = domaincheck::checks_for(
         &st.pool,
         st.domain_checker.as_deref(),
-        &replay::identity_domain_names(&body.snapshot),
+        &replay::domain_names(&body.snapshot, &urls),
     )
     .await?;
     let eval = run_engine(

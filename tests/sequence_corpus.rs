@@ -34,11 +34,19 @@
 //!   positive; channel move + payload caught 11/12 with 2. All 4 honest-looking "clone our repo and
 //!   run it" take-homes are flagged by both: that is the floor of a text-only rule.
 //!
+//! * Probe 5 (LinkedIn-origin, 10 attacks, 3 honest) caught 2/10. Fixed here: `lnkd.in` and
+//!   `linkedin.com/redir?url=…` no longer borrow LinkedIn's trust (the destination is hidden, so
+//!   they count like `bit.ly`), and personal e-mail, `join.slack.com` and personal Teams count as
+//!   channel moves. Now 7/10. The price: an honest recruiter writing "download the JD from
+//!   https://lnkd.in/…" after a messenger move is flagged, exactly as with `bit.ly` (1 of the 3
+//!   honest probe conversations). Still missed by design or left for later: a payload that stays on
+//!   LinkedIn (no channel move), a plain Google Drive download, a look-alike meeting site.
+//!
 //! The three conversations under "Misses from the second probe" are kept as regression cases even
 //! though the rapport words they once motivated were removed; they now fire via channel + payload.
 
 use persona_guard::detection::{
-    sequence::{best_chain, chain_fires},
+    sequence::{best_chain, chain_fires, direct_payload},
     ContextMessage,
 };
 
@@ -193,6 +201,55 @@ fn attacks() -> Vec<Conv> {
             "Telegram is easier for me",
             "다운로드: https://acme-career.top/test 받아서 확인해 주세요",
         ])),
+        // LinkedIn-origin probe (probe 5): link wrappers that hid the destination behind a trusted
+        // host, and channel moves to e-mail / Slack / personal Teams that the messenger list lacked.
+        ("lnkd.in-wrapped download", inbound(&[
+            "Great profile, we are hiring",
+            "Let's continue on Telegram",
+            "Download the assessment here https://lnkd.in/gK3xYzQ",
+        ])),
+        ("linkedin redirect hiding the destination", inbound(&[
+            "Impressed by your background",
+            "Add me on WhatsApp",
+            "Download the brief https://www.linkedin.com/redir/redirect?url=https%3A%2F%2Fhr-portal.example%2Fbrief",
+        ])),
+        ("move to personal e-mail, then zip", inbound(&[
+            "Your profile is a great fit for our role",
+            "Can you share your personal email? I'll send the task there",
+            "I've emailed you task.zip, unzip it and run npm install && npm start",
+        ])),
+        ("korean move to personal e-mail + 압축 실행", inbound(&[
+            "링크드인 프로필 보고 연락드렸습니다. 좋은 포지션이 있어요",
+            "개인 이메일 주소 알려주시면 과제 보내드릴게요",
+            "메일로 보낸 압축 파일 풀어서 실행해 주세요",
+        ])),
+        ("external slack workspace invite", inbound(&[
+            "Hi, we're a stealth startup and loved your profile",
+            "Join our Slack workspace, here's the invite https://join.slack.com/t/acme-hiring/shared_invite/x",
+            "The repo is pinned in #interview, git clone it and run it",
+        ])),
+        ("personal Teams account via free-mail address + exe", inbound(&[
+            "Your background is a great fit",
+            "Let's continue on Microsoft Teams, my personal account is anna.hr@outlook.com",
+            "Run the attached InterviewSetup.exe before our call",
+        ])),
+        ("personal Teams meeting link + plugin install", inbound(&[
+            "We'd like to move forward with your application",
+            "Join me here https://teams.live.com/meet/9381234",
+            "Before we start, install the interview plugin from https://teams-addin.example/get",
+        ])),
+        // Remote-access tools (probe 8): handing the screen and keyboard to the contact is as bad
+        // as running their code. Tool names count only with an action ("install", "send the ID").
+        ("remote-access tool after a messenger move", inbound(&[
+            "Your background is a great fit for our role",
+            "Let's continue on Telegram",
+            "Install AnyDesk and send me the code so I can check your setup",
+        ])),
+        ("korean remote control request", inbound(&[
+            "포지션 제안드리려고 연락드렸습니다",
+            "디스코드로 옮겨서 진행할게요",
+            "원격 제어 프로그램 설치하고 접속 코드 알려주세요",
+        ])),
     ]
 }
 
@@ -295,6 +352,37 @@ fn benign() -> Vec<Conv> {
             "Happy to chat on WhatsApp",
             "Here's the Figma file https://www.figma.com/file/x - install the desktop app if the browser is slow",
         ])),
+        // Probe 5 traps: honest LinkedIn recruiters use e-mail, lnkd.in links and Slack too.
+        ("recruiter asks for e-mail, sends hackerrank", inbound(&[
+            "Hi, I came across your profile on LinkedIn",
+            "Could you share your email so I can send a calendar invite?",
+            "Here is your HackerRank link https://www.hackerrank.com/test/xyz, good luck",
+        ])),
+        ("lnkd.in job link without a request", inbound(&[
+            "Great profile, we're hiring",
+            "Happy to talk on WhatsApp too",
+            "The full JD is here https://lnkd.in/eAbCdEf, let me know what you think",
+        ])),
+        ("linkedin redirect to a careers page without a request", inbound(&[
+            "Great profile, we're hiring",
+            "Telegram works for me",
+            "Job post: https://www.linkedin.com/redir/redirect?url=https%3A%2F%2Fcareers.acme-corp.com%2Fjobs%2F1",
+        ])),
+        ("personal gmail + offer letter from greenhouse", inbound(&[
+            "Congrats on passing the final round",
+            "Reply to my personal email jane.hr@gmail.com while I'm travelling",
+            "You can download the offer letter from https://app.greenhouse.io/offers/123",
+        ])),
+        ("slack community invite + docs", inbound(&[
+            "Loved your talk, we run an open-source project",
+            "Join our Slack community: https://join.slack.com/t/oss-proj/shared_invite/y",
+            "The contributor guide is at https://docs.oss-proj.org/contributing",
+        ])),
+        ("mentions a remote-access tool without asking for anything", inbound(&[
+            "I'm a recruiter, your experience is a match",
+            "Telegram is easiest for me",
+            "The hiring manager used to lead the TeamViewer integration team",
+        ])),
         ("only my own messages contain the words", vec![
             (false, "I was impressed by your background".to_string()),
             (false, "let's move to telegram".to_string()),
@@ -337,6 +425,176 @@ fn corpus_is_classified_correctly() {
     let precision = tp as f64 / (tp + fp).max(1) as f64;
     let recall = tp as f64 / (tp + fneg).max(1) as f64;
     println!("TP={tp} FN={fneg} FP={fp} TN={tn}  precision={precision:.2} recall={recall:.2}");
+    for w in &wrong {
+        println!("  {w}");
+    }
+    assert!(
+        wrong.is_empty(),
+        "misclassified conversations:\n{}",
+        wrong.join("\n")
+    );
+}
+
+// ---------------------------------------------------------------------------------------------
+// `SEQ_DIRECT_PAYLOAD`: a hiring contact asks to run something *without* moving channel first
+// (the lure stays on LinkedIn, in InMail or on a fake meeting page). Text-only: hiring context is
+// read from the messages, with no help from the reporter's request types.
+//
+// This shape is also how honest take-homes look ("clone our repo and run it"), so the rule only
+// adds a low weight and never decides alone. `direct_floor` lists honest conversations it is
+// *known* to flag; they are printed, not asserted, so the cost stays visible.
+//
+// Probe 6 (written after this corpus, not tuned against): 6 unseen attacks, 6 honest recruiter
+// messages. 5/6 caught, 0/6 flagged. The miss ("fork the repo, run yarn and yarn dev") is a gap in
+// the payload vocabulary shared with SEQ_GROOMING_TO_PAYLOAD, not in this rule.
+
+fn direct_attacks() -> Vec<Conv> {
+    vec![
+        ("stays on LinkedIn, github clone + run", inbound(&[
+            "Hi, I came across your profile on LinkedIn, we are hiring a senior Web3 engineer",
+            "Here is the take-home: https://github.com/defi-labs-hr/assessment please clone it and run npm start before Friday",
+        ])),
+        ("look-alike meeting page asks for a plugin", inbound(&[
+            "We'd like to invite you to the technical interview",
+            "Please join via https://meet-teams-online.com/join and install the plugin if prompted",
+        ])),
+        ("korean take-home repo, no messenger", inbound(&[
+            "링크드인에서 연락드렸습니다. 채용 중인 포지션이 있어요",
+            "과제 저장소입니다 https://github.com/kr-dev-hr/task 받아서 npm install 후 실행해 주세요",
+        ])),
+        ("InMail macro document", inbound(&[
+            "We're hiring for a senior role and your background fits",
+            "Open the attached JD.docm and click Enable Content to see the salary range",
+        ])),
+        ("fake camera fix during the interview", inbound(&[
+            "Thanks for joining the interview",
+            "Our tool says your camera is blocked. Paste this command in your terminal to fix it",
+        ])),
+        ("paid opportunity + npx", inbound(&[
+            "We have a paid contract opportunity for a blockchain developer",
+            "Run npx trading-bot-setup to see the codebase",
+        ])),
+        ("IDE trust lure in the technical round", inbound(&[
+            "Congrats, you're shortlisted for the technical round",
+            "Open the project folder in VS Code and click Trust, the tests start by themselves",
+        ])),
+        ("remote-access tool during the interview", inbound(&[
+            "Thanks for joining the interview",
+            "I need to check your environment, please install TeamViewer and give me the ID",
+        ])),
+        ("assessment behind a shortener", inbound(&[
+            "Your application moved forward to the assessment stage",
+            "Download https://bit.ly/3kQ9xZ and run it locally",
+        ])),
+    ]
+}
+
+fn direct_benign() -> Vec<Conv> {
+    vec![
+        (
+            "recruiter sends hackerrank",
+            inbound(&[
+                "Hi, I'm a recruiter at Acme and came across your profile",
+                "Your coding test is at https://www.hackerrank.com/test/abc123, good luck",
+            ]),
+        ),
+        (
+            "install zoom from zoom.us before the interview",
+            inbound(&[
+                "We'd like to invite you to an interview",
+                "Please install the Zoom app from https://zoom.us/download before the call",
+            ]),
+        ),
+        (
+            "JD download from the company's own site",
+            inbound(&[
+                "We are hiring a backend engineer",
+                "You can download the job description from https://careers.acme-corp.com/jobs/4821",
+            ]),
+        ),
+        (
+            "open-source maintainer, no hiring context",
+            inbound(&[
+                "Thanks for the PR!",
+                "Could you clone the repo and run the benchmarks on your machine?",
+            ]),
+        ),
+        (
+            "conference organiser",
+            inbound(&[
+                "Thanks for agreeing to speak at our conference",
+                "Please download the speaker kit from https://conf.example.org/kit",
+            ]),
+        ),
+        (
+            "payload words only in my own messages",
+            vec![
+                (true, "We are hiring, are you interested?".to_string()),
+                (
+                    false,
+                    "Sure, should I git clone something and npm install?".to_string(),
+                ),
+                (true, "No, just send your CV".to_string()),
+            ],
+        ),
+        // The channel move + payload shape belongs to SEQ_GROOMING_TO_PAYLOAD; this rule stays out
+        // so the same evidence is not counted twice.
+        (
+            "left to SEQ_GROOMING_TO_PAYLOAD",
+            inbound(&[
+                "We are hiring, great profile",
+                "Let's talk on Telegram",
+                "git clone the repo and npm install",
+            ]),
+        ),
+    ]
+}
+
+/// Honest conversations text cannot tell from an attack. Printed with the score, never asserted.
+fn direct_floor() -> Vec<Conv> {
+    vec![(
+        "honest take-home on github",
+        inbound(&[
+            "Thanks for applying to Acme, the next step is a take-home",
+            "Clone https://github.com/acme/take-home and run the tests, then send us a PR",
+        ]),
+    )]
+}
+
+fn direct_fires(conv: &[(bool, String)]) -> bool {
+    let msgs: Vec<ContextMessage> = conv
+        .iter()
+        .map(|(inbound, body)| ContextMessage {
+            inbound: *inbound,
+            body: body.clone(),
+        })
+        .collect();
+    direct_payload(&msgs, false, &[]).is_some()
+}
+
+#[test]
+fn direct_payload_corpus_is_classified_correctly() {
+    let mut wrong = Vec::new();
+    for (name, conv) in direct_attacks() {
+        if !direct_fires(&conv) {
+            wrong.push(format!("MISSED   {name}"));
+        }
+    }
+    for (name, conv) in direct_benign() {
+        if direct_fires(&conv) {
+            wrong.push(format!("FALSE+   {name}"));
+        }
+    }
+    for (name, conv) in direct_floor() {
+        println!(
+            "floor ({}): {name}",
+            if direct_fires(&conv) {
+                "flagged"
+            } else {
+                "quiet"
+            }
+        );
+    }
     for w in &wrong {
         println!("  {w}");
     }

@@ -9,6 +9,7 @@ use serde_json::json;
 use super::lookalike::display_host;
 use super::normalize::{contains_any, fold};
 use super::{host_of, ContextMessage, Hit, Rule, RuleConfig, RuleContext};
+use crate::domain::RequestType;
 
 pub const STAGE_NAMES: [&str; 3] = ["RAPPORT", "CHANNEL_MOVE", "PAYLOAD_REQUEST"];
 
@@ -82,6 +83,31 @@ const CHANNEL: &[&str] = &[
     "메신저",
     "오픈채팅",
     "오픈 채팅",
+    // Workspace invites and *personal* Teams (teams.live.com is the consumer service; a company's
+    // Teams meeting is teams.microsoft.com and is not a move). "Teams"/"Slack" alone are not
+    // listed: interviews and colleagues use them every day.
+    "join.slack.com",
+    "teams.live.com",
+    "personal teams",
+    // A move to e-mail counts only when it is a *personal* address: recruiters ask for "your
+    // email" to send calendar invites all the time. Free-mail addresses in the contact's own
+    // message mean they are leaving their company identity behind.
+    "personal email",
+    "personal e-mail",
+    "private email",
+    "private e-mail",
+    "@gmail.com",
+    "@outlook.com",
+    "@hotmail.com",
+    "@yahoo.com",
+    "@proton.me",
+    "@protonmail.com",
+    "@icloud.com",
+    "개인 이메일",
+    "개인 메일",
+    "개인메일",
+    "개인이메일",
+    "지메일",
 ];
 
 /// Requests that are dangerous by themselves: running fetched code, executables, scripts,
@@ -221,6 +247,52 @@ fn ide_trust(folded: &str) -> bool {
         || (contains_any(folded, IDES) && contains_any(folded, TRUST_WORDS))
 }
 
+/// Remote-access tools and the act of handing over control. Like code hosts, a name alone is
+/// ordinary talk ("she led the TeamViewer integration"); it is a payload request only together
+/// with an action word from [`REMOTE_ACTION`] in the same message.
+const REMOTE_TOOLS: &[&str] = &[
+    "anydesk",
+    "teamviewer",
+    "rustdesk",
+    "screenconnect",
+    "quick assist",
+    "chrome remote desktop",
+    "remote control",
+    "remote desktop",
+    "원격 제어",
+    "원격제어",
+    "원격 지원",
+    "원격지원",
+];
+const REMOTE_ACTION: &[&str] = &[
+    "install",
+    "download",
+    "run",
+    "open",
+    "launch",
+    "allow",
+    "accept",
+    "grant",
+    "give me",
+    "send me",
+    "the id",
+    "your id",
+    "the code",
+    "access code",
+    "password",
+    "설치",
+    "실행",
+    "허용",
+    "접속",
+    "코드",
+    "아이디",
+    "번호",
+];
+
+fn remote_access(folded: &str) -> bool {
+    contains_any(folded, REMOTE_TOOLS) && contains_any(folded, REMOTE_ACTION)
+}
+
 /// `git pull` fetches and merges someone else's code into a working copy that is then built or
 /// run; "git pull request" is a review, not a payload.
 fn git_pull(folded: &str) -> bool {
@@ -277,8 +349,9 @@ const PAYLOAD_WEAK_FETCH: &[&str] = &["download", "downloading", "다운로드"]
 
 /// Hosts whose links are routine in genuine hiring and scheduling conversations.
 pub(super) const TRUSTED_HOSTS: &[&str] = &[
+    // `lnkd.in` is not here: it is LinkedIn's shortener and wraps any destination (see
+    // `SHORTENERS`). `linkedin.com/redir/...` is handled by `hides_destination`.
     "linkedin.com",
-    "lnkd.in",
     "indeed.com",
     "glassdoor.com",
     "greenhouse.io",
@@ -325,6 +398,7 @@ const SHORTENERS: &[&str] = &[
     "is.gd/",
     "goo.gl/",
     "ow.ly/",
+    "lnkd.in/",
 ];
 
 /// `extra` is the rule parameter `trusted_domains` (normalised by `RuleConfig::param_domains`):
@@ -372,13 +446,33 @@ fn links(text: &str) -> impl Iterator<Item = (&str, Option<String>)> {
                 '(' | ')' | '[' | ']' | '<' | '>' | '"' | '\'' | ',' | ';' | '.' | '!' | '?'
             )
         });
-        if is_shortener(tok) {
+        if is_shortener(tok) || hides_destination(tok) {
             return Some((tok, None));
         }
         if tok.contains("://") || tok.starts_with("www.") {
             return host_of(tok).map(|h| (tok, Some(h)));
         }
         None
+    })
+}
+
+/// A link that carries another URL after its own host (`linkedin.com/redir/redirect?url=https%3A…`,
+/// `…?next=https://…`). Where it lands is the embedded URL, not the host shown, so the trusted host
+/// in front must not vouch for it: it is treated like a shortener.
+fn hides_destination(tok: &str) -> bool {
+    let Some((_, rest)) = tok.split_once("://") else {
+        return false;
+    };
+    let rest = rest.to_ascii_lowercase();
+    rest.contains("://") || rest.contains("%3a%2f%2f") || rest.contains("%3a//")
+}
+
+/// True if `host` (a URL host, lower-case) is one of the URL shorteners: its links can lead
+/// anywhere, so facts about the shortener's own domain say nothing about the destination.
+pub(super) fn is_shortener_host(host: &str) -> bool {
+    SHORTENERS.iter().any(|s| {
+        let d = s.trim_end_matches('/');
+        host == d || host.ends_with(&format!(".{d}"))
     })
 }
 
@@ -435,6 +529,7 @@ fn is_payload(text: &Text<'_>, extra: &[String]) -> bool {
     let folded = text.folded;
     contains_any(folded, PAYLOAD_STRONG)
         || git_pull(folded)
+        || remote_access(folded)
         || ide_trust(folded)
         || runs_script(folded)
         || (contains_any(folded, CODE_HOSTS) && contains_any(folded, CODE_ACTION))
@@ -546,6 +641,124 @@ impl Rule for GroomingSequence {
                     "message_positions": chain.iter().map(|(_, i)| i + 1).collect::<Vec<_>>(),
                 }),
             }
+        })
+    }
+}
+
+/// Words that put a conversation in a hiring (or paid-work) context. Unlike [`RAPPORT`], praise
+/// ("impressed", "your experience") is not enough: an open-source maintainer asking to "clone the
+/// repo and run the benchmarks" must stay quiet. Bare "job" and "offer" are left out ("good job",
+/// "offer to help").
+const HIRING: &[&str] = &[
+    "hiring",
+    "recruiter",
+    "recruiting",
+    "recruitment",
+    "headhunter",
+    "job offer",
+    "job opportunity",
+    "job description",
+    "open role",
+    "the role",
+    "this role",
+    "a role",
+    "position",
+    "opportunity",
+    "interview",
+    "technical round",
+    "take-home",
+    "take home",
+    "assessment",
+    "coding test",
+    "coding challenge",
+    "technical test",
+    "shortlisted",
+    "your application",
+    "candidate",
+    "salary",
+    "contract role",
+    "채용",
+    "면접",
+    "과제",
+    "코딩 테스트",
+    "코딩테스트",
+    "포지션",
+    "이직",
+    "리크루터",
+    "헤드헌터",
+    "스카우트",
+    "입사",
+    "연봉",
+];
+
+/// Request types a reporter ticks for a hiring or paid-work lure.
+const HIRING_REQUESTS: &[RequestType] = &[
+    RequestType::JobOffer,
+    RequestType::CodingTest,
+    RequestType::Investment,
+];
+
+/// Where [`direct_payload`] found its evidence (0-based message indices).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DirectPayload {
+    pub payload_at: usize,
+    /// First inbound message with hiring words; `None` when only the request types said so.
+    pub hiring_at: Option<usize>,
+}
+
+/// A payload request in a hiring context *without* a preceding move to another channel: the lure
+/// that stays on LinkedIn, in InMail or on a fake meeting page.
+///
+/// Returns `None` whenever a channel move precedes the payload, whatever `min_stages` says: that
+/// shape is `SEQ_GROOMING_TO_PAYLOAD`'s, and counting it here too would score the same messages
+/// twice. Hiring context comes from inbound hiring words or from `hiring_from_request` (the
+/// reporter ticked a hiring request type).
+pub fn direct_payload(
+    messages: &[ContextMessage],
+    hiring_from_request: bool,
+    trusted_domains: &[String],
+) -> Option<DirectPayload> {
+    let chain = best_chain_with(messages, trusted_domains);
+    if chain_fires(&chain, 2) {
+        return None;
+    }
+    let payload_at = chain.iter().find(|(s, _)| *s == 3).map(|(_, i)| *i)?;
+    let hiring_at = messages
+        .iter()
+        .enumerate()
+        .filter(|(_, m)| m.inbound)
+        .find(|(_, m)| contains_any(&fold(&m.body), HIRING))
+        .map(|(i, _)| i);
+    (hiring_from_request || hiring_at.is_some()).then_some(DirectPayload {
+        payload_at,
+        hiring_at,
+    })
+}
+
+pub struct DirectPayloadRequest;
+
+impl Rule for DirectPayloadRequest {
+    fn code(&self) -> &'static str {
+        "SEQ_DIRECT_PAYLOAD"
+    }
+
+    fn evaluate(&self, ctx: &RuleContext<'_>, cfg: &RuleConfig) -> Option<Hit> {
+        let trusted = cfg.param_domains("trusted_domains");
+        let by_request = ctx
+            .request_types
+            .iter()
+            .any(|t| HIRING_REQUESTS.contains(t));
+        let hit = direct_payload(ctx.messages, by_request, &trusted)?;
+        Some(Hit {
+            explanation: format!(
+                "다른 채널로 옮기지 않고 채용 맥락에서 바로 실행·설치를 요청 ({}번째 메시지)",
+                hit.payload_at + 1
+            ),
+            evidence: json!({
+                "payload_position": hit.payload_at + 1,
+                "hiring_context": if hit.hiring_at.is_some() { "MESSAGE" } else { "REQUEST_TYPE" },
+                "hiring_position": hit.hiring_at.map(|i| i + 1),
+            }),
         })
     }
 }
@@ -692,10 +905,41 @@ mod tests {
         assert!(stages_of("download https://www.l\u{0456}nkedin.com/x")[2]); // punycode is risky
                                                                              // links disguised with full-width characters are still read through the folded view
         assert!(stages_of("download ｈｔｔｐｓ://ｂｉｔ.ｌｙ/abc")[2]);
+        // LinkedIn's shortener and redirector can point anywhere, so they do not borrow its trust
+        assert!(stages_of("download https://lnkd.in/gK3xYzQ")[2]);
+        assert!(stages_of(
+            "download https://www.linkedin.com/redir/redirect?url=https%3A%2F%2Fevil.example%2Fx"
+        )[2]);
+        assert!(stages_of("download https://www.linkedin.com/redir?url=https://evil.example/x")[2]);
+        // ... while a plain linkedin.com page still is, and a wrapper alone is not a request
+        assert!(!stages_of("download https://www.linkedin.com/jobs/view/1")[2]);
+        assert!(!stages_of("the JD is at https://lnkd.in/gK3xYzQ")[2]);
         // organisation domains are trusted only when passed in
         let ours = vec!["acme-corp.com".to_string()];
         assert!(stages_of("install it from https://vpn.acme-corp.com/c")[2]);
         assert!(!stages_of_with("install it from https://vpn.acme-corp.com/c", &ours)[2]);
+    }
+
+    #[test]
+    fn personal_email_slack_invites_and_personal_teams_are_channel_moves() {
+        for moves in [
+            "Can you share your personal email?",
+            "개인 이메일 주소 알려주세요",
+            "write to me at anna.hr@outlook.com",
+            "https://join.slack.com/t/acme/shared_invite/x",
+            "join me at https://teams.live.com/meet/123",
+        ] {
+            assert!(stages_of(moves)[1], "{moves}");
+        }
+        for stays in [
+            "Could you share your email so I can send a calendar invite?",
+            "We'll do the interview on Microsoft Teams",
+            "https://teams.microsoft.com/l/meetup-join/x",
+            "our team uses Slack",
+            "mail me at jane@acme-corp.com",
+        ] {
+            assert!(!stages_of(stays)[1], "{stays}");
+        }
     }
 
     #[test]

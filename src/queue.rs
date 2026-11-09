@@ -179,7 +179,7 @@ async fn process(st: &AppState, job: &Claimed) -> anyhow::Result<()> {
     let already_alerted = previous_level
         .as_deref()
         .and_then(RiskLevel::parse)
-        .is_some_and(notify::should_alert);
+        .is_some_and(|l| notify::should_alert(l, st.alert_min_level));
     let assessment_id = db::persist_assessment(
         &mut tx,
         &rules,
@@ -209,15 +209,21 @@ async fn process(st: &AppState, job: &Claimed) -> anyhow::Result<()> {
     }
     // The alert is part of the result: queued in the same transaction, so it exists exactly when
     // the assessment does (see `notify`). Without a webhook there is nothing to queue.
-    let alert = notify::should_alert(eval.level) && !already_alerted;
+    let alert = notify::should_alert(eval.level, st.alert_min_level) && !already_alerted;
     if alert && st.webhook_url.is_some() {
         let case_id: Option<Uuid> = sqlx::query_scalar("SELECT id FROM cases WHERE report_id = $1")
             .bind(job.report_id)
             .fetch_optional(&mut *tx)
             .await?;
         if let Some(case_id) = case_id {
-            let rules: Vec<String> = eval.signals.iter().map(|s| s.rule.clone()).collect();
-            let body = notify::payload(job.report_id, case_id, eval.level, eval.score, &rules);
+            let body = notify::payload(
+                job.report_id,
+                case_id,
+                eval.level,
+                eval.score,
+                &eval.signals,
+                st.alert_detail,
+            );
             notify::enqueue(&mut *tx, job.report_id, &body).await?;
         }
     }

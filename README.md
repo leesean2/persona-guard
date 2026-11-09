@@ -9,7 +9,7 @@ Axum 0.7 · sqlx 0.8(PostgreSQL, 런타임 쿼리) · tokio · jsonwebtoken(HS25
 ## 구조
 ```
 migrations/0001_init.sql   스키마 (enum, 인덱스, 보관기간 컬럼)
-src/detection/             Rule trait + 규칙 19개 (metadata / sender / registration / request / ioc / brand / image / content / sequence), Engine
+src/detection/             Rule trait + 규칙 25개 (metadata / sender / registration / request / ioc / brand / meeting / image / content / sequence), Engine
 src/domaincheck.rs         발신·회사 도메인의 등록 여부·등록일을 RDAP로 조회하고 domain_checks에 캐시
 src/scoring.rs             점수 합산·등급·권장 조치
 src/domain.rs              enum, 입력 DTO, 검증, URL 추출
@@ -31,6 +31,7 @@ export AUTO_PROVISION_USERS=true  # SSO 토큰으로 users 행 자동 생성(기
 export USER_SYNC_TTL_SECS=60      # 동기화 결과를 기억하는 시간(기본 60, 계정 비활성화 반영 지연의 상한)
 export DOMAIN_CHECKS=true         # 발신·회사 도메인을 등록 기관(RDAP)에 조회(기본 true, 외부 https 통신 필요)
 export RDAP_BOOTSTRAP_URL=https://data.iana.org/rdap/dns.json   # 기본값. https만 허용
+# export RDAP_RELAY_URL=http://rdap-relay:8080   # 인터넷이 없는 망: 등록일 조회를 이 내부 중계로만 보냄(아래 온프렘 참고)
 cargo run --release
 ```
 시작 시 마이그레이션을 적용하고 `RULE_SPECS`의 기본 규칙을 `detection_rules`에 시드합니다(이미 있으면 건드리지 않음).
@@ -103,6 +104,7 @@ export OIDC_CA_FILE=/etc/persona-guard/corp-ca.pem
 | GET | /stats/labels | ANALYST+ (판정 수집 현황: 판정별·등급별 건수, 표본의 공격 비율, 목표 대비 진행률) |
 | GET | /labels/export | ADMIN (`after`, `limit` ≤ 1000. 판정 + 규칙 코드 데이터셋, 개인정보 없음) |
 | GET | /audit-logs | ADMIN (`action`, `actor_id`, `before_id`, `limit`) |
+| GET | /analyst | 없음 (정적 화면. 데이터는 API의 토큰·권한 검사 뒤에만 있음) |
 | GET | /alerts | ADMIN (`status`, `limit`. webhook 전달 내역) |
 | POST | /alerts/:id/retry | ADMIN (`FAILED` 알림을 같은 `delivery_id`로 재전송) |
 | GET | /clusters, /clusters/:id | ANALYST+ (멤버·연결 근거. 신고된 계정만 포함) |
@@ -124,6 +126,9 @@ export OIDC_CA_FILE=/etc/persona-guard/corp-ca.pem
   도입·맺음말까지 고쳐 쓴 변형(약 14)은 기본값으로는 놓치며, 규칙 파라미터를 올리면 잡힙니다. 12단어 미만 메시지는 지문을 만들지 않습니다.
 - **접촉 시퀀스 (`SEQ_GROOMING_TO_PAYLOAD`)**: 수신 메시지에서 친밀감 형성 → 채널 이동 → 파일/링크 요청의 순서 체인을 찾습니다.
   근거에는 단계명과 메시지 위치만 남고 원문은 들어가지 않습니다. 키워드 기반이라 한계가 있습니다.
+  - **채널 이동 없는 직행 요청 (`SEQ_DIRECT_PAYLOAD`, 가중치 10)**: LinkedIn·InMail·가짜 회의 페이지 안에서 끝나는 미끼처럼, 채용 맥락(수신 메시지의 채용 단어 또는 신고자가 고른 `JOB_OFFER`/`CODING_TEST`/`INVESTMENT`)에서 다른 채널로 옮기지 않고 바로 실행·설치를 요청하면 발동합니다.
+    채널 이동이 앞서면 발동하지 않습니다(`SEQ_GROOMING_TO_PAYLOAD`가 맡으며 같은 근거를 두 번 세지 않음). 정직한 과제 안내와 모양이 같아 단독으로는 알림 기준(HIGH)에 닿지 않게 낮게 두었습니다.
+    처음 보는 문장으로 만든 검증(공격 6, 진짜 리크루터 6)에서 5/6 탐지·오탐 0이었습니다. 조직 자체 도메인은 `trusted_domains` 파라미터로 제외합니다.
   - **판정 조건 `min_stages`(기본 2)**: `2`는 **채널 이동 뒤 파일/링크 요청**이 있으면 발동하고, 친밀감 형성은 있으면 근거에 남기기만 합니다. `3`은 세 단계를 모두 요구하는 이전 방식입니다.
     진짜 채용 담당자도 칭찬으로 대화를 시작하므로 친밀감 단계는 구분력이 거의 없고, 이를 필수로 두면 사전에 없는 인사말("Congrats, you're shortlisted" 등)마다 공격을 놓쳤습니다.
     처음 보는 대화로 만든 검증 세트(공격 12, 진짜 외부 접촉 14)에서 `3`은 6/12 탐지·오탐 1, `2`는 11/12 탐지·오탐 2였습니다.
@@ -179,7 +184,40 @@ export OIDC_CA_FILE=/etc/persona-guard/corp-ca.pem
 
 ## 알림
 `ALERT_WEBHOOK_URL`을 지정하면 HIGH 이상 신고의 평가가 끝났을 때 Slack 호환 JSON을 POST합니다.
-페이로드에는 id·등급·점수·규칙 코드만 담고 계정 핸들, 요약, 메시지 원문은 넣지 않습니다.
+알림 기준 등급은 `ALERT_MIN_LEVEL`(`LOW|MEDIUM|HIGH|CRITICAL`, 기본 `HIGH`)로 바꿀 수 있습니다. 판별 테스트처럼 낮은 등급도 받아 보고 싶을 때만 내리고, 운영에서는 기본값을 쓰세요.
+알림이 얼마나 설명할지는 `ALERT_DETAIL`로 정합니다.
+
+| 값 | 담는 내용 |
+|---|---|
+| `minimal` | id·등급·점수·규칙 코드만 |
+| `reasons` (기본) | 위 내용 + 가중치가 큰 순서의 상위 5개 신호(고정 한국어 문구), 의심 공격 유형, "자동 판별 소견 — 분석가 최종 판정 대기". 메시지 본문에는 신호별 점수를 적지 않고(등급과 총점만), 가중치는 JSON `reasons[].weight`로만 제공합니다 |
+| `full` | `reasons` + 각 신호의 설명문. 설명문에는 계정 핸들·주장한 직함·도메인처럼 **신고 내용이 인용**되므로 사내 수신기에만 쓰세요 |
+
+- `minimal`·`reasons`에는 계정 핸들, 요약, 메시지 원문이 들어가지 않습니다. `reasons`의 문구는 규칙 코드마다 코드에 고정되어 있어(`notify::rule_label`) 신고 내용이 섞일 수 없고, 규칙을 추가하면 라벨이 없을 때 단위 테스트가 실패합니다.
+- 자동 판별 소견은 규칙 점수에서 나온 **참고 의견**입니다. 최종 판단은 분석가가 합니다.
+- `full` 페이로드는 `alert_deliveries.payload`에도 저장되며 전송 후 30일(실패 90일) 뒤 삭제됩니다.
+
+### 최종 판정 알림
+분석가가 `POST /cases/:id/verdict`로 케이스를 닫으면 결과를 같은 채널에 알립니다. 판정과 **같은 트랜잭션**에서 `alert_deliveries`(`kind = 'VERDICT'`, 마이그레이션 0010)에 적재하므로 판정이 저장되면 알림도 있고, 롤백되면 알림도 없습니다. 전달 워커·재시도·`Idempotency-Key`·보관 정리는 평가 알림과 같습니다. `GET /alerts?kind=VERDICT|ASSESSMENT`로 구분해 볼 수 있습니다.
+
+| `ALERT_VERDICT` | 판정 알림을 보내는 케이스 |
+|---|---|
+| `alerted` (기본) | 평가 알림이 나갔던 케이스만: 초기 자동 평가가 `ALERT_MIN_LEVEL` 이상이었거나(재평가 끝에 처음 기준에 도달해 `ASSESSMENT` 알림이 나간 경우 포함) |
+| `all` | 닫히는 모든 케이스 (LOW 포함) |
+| `off` | 보내지 않음 |
+
+- **중복 방지**: 이전 상태를 `FOR UPDATE`로 읽어, 이전에 닫혀 있지 않았거나 판정값이 바뀐 경우에만 보냅니다. 같은 판정을 연타하거나 재전송해도 한 번만 갑니다. 다시 열었다가 닫으면 새 종결로 보고 다시 알립니다.
+- **내용**: 판정 문구는 코드에 고정(🔴 실제 공격 / 🟢 정상 접촉·오탐 / ⚪ 판단 불가), 케이스·신고 id, 초기 자동 평가의 등급·점수, 신호 피드백의 정탐/오탐 개수. 분석가 메모와 담당자는 `ALERT_DETAIL=full`일 때만 들어갑니다(메모에는 개인정보가 섞이기 쉽습니다). `minimal`은 본문 한 줄과 id·판정·초기 등급만 보냅니다.
+- 현재 incoming webhook은 스레드 답글을 지원하지 않아 판정 알림은 **새 메시지**로 올라옵니다. 원 알림과는 메시지에 포함된 케이스 id로 검색해 이어 보세요(스레드로 붙이려면 Slack Web API와 봇 토큰이 필요해 "토큰 없이 URL만" 구조가 바뀝니다).
+
+### 직접 채팅해 보며 알림 확인 (온프레미스 테스트)
+`scripts/onprem-test.sh`는 인터넷이 없는 망에서 Mattermost를 수신기로 띄우고 시나리오(탐지 → 알림 → 판정 → 판정 알림, 수신기 장애 복구)를 자동 검증합니다. persona-guard는 채팅을 직접 읽지 않으므로, `scripts/onprem-mm-bridge.py`(테스트 전용)가 Town Square의 대화를 신고로 접수합니다. 대화가 끝나고 `BRIDGE_QUIET_SECS`(기본 6초)가 지나면 한 건의 신고로 접수되고 대화 내용이 첨부되어 재평가됩니다. 요청 유형은 한/영 키워드로 읽는 거친 근사이므로 탐지기로 쓰지 마세요.
+- **분석가 화면**: `http://localhost:18080/analyst`. 스크립트가 만든 `.analyst-token`(8시간 유효, git 제외)을 붙여넣고 케이스를 골라 판정하면 `#persona-alerts`와 Slack에 최종 판정 알림이 옵니다. 시나리오 4가 같은 API 경로를 자동으로 검증합니다(화면 제공·CSP, 토큰 없는 접근 거부, 대기 목록·상세, 판정 후 알림 1건씩, 같은 판정 재저장은 알림 없음).
+- Mattermost(`http://localhost:8065`)에 `admin`으로 로그인하면 `persona-alerts` 채널에서 알림을, 시크릿 창에서 `recruiter`로 로그인해 Town Square에서 대화를 입력할 수 있습니다(비밀번호는 `.env.onprem`의 `MM_ADMIN_PASSWORD`).
+- 실제 Slack에도 받으려면 `RELAY_SLACK_URL=<Slack webhook> scripts/onprem-test.sh`: persona-guard는 인터넷 없이 relay에만 보내고, relay가 Mattermost와 Slack으로 전달합니다. relay는 재전송 키(Idempotency-Key)별로 이미 받은 수신처를 기억해 실패한 곳에만 다시 보내므로, 수신기 장애 중에도 Slack에는 한 번만 옵니다(relay가 재시작되면 한 번 중복될 수 있음).
+- **등록일 조회 중계(`rdap-relay`)**: 앱은 인터넷 없이 `RDAP_RELAY_URL=http://rdap-relay:8080`에만 `GET /domain/<도메인>`을 묻고, 중계(`scripts/onprem-rdap-relay.py`)가 IANA 목록으로 실제 등록 기관을 찾아 https로 조회합니다. 중계는 IP 주소·localhost·비표준 포트·http 등록 기관과 **공인 주소가 아닌 곳으로 해석되는 호스트**를 거부하고(리다이렉트도 동일, 최대 3회), 응답은 200(등록)·404(미등록)·502(판단 불가)입니다. 앱은 설정된 이 한 호스트에만 요청하며 리다이렉트를 따르지 않습니다.
+  시나리오 3이 검증합니다. **3a**: LinkedIn·GitHub·Zoom·Teams 링크는 조회하지 않고, `example.org`는 실제 등록 기관에서 1995년 등록일을, 무작위 `.com` 이름은 실제로 미등록(404)을 받아 알림이 없어야 합니다. **3b**: 등록 5일 된 가짜 Zoom 링크는 회의 사칭과 신규 도메인 신호가 함께 HIGH가 되어 알림이 갑니다. **3c**: 신규 도메인만 있으면 신호는 남지만 LOW로 알림이 없습니다.
+  "며칠 전에 등록된 진짜 도메인"은 테스트 시점에 보장할 수 없어서, 가짜 링크는 **절대 등록될 수 없는 예약 TLD `.test`**(RFC 2606)에 두고 중계의 `FIXTURES`가 합성 등록일을 답합니다. `.test`가 아닌 도메인은 픽스처로 지정할 수 없으므로 실제 도메인의 답을 꾸밀 수 없고, 응답 헤더 `X-Rdap-Source`(registry/fixture)와 중계 로그에 출처가 남습니다.
 
 알림은 **outbox 테이블(`alert_deliveries`, 마이그레이션 0004)** 을 거쳐 전달합니다. 이전에는 한 번 보내고 실패하면 로그만 남겨서, 수신 측 장애나 재시작 시점에 알림이 사라졌습니다.
 - 알림 행은 평가 결과와 **같은 트랜잭션**에 들어갑니다. 평가가 저장되면 알림도 반드시 있고, 리스를 잃어 롤백된 평가는 알림도 남기지 않습니다.
@@ -226,7 +264,7 @@ export OIDC_CA_FILE=/etc/persona-guard/corp-ca.pem
   예를 들어 `hr@acme-c0rp.com`이 우리 회사(`protected_domains`)를 사칭하면 링크가 없어도 잡힙니다.
 - 상대가 우리 회사를 주장하면서 우리 도메인을 흉내 낸 주소로 연락하면 `META_SENDER_DOMAIN_LOOKALIKE`와 `NET_BRAND_LOOKALIKE`가 함께 발동해 HIGH가 됩니다. 같은 사실을 두 번 세는 셈이지만, 자기 조직 사칭은 가장 위험한 경우라 의도적으로 그대로 둡니다.
 
-### 등록 기관 확인 (`NET_DOMAIN_UNREGISTERED`, `NET_DOMAIN_NEW`)
+### 등록 기관 확인 (`NET_DOMAIN_UNREGISTERED`, `NET_DOMAIN_NEW`, `NET_LINK_DOMAIN_NEW`)
 `claimed_company_domain`은 상대의 말이라 그대로 믿을 수 없습니다. 공격자가 "우리 회사 도메인은 `acme-c0rp.com`입니다"라고 하고 그 도메인으로 메일을 보내면 위 규칙들은 일관된 신원으로 봅니다.
 공격자가 고를 수 없는 사실, 즉 **그 도메인이 실제로 등록되어 있는지, 언제 등록됐는지**를 도메인 등록 기관에 직접 확인합니다.
 
@@ -234,14 +272,17 @@ export OIDC_CA_FILE=/etc/persona-guard/corp-ca.pem
 |---|---|---|
 | `NET_DOMAIN_UNREGISTERED` | 30 | 발신 또는 주장하는 회사 도메인이 등록 기관에 **존재하지 않음**. 지어낸 회사 도메인(신고자의 오타일 수도 있어 분석가가 확인) |
 | `NET_DOMAIN_NEW` | 30 | **최초 접촉 기준 `max_age_days`(기본 180)일 이내에 등록**된 도메인. 접촉 이후에 등록된 경우도 포함. 사칭용 도메인은 대개 접촉 직전에 등록하고, 실제 회사 도메인은 보통 수년 이상 됩니다 |
+| `NET_LINK_DOMAIN_NEW` | 20 | 신고의 **링크**(요약, `urls`, 대화 메시지)가 최초 접촉 기준 `max_age_days`(기본 30)일 이내에 등록된 도메인으로 연결됨. 가짜 회의 페이지, 과제 저장소, "평가 포털"은 대개 며칠 된 도메인입니다. 단독으로는 LOW에 머물고(정상 신규 사이트도 있으므로), 회의 사칭·설치 요구 같은 다른 신호와 더해집니다 |
 
 - **조회 방식 (RDAP)**: IANA의 부트스트랩 목록(`RDAP_BOOTSTRAP_URL`)에서 TLD별 공식 등록 기관 서버를 찾아 `domain/<등록 도메인>`을 조회합니다. 200은 등록(등록일 포함), 404는 미등록, 그 밖의 응답·네트워크 오류·RDAP 미지원 TLD는 **판단 불가(UNKNOWN)이며 신호를 내지 않습니다.**
   DNS 조회만으로는 "도메인이 없음"과 "조회 실패"를 확실히 구분할 수 없어 RDAP를 씁니다. 하위 도메인은 등록 도메인으로 바꿔 묻습니다(`careers.acme.co.kr` → `acme.co.kr`, IDN은 punycode).
 - **언제 조회하나**: 큐 평가, `reassess`, `/assessments/preview`에서만 조회하고 결과를 `domain_checks` 테이블에 저장합니다(마이그레이션 0006). 규칙은 저장된 결과만 읽으므로 재평가 결과가 재현되고, **`/rules/simulate`는 네트워크를 쓰지 않습니다.**
 - **캐시**: 등록 확인 30일, 미등록 1일, 판단 불가 1시간 재사용합니다. 등록 기관 장애로 다시 묻지 못해도 **이전에 얻은 결과는 지우지 않습니다**(장애 때문에 신규 도메인이 안전해 보이면 안 되므로). 1년 동안 쓰이지 않은 결과는 정리 작업이 지웁니다.
-- 네트워크 오류는 한 번 재시도합니다. 그래도 실패해 판단 불가로 평가된 신고는 **자동으로 다시 평가됩니다.** 15분마다 판단 불가 도메인(1시간 지난 것)을 다시 조회하고, 답이 나오면 그 도메인을 쓰는 신고(보관기간 안)를 평가 큐에 한 번 넣습니다. 이전 평가는 그대로 남고 새 평가가 추가됩니다. 인스턴스가 여러 개여도 도메인마다 한 곳만 조회합니다. IDN(한글 등) 도메인은 자동 대상이 아니며 `POST /reports/:id/reassess`로 다시 평가합니다.
+- 네트워크 오류는 한 번 재시도합니다. 그래도 실패해 판단 불가로 평가된 신고는 **자동으로 다시 평가됩니다.** 15분마다 판단 불가 도메인(1시간 지난 것)을 다시 조회하고, 답이 나오면 그 도메인을 발신·회사 도메인으로 쓰거나 링크로 포함한 신고(보관기간 안)를 평가 큐에 한 번 넣습니다. 이전 평가는 그대로 남고 새 평가가 추가됩니다. 인스턴스가 여러 개여도 도메인마다 한 곳만 조회합니다. IDN(한글 등) 도메인은 자동 대상이 아니며 `POST /reports/:id/reassess`로 다시 평가합니다.
 - **운영 지표**: `GET /stats/queue`의 `domain_checks`에 조회 켜짐 여부, 상태별 건수, 최근 24시간 실패 수와 상위 실패 사유, 갱신이 밀린 결과 수(`stale_answers`)가 나옵니다. 조회가 조용히 멈추면(외부 통신 차단, 등록 기관 장애) 두 규칙도 조용히 꺼지므로, `failed_last_24h`·`stale_answers`가 늘면 확인하세요. 이전 결과를 유지한 실패도 기록됩니다(마이그레이션 0007).
 - 무료 메일(gmail 등)과 채용 플랫폼 도메인은 조회하지 않습니다(수많은 사람이 쓰는 도메인이라 등록일이 아무것도 말해주지 않음).
+- **링크 도메인 중 조회하지 않는 것**: 잘 알려진·신뢰 플랫폼(GitHub, Zoom, LinkedIn 등), URL 단축기(`bit.ly`, `lnkd.in` 등, 목적지가 따로 있음), 누구나 하위 도메인을 받는 무료 호스팅(`*.github.io`, `*.vercel.app`, `*.pages.dev` 등, 등록 도메인은 플랫폼 것이라 오래됨), IP 주소, 발신·회사 도메인(이미 `NET_DOMAIN_NEW`가 판단). 신고 하나당 링크 도메인은 최대 10개만 조회합니다.
+  무료 호스팅 위의 공격 페이지와 단축 URL은 이 규칙이 아니라 회의 사칭·대화 흐름 규칙이 잡습니다. 링크 도메인이 등록 기관에 없다는 답(죽은 링크·오타)은 신호로 쓰지 않습니다.
 - **외부로 나가는 정보**: 등록 도메인 이름만 해당 TLD의 등록 기관으로 보냅니다(신고 내용, 주소, 핸들은 보내지 않음). 요청은 https만, 리다이렉트 3회, 연결 5초·전체 10초, 응답 1MB로 제한하고, 요청 URL에는 검증된 도메인 문자만 들어갑니다. 외부 통신이 막힌 환경이면 `DOMAIN_CHECKS=false`로 끕니다(두 규칙은 그때 발동하지 않음).
 - **내부망 요청 방지(SSRF)**: 등록 기관 주소는 IANA 목록에서 오지만 서버는 조직 내부망에 있으므로, 목록 오염·악성 리다이렉트·내부 IP로 해석되는 DNS가 조회를 내부 서비스(예: 클라우드 메타데이터 `169.254.169.254`) 요청으로 바꾸지 못하게 두 겹으로 막습니다.
   ① 등록 기관 주소와 **모든 리다이렉트 대상**은 https, 도메인 이름(IP 주소·`localhost` 불가), 계정 정보 없음, 기본 포트여야 합니다. 실제 IANA 목록 592개 중 590개가 통과하고, http 전용인 `.kg`·`.mg` 두 곳은 판단 불가로 남습니다.
@@ -287,6 +328,24 @@ PUT /api/v1/rules/SEQ_GROOMING_TO_PAYLOAD
 - `PUT`은 `params`를 **통째로 교체**합니다. 도메인 하나를 더할 때도 전체 목록과 다른 파라미터를 함께 보내세요. 동시에 고치면 나중 요청이 이깁니다.
 - 도메인 목록 파라미터(`protected_domains`, `allow_domains`, `trusted_domains`, 모든 규칙 공통)는 저장·시뮬레이션 때 검증합니다. 점이 없는 값(`acmecom`), 공백, 문자열이 아닌 값, 200개 초과는 400입니다. `https://Acme.com/`처럼 URL로 써도 됩니다.
 - 수백 개 이상이 되거나 항목별 담당자·만료일이 필요해지면 IOC처럼 별도 테이블로 옮기는 것이 맞습니다.
+
+## 회의 플랫폼 사칭 (`NET_MEETING_LOOKALIKE`)
+가짜 면접에서는 Zoom·Teams·Meet처럼 꾸민 회의 페이지로 보내 "플러그인 설치", "카메라 드라이버 수정", "명령어 붙여넣기"를 시킵니다. 이런 플랫폼 이름은 짧아서 `IOC_DOMAIN_LOOKALIKE`·`NET_BRAND_LOOKALIKE`의 유사 판정이 일부러 보지 않고(`zoom`과 비슷한 정상 이름이 너무 많음), 브랜드 규칙은 설정 전에는 꺼져 있습니다. 이 규칙은 플랫폼 목록(Zoom, Microsoft Teams, Google Meet, Webex, Skype, GoTo Meeting, Whereby, Jitsi, Calendly)을 내장해 **설정 없이** 동작합니다(가중치 35, 치명 아님). 링크 호스트와 발신 이메일 도메인을 봅니다.
+- 잡는 형태(`kind`): 진짜 회의 도메인을 앞에 붙인 형태 `EMBEDDED_DOMAIN`(`zoom.us.join-call.top`), 비슷한 문자로 바꾼 이름 `CONFUSABLE`(`z00m-meeting.com`, Cyrillic `о`), 이름에 플랫폼 단어를 넣은 형태 `NAME_WORD`(`zoom-us.online`, `us05web-zoom.us`), 회의 관련 이름의 하위 도메인 `SUBDOMAIN_WORD`(`zoom.meeting-join.top`).
+- `teams`·`meet`처럼 흔한 단어는 회의 단어(meeting, join, live, app, download 등)나 회사 이름(`microsoft`, `google`)이 함께 있어야 셉니다. `dream-teams.co`, `zoom.acme-corp.com`(회사 자체 하위 도메인), `zoominfo.com`, `teamsnap.com`, `meetup.com`은 탐지하지 않습니다.
+- 처음 보는 도메인으로 만든 검증(가짜 12, 무관 10)에서 10/12 탐지·오탐 2였습니다. 놓친 것은 글자를 하나 더 넣은 철자(`zooom-us.com`, 짧은 이름이라 편집 거리는 쓰지 않음)와 목록에 없는 합성어(`skypecall`), 오탐은 카메라 용어 `zoom-lens-review.com`과 `the-teams-app.com`입니다. 반복되는 정상 도메인은 `allow_domains`로 제외합니다.
+- 지어낸 회의 브랜드("BlockMeet 방에 들어오세요")는 사칭이 아니므로 이 규칙이 아니라 대화 규칙(`SEQ_DIRECT_PAYLOAD`)이 "회의 페이지에서 설치 요청"으로 잡습니다. 관리자가 `NET_BRAND_LOOKALIKE`의 `protected_domains`에 `zoom.us` 등을 넣으면 같은 링크가 두 규칙에서 함께 발동하니, 회의 플랫폼은 넣지 마세요.
+
+## 화상 통화 정황 (`REQ_REMOTE_CONTROL`, `REQ_ACTION_DURING_CALL`, `REQ_UNSCHEDULED_CALL`)
+진짜 Zoom·Teams 회의라도 참가자는 실시간으로 생성한 얼굴일 수 있습니다. 영상만 보고 진위를 가리는 탐지는 압축·화질 저하에 약하고 생성 기술이 빨리 따라오므로, 이 도구는 **얼굴이 아니라 통화에서 요구된 것**을 기록하고 점수를 매깁니다. 영상 자체는 분석하지 않습니다.
+- 요청 유형 4개 추가(마이그레이션 `0011_call_context.sql`): `REMOTE_CONTROL`(원격 제어 허용·원격 접속 도구 설치), `SCREEN_SHARE`(화면 공유), `DURING_CALL`(이 신고의 요청들이 화상 통화 중 또는 직후에 나옴), `UNSCHEDULED_CALL`(예고 없이·급하게 통화를 요구).
+- `REQ_REMOTE_CONTROL`(25): 원격 제어 요청. 상대에게 키보드를 넘기는 것은 코드를 실행하는 것만큼 위험해서 `REQ_FILE_INSTALL`과 같은 가중치입니다.
+- `REQ_ACTION_DURING_CALL`(15): `DURING_CALL`과 함께 설치(`FILE_INSTALL`)·원격 제어·링크(`LINK_CLICK`) 요청이 있으면 발동하고, 요청 자체의 규칙에 더해집니다. 화면 공유는 라이브 코딩 면접에서 흔하므로 점수 없이 근거(`screen_shared`)에만 남깁니다.
+- `REQ_UNSCHEDULED_CALL`(10): 확인할 시간을 주지 않는 압박.
+- 대화 규칙도 원격 접속 도구(AnyDesk, TeamViewer, RustDesk, Quick Assist, 원격 제어 등)를 실행 요청으로 봅니다. 도구 이름만 나오면 세지 않고, "설치", "ID 보내 주세요" 같은 동작 단어가 같은 메시지에 있어야 합니다.
+- 예: 진짜 Zoom에서 면접관이 도구 설치와 원격 제어를 요구하면(`JOB_OFFER`, `DURING_CALL`, `REMOTE_CONTROL`, `FILE_INSTALL`) 25+25+15=65점 HIGH로 알림이 갑니다.
+- **대처는 절차로 합니다.** 신고자에게 주는 권장 행동에 "통화에서 받은 요구는 통화 안에서 승인하지 말고 회사 공식 연락처로 따로 확인", 원격 제어를 허용했다면 연결 종료·네트워크 분리, 가짜 회의 링크라면 공식 앱에서 회의 ID로 재접속이 추가됩니다. 손으로 얼굴 가리기 같은 즉석 확인은 마찰 수단으로만 안내하고, 자연스럽게 보여도 증거가 아니라고 명시합니다.
+- 분석가 알림(`ALERT_DETAIL`이 `reasons`/`full`)에는 통화 관련 신호가 있을 때 `• 확인 절차:` 줄과 `checks` 필드가 붙습니다(영상이 아닌 공식 연락처로 신원 확인, 원격 제어 허용 여부와 기기 격리, 가짜 회의 페이지에서 한 일). `minimal`은 한 줄 그대로입니다.
 
 ## 판정 수집 (규칙 조정과 이후 모델의 근거)
 규칙 가중치는 분석가 판정으로 조정합니다(`POST /rules/simulate`의 정밀도·재현율). 판정이 쓸모 있게 쌓이도록 세 가지를 둡니다. 절차는 [분석가 확인 절차](docs/analyst-guide.md) 4절에 있습니다.
