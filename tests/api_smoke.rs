@@ -29,7 +29,9 @@ fn app() -> Router {
         alert_min_level: persona_guard::notify::DEFAULT_ALERT_MIN_LEVEL,
         alert_detail: persona_guard::notify::AlertDetail::default(),
         alert_verdict: persona_guard::notify::VerdictAlerts::default(),
-        verdict_quorum: persona_guard::quorum::DEFAULT_QUORUM,
+        // One vote closes a case here so the tests of other features stay short; `Config` refuses
+        // a quorum below 3, and the quorum tests set 3 themselves.
+        verdict_quorum: 1,
         http: persona_guard::notify::http_client(),
         queue_wake: Default::default(),
         // These tests never reach a database; the provisioning path is covered by the E2E suite.

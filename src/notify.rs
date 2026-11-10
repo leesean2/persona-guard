@@ -35,6 +35,7 @@ use uuid::Uuid;
 use crate::{
     domain::{CaseVerdict, RiskLevel},
     queue::backoff_secs,
+    quorum::{Basis, Tally},
     scoring::Signal,
     AppState,
 };
@@ -359,19 +360,36 @@ pub fn verdict_phrase(v: CaseVerdict) -> &'static str {
     }
 }
 
-/// What the analyst concluded, for the final-verdict alert.
+/// Short verdict name for vote counts and "previous verdict" lines.
+pub fn verdict_short(v: CaseVerdict) -> &'static str {
+    match v {
+        CaseVerdict::TruePositive => "정탐",
+        CaseVerdict::FalsePositive => "오탐",
+        CaseVerdict::Undetermined => "판단 불가",
+    }
+}
+
+/// What the analysts concluded, for the final-verdict alert.
 pub struct VerdictAlert<'a> {
     pub report_id: Uuid,
     pub case_id: Uuid,
     pub verdict: CaseVerdict,
     /// Level and score of the first automatic assessment (the one that raised the first alert).
     pub initial: Option<(RiskLevel, f64)>,
-    /// Signals the analyst marked correct / wrong while judging.
+    /// Signals the analysts marked correct / wrong while judging (merged by majority).
     pub signals_correct: usize,
     pub signals_wrong: usize,
-    /// Analyst note and the case owner; only sent with [`AlertDetail::Full`].
+    /// Review round: 1 for the first verdict, 2+ when an admin reopened the case for re-review.
+    pub round: i32,
+    /// The verdict the previous round ended with (re-reviews only), so the channel can tell that
+    /// this alert replaces an earlier one and whether the conclusion changed.
+    pub previous: Option<CaseVerdict>,
+    /// How the round ended and how the analysts voted. Counts only: who voted what stays out.
+    pub basis: Basis,
+    pub tally: Tally,
+    pub quorum: u32,
+    /// The analysts' notes; only sent with [`AlertDetail::Full`].
     pub note: Option<&'a str>,
-    pub assignee: Option<&'a str>,
 }
 
 /// Payload of a final-verdict alert. Like [`payload`] it names no handle, summary or message; the
@@ -379,15 +397,29 @@ pub struct VerdictAlert<'a> {
 /// with [`AlertDetail::Full`] (a receiver inside your own network).
 pub fn verdict_payload(a: &VerdictAlert<'_>, detail: AlertDetail) -> Value {
     let phrase = verdict_phrase(a.verdict);
-    let headline = format!("[persona-guard] 최종 판정: {phrase} — 케이스 {}", a.case_id);
+    // A re-review says so in the headline: the same case already announced a verdict once.
+    let headline = if a.round > 1 {
+        format!(
+            "[persona-guard] 재검토({}차) 최종 판정: {phrase} — 케이스 {}",
+            a.round, a.case_id
+        )
+    } else {
+        format!("[persona-guard] 최종 판정: {phrase} — 케이스 {}", a.case_id)
+    };
     let mut body = json!({
         "text": headline,
         "kind": KIND_VERDICT,
         "report_id": a.report_id,
         "case_id": a.case_id,
         "verdict": a.verdict.as_str(),
+        "verdict_basis": a.basis.as_str(),
+        "round": a.round,
+        "votes": { "quorum": a.quorum, "cast": a.tally.cast(), "tally": a.tally.to_json() },
         "signal_feedback": { "correct": a.signals_correct, "wrong": a.signals_wrong },
     });
+    if let Some(prev) = a.previous {
+        body["previous_verdict"] = json!(prev.as_str());
+    }
     if let Some((level, score)) = a.initial {
         body["initial_level"] = json!(level.as_str());
         body["initial_score"] = json!(score);
@@ -397,6 +429,28 @@ pub fn verdict_payload(a: &VerdictAlert<'_>, detail: AlertDetail) -> Value {
     }
 
     let mut text = headline;
+    if let Some(prev) = a.previous {
+        text.push_str(&format!(
+            "\n• 재검토 결과: 이전 판정 {} → 이번 판정 {}{}",
+            verdict_short(prev),
+            verdict_short(a.verdict),
+            if prev == a.verdict {
+                " (유지)"
+            } else {
+                " (변경)"
+            }
+        ));
+    }
+    text.push_str(&format!(
+        "\n• 분석가 투표 {}명: 정탐 {} · 오탐 {} · 판단 불가 {}",
+        a.tally.cast(),
+        a.tally.true_positive,
+        a.tally.false_positive,
+        a.tally.undetermined
+    ));
+    if a.basis == Basis::NoMajority {
+        text.push_str("\n• 과반 없음 — 분석가 판정이 갈려 판단 불가로 확정");
+    }
     if let Some((level, score)) = a.initial {
         text.push_str(&format!(
             "\n• 초기 자동 평가: {} (점수 {score:.0})",
@@ -410,10 +464,6 @@ pub fn verdict_payload(a: &VerdictAlert<'_>, detail: AlertDetail) -> Value {
         ));
     }
     if detail == AlertDetail::Full {
-        if let Some(assignee) = a.assignee {
-            text.push_str(&format!("\n• 담당자: {assignee}"));
-            body["assignee"] = json!(assignee);
-        }
         if let Some(note) = a.note.filter(|n| !n.trim().is_empty()) {
             text.push_str(&format!("\n• 분석가 메모: {note}"));
             body["note"] = json!(note);
@@ -841,8 +891,16 @@ mod tests {
             initial: Some((RiskLevel::Critical, 100.0)),
             signals_correct: 5,
             signals_wrong: 1,
+            round: 1,
+            previous: None,
+            basis: Basis::Majority,
+            tally: Tally {
+                true_positive: 1,
+                false_positive: 2,
+                undetermined: 0,
+            },
+            quorum: 3,
             note,
-            assignee: Some("분석가A"),
         }
     }
 
@@ -854,10 +912,7 @@ mod tests {
         );
         for detail in [AlertDetail::Minimal, AlertDetail::Reasons] {
             let all = verdict_payload(&a, detail).to_string();
-            assert!(
-                !all.contains("홍길동") && !all.contains("분석가A"),
-                "{detail:?}: {all}"
-            );
+            assert!(!all.contains("홍길동"), "{detail:?}: {all}");
         }
         let reasons = verdict_payload(&a, AlertDetail::Reasons);
         let text = reasons["text"].as_str().unwrap();
@@ -869,15 +924,72 @@ mod tests {
         assert!(text.contains("신호 피드백: 정탐 5건 / 오탐 1건"));
         assert_eq!(reasons["verdict"], "FALSE_POSITIVE");
         assert_eq!(reasons["kind"], KIND_VERDICT);
+        assert!(
+            text.contains("분석가 투표 3명: 정탐 1 · 오탐 2 · 판단 불가 0"),
+            "{text}"
+        );
+        assert!(
+            !text.contains("재검토") && !text.contains("과반 없음"),
+            "{text}"
+        );
+        assert_eq!(reasons["round"], 1);
+        assert_eq!(reasons["verdict_basis"], "MAJORITY");
+        assert!(reasons.get("previous_verdict").is_none());
+        assert_eq!(
+            reasons["votes"],
+            json!({ "quorum": 3, "cast": 3,
+                    "tally": { "TRUE_POSITIVE": 1, "FALSE_POSITIVE": 2, "UNDETERMINED": 0 } })
+        );
 
         let full = verdict_payload(&a, AlertDetail::Full);
         let text = full["text"].as_str().unwrap();
-        assert!(text.contains("담당자: 분석가A") && text.contains("분석가 메모: 실명 홍길동"));
+        assert!(text.contains("분석가 메모: 실명 홍길동"));
         assert_eq!(full["note"], "실명 홍길동, 010-1234-5678");
 
         let minimal = verdict_payload(&a, AlertDetail::Minimal);
         assert_eq!(minimal["text"].as_str().unwrap().lines().count(), 1);
         assert_eq!(minimal["initial_level"], "CRITICAL");
+        assert_eq!(
+            minimal["round"], 1,
+            "round and votes are in every detail level"
+        );
+    }
+
+    #[test]
+    fn a_re_review_and_a_split_vote_are_told_apart_from_a_first_majority_verdict() {
+        let mut a = verdict_alert(CaseVerdict::TruePositive, None);
+        a.round = 2;
+        a.previous = Some(CaseVerdict::FalsePositive);
+        let p = verdict_payload(&a, AlertDetail::Reasons);
+        let text = p["text"].as_str().unwrap();
+        assert!(
+            text.starts_with("[persona-guard] 재검토(2차) 최종 판정: 🔴"),
+            "{text}"
+        );
+        assert!(
+            text.contains("재검토 결과: 이전 판정 오탐 → 이번 판정 정탐 (변경)"),
+            "{text}"
+        );
+        assert_eq!(p["round"], 2);
+        assert_eq!(p["previous_verdict"], "FALSE_POSITIVE");
+        // the headline of a minimal alert carries the re-review mark too
+        let minimal = verdict_payload(&a, AlertDetail::Minimal);
+        assert!(minimal["text"].as_str().unwrap().contains("재검토(2차)"));
+
+        a.previous = Some(CaseVerdict::TruePositive);
+        let same = verdict_payload(&a, AlertDetail::Reasons);
+        assert!(same["text"].as_str().unwrap().contains("(유지)"));
+
+        let mut split = verdict_alert(CaseVerdict::Undetermined, None);
+        split.basis = Basis::NoMajority;
+        split.tally = Tally {
+            true_positive: 1,
+            false_positive: 1,
+            undetermined: 1,
+        };
+        let p = verdict_payload(&split, AlertDetail::Reasons);
+        assert_eq!(p["verdict_basis"], "NO_MAJORITY");
+        assert!(p["text"].as_str().unwrap().contains("과반 없음"), "{p}");
     }
 
     #[test]

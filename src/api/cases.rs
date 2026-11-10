@@ -16,7 +16,7 @@ use crate::{
     db,
     domain::{CaseVerdict, RiskLevel, Role},
     error::AppError,
-    notify::{self, AlertDetail, VerdictAlerts},
+    notify::{self, VerdictAlerts},
     quorum::{self, Outcome as QuorumOutcome, Tally},
     AppState,
 };
@@ -107,6 +107,7 @@ pub async fn list(
                 false_positive: r.try_get::<i32, _>("fp_votes")?.max(0) as u32,
                 undetermined: r.try_get::<i32, _>("un_votes")?.max(0) as u32,
             };
+            let votes_tally = visible_tally(&status, tally);
             Ok(json!({
                 "id": r.try_get::<Uuid, _>("id")?,
                 "report_id": r.try_get::<Uuid, _>("report_id")?,
@@ -129,7 +130,7 @@ pub async fn list(
                     "my_verdict": r.try_get::<Option<String>, _>("my_verdict")?,
                     "my_note": r.try_get::<Option<String>, _>("my_note")?,
                     "my_signal_feedback": r.try_get::<Value, _>("my_feedback")?,
-                    "tally": tally.to_json(),
+                    "tally": votes_tally,
                 },
             }))
         })
@@ -182,6 +183,8 @@ pub async fn get_one(
     .await?
     .ok_or(AppError::NotFound)?;
 
+    let status: String = c.try_get("status")?;
+    let voting_open = status != "CLOSED";
     let events = sqlx::query(
         "SELECT id, actor_id, event_type, body, created_at
          FROM case_events WHERE case_id = $1 ORDER BY created_at, id",
@@ -191,11 +194,17 @@ pub async fn get_one(
     .await?
     .iter()
     .map(|e| -> Result<Value, sqlx::Error> {
+        let event_type: String = e.try_get("event_type")?;
+        // Blind voting: VOTE events written before votes became secret carry the verdict in their
+        // body. While the case is open the timeline only says that someone voted.
+        let body = e
+            .try_get::<Option<String>, _>("body")?
+            .filter(|_| !(voting_open && event_type == "VOTE"));
         Ok(json!({
             "id": e.try_get::<Uuid, _>("id")?,
             "actor_id": e.try_get::<Uuid, _>("actor_id")?,
-            "type": e.try_get::<String, _>("event_type")?,
-            "body": e.try_get::<Option<String>, _>("body")?,
+            "type": event_type,
+            "body": body,
             "created_at": e.try_get::<DateTime<Utc>, _>("created_at")?,
         }))
     })
@@ -211,7 +220,6 @@ pub async fn get_one(
     )
     .await;
 
-    let status: String = c.try_get("status")?;
     let round: i32 = c.try_get("review_round")?;
     let quorum = st.verdict_quorum;
     let cast = c.try_get::<i32, _>("cast_votes")?.max(0) as u32;
@@ -226,6 +234,7 @@ pub async fn get_one(
         undetermined: c.try_get::<i32, _>("un_votes")?.max(0) as u32,
     };
 
+    let votes_tally = visible_tally(&status, tally);
     Ok(Json(json!({
         "id": id,
         "report_id": c.try_get::<Uuid, _>("report_id")?,
@@ -251,10 +260,21 @@ pub async fn get_one(
             "my_verdict": c.try_get::<Option<String>, _>("my_verdict")?,
             "my_note": c.try_get::<Option<String>, _>("my_note")?,
             "my_signal_feedback": c.try_get::<Value, _>("my_feedback")?,
-            "tally": tally.to_json(),
+            "tally": votes_tally,
         },
         "events": events,
     })))
+}
+
+/// Blind voting: how the others voted is shown only once the case is closed. While it is open an
+/// analyst sees how many voted (`cast`) and their own vote, so a later vote cannot simply follow
+/// the earlier ones and the quorum stays a set of independent judgements.
+fn visible_tally(status: &str, tally: Tally) -> Value {
+    if status == "CLOSED" {
+        tally.to_json()
+    } else {
+        Value::Null
+    }
 }
 
 /// Distinguishes "field absent" (`None`) from "explicit null" (`Some(None)`), so a PATCH can
@@ -442,6 +462,10 @@ pub struct VerdictBody {
     /// Only rules that fired in the latest assessment may be judged.
     #[serde(default)]
     signal_feedback: std::collections::BTreeMap<String, SignalJudgement>,
+    /// The review round the analyst was looking at (`votes.round`). Optional; when given and the
+    /// case has since been reopened into another round, the vote is refused instead of silently
+    /// counting in a round the analyst never saw.
+    round: Option<i32>,
 }
 
 #[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq)]
@@ -465,9 +489,9 @@ impl SignalJudgement {
 
 const MAX_SIGNAL_FEEDBACK: usize = 32;
 
-/// `POST /cases/:id/verdict` — record an analyst's verdict vote; close the case once the quorum
-/// reaches a majority (or fills up without one). Closed cases refuse further votes until an admin
-/// reopens them (`PATCH /cases/:id`).
+/// `POST /cases/:id/verdict` — record an analyst's verdict vote; close the case once the whole
+/// quorum has voted, with the majority verdict (or UNDETERMINED / `NO_MAJORITY` without one).
+/// Closed cases refuse further votes until an admin reopens them (`PATCH /cases/:id`).
 pub async fn verdict(
     State(st): State<AppState>,
     Auth(claims): Auth,
@@ -488,7 +512,7 @@ pub async fn verdict(
 
     let mut tx = st.pool.begin().await?;
     // Lock the case row so concurrent votes in the same round are serialized and only the vote
-    // that reaches the quorum closes the case and queues the verdict alert.
+    // that fills the quorum closes the case and queues the verdict alert.
     let (was_closed, round, report_id): (bool, i32, Uuid) = sqlx::query_as(
         "SELECT status = 'CLOSED', review_round, report_id FROM cases WHERE id = $1 FOR UPDATE",
     )
@@ -499,6 +523,11 @@ pub async fn verdict(
     if was_closed {
         return Err(AppError::conflict(
             "case is already closed; an admin can reopen it for re-review",
+        ));
+    }
+    if body.round.is_some_and(|r| r != round) {
+        return Err(AppError::conflict(
+            "the case was reopened for a new review round; reload it and vote again",
         ));
     }
 
@@ -602,13 +631,14 @@ pub async fn verdict(
             .bind(claims.sub)
             .execute(&mut *tx)
             .await?;
+            // The timeline records that this analyst voted, not what: votes stay secret until the
+            // case closes (the vote itself is in `case_votes`).
             sqlx::query(
                 "INSERT INTO case_events (case_id, actor_id, event_type, body)
-                 VALUES ($1, $2, 'VOTE', $3)",
+                 VALUES ($1, $2, 'VOTE', NULL)",
             )
             .bind(id)
             .bind(claims.sub)
-            .bind(body.verdict.as_str())
             .execute(&mut *tx)
             .await?;
             tx.commit().await?;
@@ -645,7 +675,7 @@ pub async fn verdict(
                     "cast": cast,
                     "remaining": remaining,
                     "my_verdict": body.verdict.as_str(),
-                    "tally": tally.to_json(),
+                    "tally": Value::Null,
                 },
             })))
         }
@@ -691,14 +721,30 @@ pub async fn verdict(
                 }
             }
 
+            // What the previous round concluded, for a re-review's alert. Read before this
+            // round's VERDICT event is written.
+            let previous: Option<CaseVerdict> = if round > 1 {
+                sqlx::query_scalar::<_, Option<String>>(
+                    "SELECT body FROM case_events
+                     WHERE case_id = $1 AND event_type = 'VERDICT'
+                     ORDER BY created_at DESC LIMIT 1",
+                )
+                .bind(id)
+                .fetch_optional(&mut *tx)
+                .await?
+                .flatten()
+                .and_then(|v| CaseVerdict::parse(&v))
+            } else {
+                None
+            };
+
             if quorum > 1 {
                 sqlx::query(
                     "INSERT INTO case_events (case_id, actor_id, event_type, body)
-                     VALUES ($1, $2, 'VOTE', $3)",
+                     VALUES ($1, $2, 'VOTE', NULL)",
                 )
                 .bind(id)
                 .bind(claims.sub)
-                .bind(body.verdict.as_str())
                 .execute(&mut *tx)
                 .await?;
             }
@@ -720,17 +766,6 @@ pub async fn verdict(
                     || report_was_alerted(&mut tx, report_id, st.alert_min_level).await?;
                 if notify::should_alert_verdict(st.alert_verdict, true, alerted) {
                     let initial = initial_assessment(&mut tx, report_id).await?;
-                    let assignee: Option<String> = if st.alert_detail == AlertDetail::Full {
-                        sqlx::query_scalar(
-                            "SELECT u.display_name FROM cases c JOIN users u ON u.id = c.assigned_to
-                             WHERE c.id = $1",
-                        )
-                        .bind(id)
-                        .fetch_optional(&mut *tx)
-                        .await?
-                    } else {
-                        None
-                    };
                     let count =
                         |j: &str| merged_feedback.values().filter(|v| v.as_str() == j).count();
                     let payload = notify::verdict_payload(
@@ -741,8 +776,12 @@ pub async fn verdict(
                             initial,
                             signals_correct: count("CORRECT"),
                             signals_wrong: count("WRONG"),
+                            round,
+                            previous,
+                            basis,
+                            tally,
+                            quorum,
                             note: combined_note.as_deref(),
-                            assignee: assignee.as_deref(),
                         },
                         st.alert_detail,
                     );
