@@ -1515,6 +1515,33 @@ async fn quorum_voting_closes_on_a_majority_with_final_blind_votes(pool: PgPool)
         "{text}"
     );
 
+    // ---- 4b. Whoever filed a report does not vote on its case (shared-secret tokens vote here
+    //          because no SSO is configured in this state)
+    let reporter = bearer(Uuid::new_v4(), Role::Analyst);
+    let (code, own) = call(
+        &app,
+        Method::POST,
+        "/reports",
+        &reporter,
+        Some(risky_report("@quorum_own_report", "dddd111122223334")),
+    )
+    .await;
+    assert_eq!(code, StatusCode::CREATED, "{own}");
+    let c4 = case_of(
+        &st.pool,
+        own["report_id"].as_str().unwrap().parse().unwrap(),
+    )
+    .await;
+    let (code, b) = vote(&reporter, c4, json!({ "verdict": "FALSE_POSITIVE" })).await;
+    assert_eq!(code, StatusCode::FORBIDDEN, "{b}");
+    let (_, open) = call(&app, Method::GET, &format!("/cases/{c4}"), &a1, None).await;
+    assert_eq!(
+        open["votes"]["cast"], 0,
+        "the reporter's vote was not counted"
+    );
+    let (code, b) = vote(&a1, c4, json!({ "verdict": "FALSE_POSITIVE" })).await;
+    assert_eq!(code, StatusCode::OK, "others vote on it as usual: {b}");
+
     // ---- 5. What the rounds above look like as measurements (GET /stats/labels)
     let (code, labels) = call(&app, Method::GET, "/stats/labels", &a1, None).await;
     assert_eq!(code, StatusCode::OK, "{labels}");

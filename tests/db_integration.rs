@@ -1702,6 +1702,66 @@ async fn company_sso_tokens_authenticate_map_roles_and_keep_the_other_paths_clos
         StatusCode::OK
     );
 
+    // One person, one vote: with SSO configured only SSO tokens may vote. A shared-secret token
+    // is accepted elsewhere (see the next test) but can be minted for any user id, so it could
+    // vote as several analysts.
+    let (code, r) = call(
+        &app,
+        Method::POST,
+        "/reports",
+        &sso("mallory", json!(["pg-analysts"])),
+        Some(report_body("@sso_votes", "abab000011112222")),
+    )
+    .await;
+    assert_eq!(code, StatusCode::CREATED, "{r}");
+    let case: Uuid = sqlx::query_scalar("SELECT id FROM cases WHERE report_id = $1::uuid")
+        .bind(r["report_id"].as_str().unwrap())
+        .fetch_one(&st.pool)
+        .await
+        .unwrap();
+    let vote = |auth: String| {
+        let app = app.clone();
+        async move {
+            call(
+                &app,
+                Method::POST,
+                &format!("/cases/{case}/verdict"),
+                &auth,
+                Some(json!({ "verdict": "FALSE_POSITIVE" })),
+            )
+            .await
+        }
+    };
+    let (code, b) = vote(bearer(Uuid::new_v4(), Role::Analyst)).await;
+    assert_eq!(code, StatusCode::FORBIDDEN, "{b}");
+    assert!(
+        b["error"]["message"].as_str().unwrap().contains("SSO"),
+        "the refusal says why: {b}"
+    );
+    let (code, b) = vote(bearer(Uuid::new_v4(), Role::Admin)).await;
+    assert_eq!(
+        code,
+        StatusCode::FORBIDDEN,
+        "an admin's shared-secret token neither: {b}"
+    );
+    // The analyst who filed the report is a party to the case, not a reviewer of it.
+    let (code, b) = vote(sso("mallory", json!(["pg-analysts"]))).await;
+    assert_eq!(code, StatusCode::FORBIDDEN, "{b}");
+    assert!(
+        b["error"]["message"].as_str().unwrap().contains("reporter"),
+        "{b}"
+    );
+    let votes: i64 = sqlx::query_scalar("SELECT count(*) FROM case_votes WHERE case_id = $1")
+        .bind(case)
+        .fetch_one(&st.pool)
+        .await
+        .unwrap();
+    assert_eq!(votes, 0, "refused votes are not recorded");
+    // Another analyst signed in through SSO votes normally.
+    let (code, b) = vote(sso("carol", json!(["pg-analysts"]))).await;
+    assert_eq!(code, StatusCode::OK, "{b}");
+    assert_eq!(b["status"], "CLOSED", "quorum is 1 in this test state: {b}");
+
     // Everything else is a 401: a stranger's key, a missing token, the shared-secret path (not
     // configured here: `jwt_secret` is empty), and a token of the wrong audience.
     let stranger = EcKey::generate("sso-1");

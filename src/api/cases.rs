@@ -12,7 +12,7 @@ use sqlx::Row;
 use uuid::Uuid;
 
 use crate::{
-    auth::Auth,
+    auth::{Auth, TokenSource},
     db,
     domain::{CaseVerdict, RiskLevel, Role},
     error::AppError,
@@ -565,13 +565,27 @@ const MAX_SIGNAL_FEEDBACK: usize = 32;
 /// A vote is final: an analyst votes once per round, so everyone in a round judged the case as it
 /// was when they voted and nobody adjusts their vote to the others'. Closed cases refuse further
 /// votes until an admin reopens them (`PATCH /cases/:id`), which starts a new round.
+///
+/// One person, one vote. `case_votes` allows one vote per user id, so two more rules keep a user
+/// id from standing for more or less than one independent person:
+///
+/// * where company SSO is configured, only SSO tokens may vote. A shared-secret (HS256) token
+///   can be minted for any user id by whoever holds `JWT_SECRET`, so one person could vote as
+///   three; an SSO token names the one person the identity provider signed in;
+/// * whoever filed the report does not vote on its case: they are a party to it, not a reviewer.
 pub async fn verdict(
     State(st): State<AppState>,
     Auth(claims): Auth,
+    source: TokenSource,
     Path(id): Path<Uuid>,
     Json(body): Json<VerdictBody>,
 ) -> Result<Json<Value>, AppError> {
     claims.role.require(Role::Analyst)?;
+    if st.oidc.is_some() && source != TokenSource::Sso {
+        return Err(AppError::denied(
+            "votes need a company SSO token: a shared-secret token does not identify one person",
+        ));
+    }
     if body.note.as_deref().is_some_and(|n| n.len() > 2000) {
         return Err(AppError::bad_request(
             "note must be at most 2000 characters",
@@ -586,13 +600,21 @@ pub async fn verdict(
     let mut tx = st.pool.begin().await?;
     // Lock the case row so concurrent votes in the same round are serialized and only the vote
     // that decides the round closes the case and queues the verdict alert.
-    let (was_closed, round, report_id): (bool, i32, Uuid) = sqlx::query_as(
-        "SELECT status = 'CLOSED', review_round, report_id FROM cases WHERE id = $1 FOR UPDATE",
-    )
-    .bind(id)
-    .fetch_optional(&mut *tx)
-    .await?
-    .ok_or(AppError::NotFound)?;
+    let (was_closed, round, report_id, reporter_id): (bool, i32, Uuid, Option<Uuid>) =
+        sqlx::query_as(
+            "SELECT c.status = 'CLOSED', c.review_round, c.report_id, r.reporter_id
+             FROM cases c JOIN reports r ON r.id = c.report_id
+             WHERE c.id = $1 FOR UPDATE OF c",
+        )
+        .bind(id)
+        .fetch_optional(&mut *tx)
+        .await?
+        .ok_or(AppError::NotFound)?;
+    if reporter_id == Some(claims.sub) {
+        return Err(AppError::denied(
+            "you reported this case; its reporter cannot vote on it",
+        ));
+    }
     if was_closed {
         return Err(AppError::conflict(
             "case is already closed; an admin can reopen it for re-review",

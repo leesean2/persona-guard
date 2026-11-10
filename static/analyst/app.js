@@ -40,7 +40,13 @@
     const res = await fetch("/api/v1" + path, Object.assign({ headers: { Authorization: "Bearer " + token, "Content-Type": "application/json" } }, opts));
     let body = null; try { body = await res.json(); } catch (_) { /* no body */ }
     if (res.status === 401) throw new Error("토큰이 잘못되었거나 만료되었습니다. 다시 입력하세요.");
-    if (res.status === 403) throw new Error("분석가 권한이 필요한 토큰입니다.");
+    if (res.status === 403) {
+      // a rule about this action (not the role) says why: show that instead of the generic text
+      const why = body && body.error && body.error.message;
+      if (why && /SSO token/.test(why)) throw new Error("회사 SSO로 로그인한 토큰만 투표할 수 있습니다. (공유 시크릿으로 만든 토큰은 한 사람임을 증명하지 못합니다)");
+      if (why && /reporter cannot vote/.test(why)) throw new Error("본인이 신고한 케이스에는 투표할 수 없습니다.");
+      throw new Error("이 작업에 필요한 권한이 없는 토큰입니다.");
+    }
     if (!res.ok) throw new Error((body && body.error && body.error.message) || ("요청 실패 (" + res.status + ")"));
     return body;
   }

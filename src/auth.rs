@@ -52,6 +52,44 @@ pub fn verify(token: &str, secret: &str) -> Result<Claims, AppError> {
 /// Extractor: rejects the request with 401 unless a valid bearer token is present.
 pub struct Auth(pub Claims);
 
+/// How the caller's token was issued. Extract it next to [`Auth`], which has verified the token
+/// with exactly this algorithm (see [`authenticate`]).
+///
+/// A shared-secret token proves that its issuer knew `JWT_SECRET`, not who is calling: whoever
+/// holds the secret can mint a token for any user id. An SSO token names one person the identity
+/// provider signed in. Where that difference matters — one analyst, one vote — handlers ask.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TokenSource {
+    /// HS256, signed with `JWT_SECRET`.
+    SharedSecret,
+    /// RS256/ES256, signed by the company identity provider (OIDC).
+    Sso,
+}
+
+impl FromRequestParts<AppState> for TokenSource {
+    type Rejection = AppError;
+
+    async fn from_request_parts(
+        parts: &mut Parts,
+        _state: &AppState,
+    ) -> Result<Self, Self::Rejection> {
+        let token = parts
+            .headers
+            .get(AUTHORIZATION)
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| v.strip_prefix("Bearer "))
+            .ok_or(AppError::Unauthorized)?;
+        match decode_header(token)
+            .map_err(|_| AppError::Unauthorized)?
+            .alg
+        {
+            Algorithm::HS256 => Ok(Self::SharedSecret),
+            Algorithm::RS256 | Algorithm::ES256 => Ok(Self::Sso),
+            _ => Err(AppError::Unauthorized),
+        }
+    }
+}
+
 // axum 0.8: the extractor traits use native `async fn`, no `#[async_trait]`.
 impl FromRequestParts<AppState> for Auth {
     type Rejection = AppError;
