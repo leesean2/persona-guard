@@ -58,7 +58,7 @@
       const split = t ? " · 정탐 " + (t.TRUE_POSITIVE || 0) + " · 오탐 " + (t.FALSE_POSITIVE || 0) + " · 판단 불가 " + (t.UNDETERMINED || 0) : "";
       return "투표 결과: " + vt.cast + "/" + vt.quorum + " (확정 완료" + (vt.round > 1 ? ", 재검토 " + vt.round + "차" : "") + ")" + split + " · 내 판정: " + myVerdictLabel;
     }
-    return "투표 현황: 현재 " + vt.cast + "/" + vt.quorum + (vt.round > 1 ? " (재검토 " + vt.round + "차)" : "") + ", 확정까지 " + vt.remaining + "명 남음 · 내 판정: " + myVerdictLabel
+    return "투표 현황: 현재 " + vt.cast + "/" + vt.quorum + (vt.round > 1 ? " (재검토 " + vt.round + "차)" : "") + ", 같은 판정 " + vt.majority + "표가 모이면 확정 (남은 투표 최대 " + vt.remaining + "표) · 내 판정: " + myVerdictLabel
       + " · 다른 분석가의 판정은 확정 후 공개됩니다";
   }
   function caseKey(c) {
@@ -133,7 +133,10 @@
     box.replaceChildren(el("p", { class: "muted pad", text: "불러오는 중" }));
     try {
       const r = await api("/reports/" + c.report_id);
-      renderDetail(c, r);
+      // a closed case also shows each analyst's vote and note side by side (sent only once closed)
+      let ballots = null;
+      if (c.status === "CLOSED") { try { ballots = ((await api("/cases/" + c.id)).votes || {}).ballots || null; } catch (_) { /* the verdict is shown without them */ } }
+      renderDetail(Object.assign({}, c, { ballots: ballots }), r);
     } catch (e) { box.replaceChildren(el("p", { class: "pad", text: e.message })); say(e.message, "err"); }
   }
 
@@ -217,19 +220,37 @@
       const finalLabel = (VERDICTS[c.verdict] || [c.verdict || "완료"])[0];
       const basisNote = c.verdict_basis === "NO_MAJORITY" ? " (세 판정이 갈려 과반 없음 → 판단 불가로 확정)" : "";
       panel.append(el("p", { class: "closed-note", text: "확정된 판정: " + finalLabel + basisNote + ". 닫힌 케이스는 판정을 바꿀 수 없으며, 관리자가 재검토로 다시 열면 투표를 처음부터 다시 받고, 재확정 시 재검토 알림이 전송됩니다." }));
+      if (c.ballots && c.ballots.length > 1) {
+        // the analysts' votes and reasons next to each other; ids are shortened, names are not sent
+        const list = el("ul", { class: "ballots" });
+        c.ballots.forEach((b, i) => {
+          const fb = Object.entries(b.signal_feedback || {}).map(([rule, j]) => rule + (j === "CORRECT" ? " 맞음" : " 틀림")).join(", ");
+          list.append(el("li", {},
+            el("b", { text: "분석가 " + (i + 1) + " (" + String(b.analyst_id).slice(0, 8) + ") · " + ((VERDICTS[b.verdict] || [b.verdict])[0]) }),
+            el("span", { text: b.note ? " — " + b.note : " — 메모 없음" }),
+            fb ? el("div", { class: "code", text: "신호 판단: " + fb }) : ""));
+        });
+        panel.append(el("p", { class: "muted", text: "분석가별 판정과 근거 비교" }), list);
+      }
+      const reason = el("textarea", { maxlength: "1000", placeholder: "재검토 사유 (필수, 5자 이상 — 예: 신고자가 추가 증거를 제출함)", "aria-label": "재검토 사유" });
       const reopen = el("button", { type: "button", text: "재검토를 위해 다시 열기 (관리자)" });
       reopen.addEventListener("click", async () => {
+        const why = reason.value.trim();
+        if (why.length < 5) { say("재검토 사유를 5자 이상 입력하세요. 사유 없이는 닫힌 케이스를 다시 열 수 없습니다.", "err"); reason.focus(); return; }
         reopen.disabled = true;
         try {
-          await api("/cases/" + c.id, { method: "PATCH", body: JSON.stringify({ status: "IN_REVIEW" }) });
+          await api("/cases/" + c.id, { method: "PATCH", body: JSON.stringify({ status: "IN_REVIEW", reason: why }) });
           say("케이스를 다시 열었습니다. 새 투표 라운드가 시작됩니다.", "ok");
           await loadCases(); const fresh = cases.find((x) => x.id === c.id); if (fresh) await openCase(fresh);
         } catch (e) { say(e.message, "err"); reopen.disabled = false; }
       });
-      panel.append(el("div", { class: "save-row" }, reopen));
+      panel.append(reason, el("div", { class: "save-row" }, reopen));
+    } else if (vt.my_verdict) {
+      // one vote per analyst per round: nothing left to do here until the case closes
+      panel.append(el("p", { class: "closed-note", text: "이미 투표했습니다 (내 판정: " + ((VERDICTS[vt.my_verdict] || [vt.my_verdict])[0]) + "). 투표는 변경할 수 없으며, 다른 분석가의 투표로 과반이 모이면 케이스가 닫힙니다." }));
     } else {
       const fs = el("fieldset", { class: "opts" });
-      fs.append(el("legend", { class: "muted", text: vt.my_verdict ? "판정 선택 (다시 저장하면 내 투표가 바뀝니다)" : "판정 선택" }));
+      fs.append(el("legend", { class: "muted", text: "판정 선택 (저장한 투표는 변경할 수 없습니다)" }));
       for (const [v, [label, meaning]] of Object.entries(VERDICTS)) {
         const input = el("input", { type: "radio", name: "verdict", value: v });
         if (vt.my_verdict === v) input.checked = true;
@@ -237,10 +258,10 @@
       }
       const note = el("textarea", { maxlength: "2000", placeholder: "판정 근거 (예: 공식 대표번호로 담당자 확인)", "aria-label": "판정 메모" });
       if (vt.my_note) note.value = vt.my_note;
-      const defaultBtnText = vt.my_verdict ? "내 판정 변경" : "판정 저장";
+      const defaultBtnText = "판정 저장";
       const save = el("button", { type: "button", class: "primary", text: defaultBtnText });
       const hint = el("span", { class: "hint", text: vt.quorum > 1
-        ? "한 번 더 누르면 저장됩니다. 분석가 " + vt.quorum + "명이 모두 투표해야 케이스가 닫히고(과반 " + vt.majority + "표 판정으로 확정) 그때 최종 판정 알림이 전송됩니다."
+        ? "한 번 더 누르면 저장되며, 저장한 투표는 변경할 수 없습니다. 같은 판정이 과반(" + vt.majority + "/" + vt.quorum + ") 모이면 케이스가 닫히고 최종 판정 알림이 전송됩니다."
         : "한 번 더 누르면 저장됩니다. 접수 알림이 갔던 케이스는 저장 후 최종 판정 알림이 채널로 전송됩니다." });
       let armed = null;
       const reset = () => { armed = null; save.textContent = defaultBtnText; save.classList.remove("armed"); };
@@ -260,7 +281,7 @@
               ? "최종 판정 알림을 보냈습니다. 설정된 채널(Mattermost·Slack)에서 확인하세요."
               : "이 케이스는 최종 판정 알림 대상이 아닙니다 (접수 알림이 가지 않았거나, 알림이 꺼져 있음)."), "ok");
           } else {
-            say("투표를 저장했습니다: 현재 " + ov.cast + "/" + ov.quorum + ", 확정까지 " + ov.remaining + "명 남음 · 내 판정: " + ((VERDICTS[out.my_verdict] || [out.my_verdict])[0]) + ". 확정 전에는 알림이 가지 않습니다.", "ok");
+            say("투표를 저장했습니다: 현재 " + ov.cast + "/" + ov.quorum + ", 남은 투표 최대 " + ov.remaining + "표 · 내 판정: " + ((VERDICTS[out.my_verdict] || [out.my_verdict])[0]) + ". 확정 전에는 알림이 가지 않습니다.", "ok");
           }
           await loadCases(); const fresh = cases.find((x) => x.id === c.id); if (fresh) await openCase(fresh);
         } catch (e) { say(e.message, "err"); save.disabled = false; reset(); }

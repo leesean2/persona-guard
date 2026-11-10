@@ -22,6 +22,7 @@ pub mod quorum;
 pub mod replay;
 pub mod retention;
 pub mod scoring;
+pub mod testseed;
 pub mod text;
 
 use sqlx::PgPool;

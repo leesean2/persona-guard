@@ -346,6 +346,21 @@ pub async fn reassess(
     Path(id): Path<Uuid>,
 ) -> Result<Json<AssessmentOut>, AppError> {
     claims.role.require(Role::Analyst)?;
+    // Not while the case is being voted on: everyone in a round judges the same assessment, and
+    // the per-signal feedback of their votes refers to it.
+    let voting: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM cases c
+                        JOIN case_votes v ON v.case_id = c.id AND v.round = c.review_round
+                        WHERE c.report_id = $1 AND c.status <> 'CLOSED')",
+    )
+    .bind(id)
+    .fetch_one(&st.pool)
+    .await?;
+    if voting {
+        return Err(AppError::conflict(
+            "the case is being voted on; re-assess after it is closed or before the first vote",
+        ));
+    }
     let mut inputs = replay::load_inputs(&st.pool, id)
         .await?
         .ok_or(AppError::NotFound)?;

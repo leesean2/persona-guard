@@ -1605,7 +1605,7 @@ async fn labels_signal_feedback_review_sampling_stats_and_export(pool: PgPool) {
         Method::PATCH,
         &format!("/cases/{risky_case}"),
         &admin,
-        Some(json!({ "status": "IN_REVIEW" })),
+        Some(json!({ "status": "IN_REVIEW", "reason": "라벨 재확인 요청" })),
     )
     .await;
     assert_eq!(code, StatusCode::OK, "{b}");

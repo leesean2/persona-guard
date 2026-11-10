@@ -235,6 +235,33 @@ pub async fn get_one(
     };
 
     let votes_tally = visible_tally(&status, tally);
+    // Once the case is closed the individual votes are shown side by side, with each analyst's
+    // note and per-signal judgements, so the reasoning behind a split can be compared.
+    let ballots: Value = if voting_open {
+        Value::Null
+    } else {
+        sqlx::query(
+            "SELECT analyst_id, verdict::text AS verdict, note, signal_feedback, created_at
+             FROM case_votes WHERE case_id = $1 AND round = $2
+             ORDER BY created_at, analyst_id",
+        )
+        .bind(id)
+        .bind(round)
+        .fetch_all(&st.pool)
+        .await?
+        .iter()
+        .map(|v| -> Result<Value, sqlx::Error> {
+            Ok(json!({
+                "analyst_id": v.try_get::<Uuid, _>("analyst_id")?,
+                "verdict": v.try_get::<String, _>("verdict")?,
+                "note": v.try_get::<Option<String>, _>("note")?,
+                "signal_feedback": v.try_get::<Value, _>("signal_feedback")?,
+                "voted_at": v.try_get::<DateTime<Utc>, _>("created_at")?,
+            }))
+        })
+        .collect::<Result<Vec<_>, _>>()?
+        .into()
+    };
     Ok(Json(json!({
         "id": id,
         "report_id": c.try_get::<Uuid, _>("report_id")?,
@@ -261,6 +288,7 @@ pub async fn get_one(
             "my_note": c.try_get::<Option<String>, _>("my_note")?,
             "my_signal_feedback": c.try_get::<Value, _>("my_feedback")?,
             "tally": votes_tally,
+            "ballots": ballots,
         },
         "events": events,
     })))
@@ -292,10 +320,18 @@ pub struct PatchBody {
     status: Option<String>,
     #[serde(default, deserialize_with = "present")]
     assigned_to: Option<Option<Uuid>>,
+    /// Why a closed case is reopened. Required for that (and only used for that): a confirmed
+    /// verdict is not thrown away without a stated reason.
+    reason: Option<String>,
 }
+
+/// Shortest reopen reason accepted: enough to rule out "." or "x", not a quality check.
+const MIN_REOPEN_REASON: usize = 5;
+const MAX_REOPEN_REASON: usize = 1000;
 
 /// `PATCH /cases/:id` — start review, reopen, assign or unassign.
 /// Closing is only possible through `POST /cases/:id/verdict`, so a closed case always has a label.
+/// Reopening a closed case is an admin action and needs a `reason`.
 pub async fn patch(
     State(st): State<AppState>,
     Auth(claims): Auth,
@@ -319,7 +355,8 @@ pub async fn patch(
 
     let mut tx = st.pool.begin().await?;
     let current = sqlx::query(
-        "SELECT status::text AS status, assigned_to FROM cases WHERE id = $1 FOR UPDATE",
+        "SELECT status::text AS status, assigned_to, review_round FROM cases
+         WHERE id = $1 FOR UPDATE",
     )
     .bind(id)
     .fetch_optional(&mut *tx)
@@ -348,8 +385,36 @@ pub async fn patch(
     // Reopening a closed case is an admin action: it drops the confirmed verdict and its
     // per-signal feedback and starts a new voting round (earlier rounds stay in `case_votes`).
     let reopening = new_status.is_some() && old_status == "CLOSED";
+    let reason = body.reason.as_deref().map(str::trim).unwrap_or("");
     if reopening {
         claims.role.require(Role::Admin)?;
+        let len = reason.chars().count();
+        if !(MIN_REOPEN_REASON..=MAX_REOPEN_REASON).contains(&len) {
+            return Err(AppError::bad_request(format!(
+                "reason: reopening a closed case needs a reason of {MIN_REOPEN_REASON}-{MAX_REOPEN_REASON} characters"
+            )));
+        }
+        // The round being left keeps its verdict, who reopened it and why.
+        let closed_round: i32 = current.try_get("review_round")?;
+        sqlx::query(
+            "UPDATE case_rounds SET reopened_at = now(), reopened_by = $3, reopen_reason = $4
+             WHERE case_id = $1 AND round = $2",
+        )
+        .bind(id)
+        .bind(closed_round)
+        .bind(claims.sub)
+        .bind(reason)
+        .execute(&mut *tx)
+        .await?;
+        sqlx::query(
+            "INSERT INTO case_events (case_id, actor_id, event_type, body)
+             VALUES ($1, $2, 'REOPEN', $3)",
+        )
+        .bind(id)
+        .bind(claims.sub)
+        .bind(reason)
+        .execute(&mut *tx)
+        .await?;
         sqlx::query("DELETE FROM signal_feedback WHERE case_id = $1")
             .bind(id)
             .execute(&mut *tx)
@@ -403,7 +468,13 @@ pub async fn patch(
         "UPDATE_CASE",
         "case",
         Some(id),
-        json!({ "status": new_status, "assigned_to": assignee, "assignee_changed": set_assignee }),
+        json!({
+            "status": new_status,
+            "assigned_to": assignee,
+            "assignee_changed": set_assignee,
+            "reopened": reopening,
+            "reopen_reason": reopening.then_some(reason),
+        }),
     )
     .await;
     Ok(Json(json!({
@@ -489,9 +560,11 @@ impl SignalJudgement {
 
 const MAX_SIGNAL_FEEDBACK: usize = 32;
 
-/// `POST /cases/:id/verdict` — record an analyst's verdict vote; close the case once the whole
-/// quorum has voted, with the majority verdict (or UNDETERMINED / `NO_MAJORITY` without one).
-/// Closed cases refuse further votes until an admin reopens them (`PATCH /cases/:id`).
+/// `POST /cases/:id/verdict` — record an analyst's verdict vote; close the case once a majority
+/// of the quorum agrees (or the whole quorum has voted without one: UNDETERMINED / `NO_MAJORITY`).
+/// A vote is final: an analyst votes once per round, so everyone in a round judged the case as it
+/// was when they voted and nobody adjusts their vote to the others'. Closed cases refuse further
+/// votes until an admin reopens them (`PATCH /cases/:id`), which starts a new round.
 pub async fn verdict(
     State(st): State<AppState>,
     Auth(claims): Auth,
@@ -512,7 +585,7 @@ pub async fn verdict(
 
     let mut tx = st.pool.begin().await?;
     // Lock the case row so concurrent votes in the same round are serialized and only the vote
-    // that fills the quorum closes the case and queues the verdict alert.
+    // that decides the round closes the case and queues the verdict alert.
     let (was_closed, round, report_id): (bool, i32, Uuid) = sqlx::query_as(
         "SELECT status = 'CLOSED', review_round, report_id FROM cases WHERE id = $1 FOR UPDATE",
     )
@@ -563,15 +636,10 @@ pub async fn verdict(
         .iter()
         .map(|(k, v)| (k.clone(), v.as_str().to_string()))
         .collect();
-    sqlx::query(
+    let recorded = sqlx::query(
         "INSERT INTO case_votes (case_id, round, analyst_id, verdict, note, signal_feedback, assessment_id)
          VALUES ($1, $2, $3, $4::text::case_verdict, $5, $6, $7)
-         ON CONFLICT (case_id, round, analyst_id) DO UPDATE SET
-             verdict = EXCLUDED.verdict,
-             note = EXCLUDED.note,
-             signal_feedback = EXCLUDED.signal_feedback,
-             assessment_id = EXCLUDED.assessment_id,
-             updated_at = now()",
+         ON CONFLICT (case_id, round, analyst_id) DO NOTHING",
     )
     .bind(id)
     .bind(round)
@@ -582,6 +650,11 @@ pub async fn verdict(
     .bind(latest_assessment)
     .execute(&mut *tx)
     .await?;
+    if recorded.rows_affected() == 0 {
+        return Err(AppError::conflict(
+            "you have already voted in this round; a vote cannot be changed",
+        ));
+    }
 
     let vote_rows = sqlx::query(
         "SELECT verdict::text AS verdict, note, signal_feedback
@@ -698,6 +771,21 @@ pub async fn verdict(
             .execute(&mut *tx)
             .await?;
 
+            sqlx::query(
+                "INSERT INTO case_rounds (case_id, round, verdict, verdict_basis)
+                 VALUES ($1, $2, $3::text::case_verdict, $4)
+                 ON CONFLICT (case_id, round) DO UPDATE SET
+                     verdict = EXCLUDED.verdict, verdict_basis = EXCLUDED.verdict_basis,
+                     closed_at = now(), reopened_at = NULL, reopened_by = NULL,
+                     reopen_reason = NULL",
+            )
+            .bind(id)
+            .bind(round)
+            .bind(final_verdict.as_str())
+            .bind(basis.as_str())
+            .execute(&mut *tx)
+            .await?;
+
             let merged_feedback = quorum::merge_feedback(&feedbacks);
             sqlx::query("DELETE FROM signal_feedback WHERE case_id = $1")
                 .bind(id)
@@ -724,15 +812,20 @@ pub async fn verdict(
             // What the previous round concluded, for a re-review's alert. Read before this
             // round's VERDICT event is written.
             let previous: Option<CaseVerdict> = if round > 1 {
+                // `case_rounds` knows it; a round reopened before that table existed is only on
+                // the timeline.
                 sqlx::query_scalar::<_, Option<String>>(
-                    "SELECT body FROM case_events
-                     WHERE case_id = $1 AND event_type = 'VERDICT'
-                     ORDER BY created_at DESC LIMIT 1",
+                    "SELECT COALESCE(
+                         (SELECT verdict::text FROM case_rounds
+                          WHERE case_id = $1 AND round = $2 - 1),
+                         (SELECT body FROM case_events
+                          WHERE case_id = $1 AND event_type = 'VERDICT'
+                          ORDER BY created_at DESC LIMIT 1))",
                 )
                 .bind(id)
-                .fetch_optional(&mut *tx)
+                .bind(round)
+                .fetch_one(&mut *tx)
                 .await?
-                .flatten()
                 .and_then(|v| CaseVerdict::parse(&v))
             } else {
                 None
