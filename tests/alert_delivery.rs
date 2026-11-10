@@ -96,7 +96,9 @@ fn state(pool: PgPool, webhook: Option<String>) -> AppState {
         alert_min_level: persona_guard::notify::DEFAULT_ALERT_MIN_LEVEL,
         alert_detail: persona_guard::notify::AlertDetail::default(),
         alert_verdict: persona_guard::notify::VerdictAlerts::default(),
-        verdict_quorum: persona_guard::quorum::DEFAULT_QUORUM,
+        // One vote closes a case here so the tests of other features stay short; `Config` refuses
+        // a quorum below 3, and the quorum tests set 3 themselves.
+        verdict_quorum: 1,
         http: persona_guard::notify::http_client(),
         queue_wake: Default::default(),
         provisioning: persona_guard::provision::Provisioning::new(true, Duration::ZERO),
@@ -1102,7 +1104,7 @@ async fn a_verdict_on_an_alerted_case_is_queued_with_it_and_delivered_once(pool:
 }
 
 #[sqlx::test(migrations = "./migrations")]
-async fn full_detail_adds_the_note_and_the_assignee(pool: PgPool) {
+async fn full_detail_adds_the_note_but_names_no_analyst(pool: PgPool) {
     let (url, sink) = spawn_sink(&[]).await;
     let (st, app) = setup_with(pool, Some(url), |s| s.alert_detail = AlertDetail::Full).await;
     let report_id = file_report(&app, risky_report("@verdict_full", "cccc000011112223")).await;
@@ -1123,7 +1125,12 @@ async fn full_detail_adds_the_note_and_the_assignee(pool: PgPool) {
         "{text}"
     );
     assert_eq!(b["note"], "채용 담당자 본인 확인됨");
-    assert_eq!(b["assignee"], "tester");
+    assert!(
+        b.get("assignee").is_none() && !text.contains("담당자:"),
+        "a quorum verdict belongs to no single analyst: {b}"
+    );
+    assert_eq!(b["round"], 1);
+    assert_eq!(b["votes"]["cast"], 1);
 }
 
 #[sqlx::test(migrations = "./migrations")]
@@ -1180,10 +1187,22 @@ async fn a_closed_case_refuses_verdicts_until_an_admin_reopens_it(pool: PgPool) 
             .collect::<Vec<_>>(),
         ["FALSE_POSITIVE", "TRUE_POSITIVE"]
     );
+    // The second alert says it is a re-review and what it replaces; the first does not.
+    assert_eq!(all[0]["round"], 1);
+    assert!(all[0].get("previous_verdict").is_none());
+    assert!(!all[0]["text"].as_str().unwrap().contains("재검토"));
+    assert_eq!(all[1]["round"], 2);
+    assert_eq!(all[1]["previous_verdict"], "FALSE_POSITIVE");
+    let text = all[1]["text"].as_str().unwrap();
+    assert!(
+        text.contains("재검토(2차) 최종 판정")
+            && text.contains("이전 판정 오탐 → 이번 판정 정탐 (변경)"),
+        "{text}"
+    );
 }
 
 #[sqlx::test(migrations = "./migrations")]
-async fn quorum_voting_closes_and_alerts_only_when_decided(pool: PgPool) {
+async fn quorum_voting_closes_and_alerts_only_when_everyone_has_voted(pool: PgPool) {
     let (url, _sink) = spawn_sink(&[]).await;
     let (st, app) = setup_with(pool, Some(url), |s| s.verdict_quorum = 3).await;
     let a1 = bearer(Uuid::new_v4(), Role::Analyst);
@@ -1251,9 +1270,9 @@ async fn quorum_voting_closes_and_alerts_only_when_decided(pool: PgPool) {
     assert_eq!(v1b["votes"]["cast"], 1);
     assert_eq!(v1b["votes"]["remaining"], 2);
     assert_eq!(v1b["votes"]["my_verdict"], "TRUE_POSITIVE");
-    assert_eq!(
-        v1b["votes"]["tally"],
-        json!({ "TRUE_POSITIVE": 1, "FALSE_POSITIVE": 0, "UNDETERMINED": 0 })
+    assert!(
+        v1b["votes"]["tally"].is_null(),
+        "votes are secret while the case is open: {v1b}"
     );
 
     // Each analyst sees their own vote in GET /cases and GET /cases/:id.
@@ -1261,6 +1280,32 @@ async fn quorum_voting_closes_and_alerts_only_when_decided(pool: PgPool) {
     assert_eq!(list_a1["items"][0]["votes"]["my_verdict"], "TRUE_POSITIVE");
     let (_, list_a2) = call(&app, Method::GET, "/cases", &a2, None).await;
     assert!(list_a2["items"][0]["votes"]["my_verdict"].is_null());
+    // Blind voting: the next analyst sees that one vote was cast, not which way it went --
+    // neither in the list, nor in the case, nor in its timeline.
+    assert_eq!(list_a2["items"][0]["votes"]["cast"], 1);
+    assert!(list_a2["items"][0]["votes"]["tally"].is_null());
+    let (_, open_a2) = call(&app, Method::GET, &format!("/cases/{c1}"), &a2, None).await;
+    assert!(open_a2["votes"]["tally"].is_null());
+    let vote_events: Vec<&Value> = open_a2["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|e| e["type"] == "VOTE")
+        .collect();
+    assert_eq!(
+        vote_events.len(),
+        2,
+        "both of a1's votes are on the timeline"
+    );
+    assert!(
+        vote_events.iter().all(|e| e["body"].is_null()),
+        "the timeline says who voted, not what: {vote_events:?}"
+    );
+    assert!(
+        !open_a2.to_string().contains("TRUE_POSITIVE")
+            && !open_a2.to_string().contains("FALSE_POSITIVE"),
+        "nothing in an open case reveals another analyst's vote: {open_a2}"
+    );
 
     // Second analyst disagrees (1 TP, 1 FP): still open (2/3, 1 remaining), no alert.
     let (code, v2) = vote(
@@ -1300,6 +1345,26 @@ async fn quorum_voting_closes_and_alerts_only_when_decided(pool: PgPool) {
     let alerts1 = verdict_alerts(&st.pool).await;
     assert_eq!(alerts1.len(), 1);
     assert_eq!(alerts1[0]["verdict"], "TRUE_POSITIVE");
+    assert_eq!(alerts1[0]["verdict_basis"], "MAJORITY");
+    assert_eq!(
+        alerts1[0]["votes"],
+        json!({ "quorum": 3, "cast": 3,
+                "tally": { "TRUE_POSITIVE": 2, "FALSE_POSITIVE": 1, "UNDETERMINED": 0 } })
+    );
+    assert!(
+        alerts1[0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("분석가 투표 3명: 정탐 2 · 오탐 1 · 판단 불가 0"),
+        "{}",
+        alerts1[0]
+    );
+    // Once closed, the tally is open to the analysts as well.
+    let (_, closed_a2) = call(&app, Method::GET, &format!("/cases/{c1}"), &a2, None).await;
+    assert_eq!(
+        closed_a2["votes"]["tally"],
+        json!({ "TRUE_POSITIVE": 2, "FALSE_POSITIVE": 1, "UNDETERMINED": 0 })
+    );
     assert_eq!(
         alerts1[0]["signal_feedback"],
         json!({ "correct": 1, "wrong": 0 })
@@ -1334,6 +1399,12 @@ async fn quorum_voting_closes_and_alerts_only_when_decided(pool: PgPool) {
     let alerts2 = verdict_alerts(&st.pool).await;
     assert_eq!(alerts2.len(), 2);
     assert_eq!(alerts2[1]["verdict"], "UNDETERMINED");
+    assert_eq!(alerts2[1]["verdict_basis"], "NO_MAJORITY");
+    assert!(
+        alerts2[1]["text"].as_str().unwrap().contains("과반 없음"),
+        "{}",
+        alerts2[1]
+    );
 
     // Admin reopens c2 -> round 2 starts with 0/3 votes, earlier round stays in case_votes.
     let (code, _) = call(
@@ -1360,6 +1431,52 @@ async fn quorum_voting_closes_and_alerts_only_when_decided(pool: PgPool) {
             .await
             .unwrap();
     assert_eq!(round1_rows, 3, "round 1 votes remain for the audit trail");
+
+    // A vote sent from a screen that still shows round 1 is refused, not counted in round 2.
+    let (code, stale) = vote(&a1, c2, json!({ "verdict": "TRUE_POSITIVE", "round": 1 })).await;
+    assert_eq!(code, StatusCode::CONFLICT, "{stale}");
+
+    // ---- 3. Round 2: the first two analysts agree, and the case still waits for the third.
+    //         Two of three is a majority, but nothing is decided by fewer analysts than the quorum.
+    let (_, t1) = vote(&a1, c2, json!({ "verdict": "TRUE_POSITIVE", "round": 2 })).await;
+    assert_eq!(t1["status"], "IN_REVIEW");
+    let (code, t2) = vote(&a2, c2, json!({ "verdict": "TRUE_POSITIVE" })).await;
+    assert_eq!(code, StatusCode::OK, "{t2}");
+    assert_eq!(
+        t2["status"], "IN_REVIEW",
+        "2 agreeing votes of 3 must not close the case: {t2}"
+    );
+    assert!(t2["verdict"].is_null());
+    assert_eq!(t2["alert_queued"], false);
+    assert_eq!(t2["votes"]["cast"], 2);
+    assert_eq!(t2["votes"]["remaining"], 1);
+    assert_eq!(
+        verdict_alerts(&st.pool).await.len(),
+        2,
+        "no alert before the third analyst has voted"
+    );
+    // An analyst who already voted cannot fill the quorum by voting again.
+    let (_, t2b) = vote(&a2, c2, json!({ "verdict": "TRUE_POSITIVE" })).await;
+    assert_eq!(t2b["status"], "IN_REVIEW");
+    assert_eq!(t2b["votes"]["cast"], 2);
+
+    let (code, t3) = vote(&a3, c2, json!({ "verdict": "FALSE_POSITIVE" })).await;
+    assert_eq!(code, StatusCode::OK, "{t3}");
+    assert_eq!(t3["status"], "CLOSED");
+    assert_eq!(t3["verdict"], "TRUE_POSITIVE");
+    assert_eq!(t3["verdict_basis"], "MAJORITY");
+    let alerts3 = verdict_alerts(&st.pool).await;
+    assert_eq!(alerts3.len(), 3);
+    // The re-review's alert is told apart from the round-1 alert it replaces.
+    assert_eq!(alerts3[2]["round"], 2);
+    assert_eq!(alerts3[2]["previous_verdict"], "UNDETERMINED");
+    let text = alerts3[2]["text"].as_str().unwrap();
+    assert!(
+        text.contains("재검토(2차) 최종 판정")
+            && text.contains("이전 판정 판단 불가 → 이번 판정 정탐 (변경)")
+            && text.contains("분석가 투표 3명: 정탐 2 · 오탐 1 · 판단 불가 0"),
+        "{text}"
+    );
 }
 
 #[sqlx::test(migrations = "./migrations")]

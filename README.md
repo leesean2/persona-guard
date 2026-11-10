@@ -16,7 +16,7 @@ migrations/0001..0012.sql  스키마 (신고·케이스·쿼럼 투표·평가 �
 src/detection/             Rule trait + 탐지 규칙 25개 (metadata / sender / registration / request / ioc / brand / meeting / image / content / sequence), Engine
 src/domaincheck.rs         발신·회사·링크 도메인의 등록 여부·등록일을 RDAP로 조회하고 domain_checks에 캐시
 src/scoring.rs             점수 합산·위험 등급(LOW/MEDIUM/HIGH/CRITICAL)·권장 조치
-src/quorum.rs              분석가 판정 쿼럼(홀수 1~9) 과반 집계·3방향 불일치 처리·신호 피드백 과반 병합
+src/quorum.rs              분석가 판정 쿼럼(홀수 3~9, 전원 투표 후 확정) 과반 집계·3방향 불일치 처리·신호 피드백 과반 병합
 src/notify.rs              Slack/Mattermost 호환 웹훅 알림 구성(자동 판별 소견·공격 유형 요약·최종 판정 알림) 및 전송 워커
 src/cluster.rs             프로필 이미지 해시·메시지 SimHash·동일 회사 주장 계정 군집화
 src/queue.rs               비동기 평가 워커 및 만료 리스 회수
@@ -38,7 +38,7 @@ export JWT_SECRET=<32자 이상>          # HS256 공유 비밀. 사내 SSO(OIDC
 export BIND_ADDR=127.0.0.1:8080         # 기본 0.0.0.0:8080
 export RETENTION_DAYS=90                # 원문·스냅샷 보관 일수 (기본 90)
 export EVAL_WORKERS=2                   # 평가 워커 수 (기본 2, 0이면 큐 적재만 수행)
-export VERDICT_QUORUM=1                 # 케이스 판정 확정 쿼럼 (1~9 홀수, 기본 1. 온프렘 테스트는 3)
+export VERDICT_QUORUM=3                 # 케이스 판정 쿼럼 (3~9 홀수, 기본 3. 3 미만·짝수는 기동 거부)
 export ALERT_WEBHOOK_URL=https://...    # Slack/Mattermost Incoming Webhook URL (선택)
 export ALERT_MIN_LEVEL=HIGH             # 초기 평가 알림 최소 등급 (LOW|MEDIUM|HIGH|CRITICAL, 기본 HIGH)
 export ALERT_DETAIL=reasons             # 알림 상세도 (minimal|reasons|full, 기본 reasons)
@@ -88,7 +88,7 @@ cargo run --release
 | GET | `/cases`, `/cases/:id` | ANALYST+ | 케이스 목록(심각도순, 투표 현황 `votes` 포함) 및 타임라인 조회 |
 | PATCH | `/cases/:id` | ANALYST+ | 상태(`NEW`/`IN_REVIEW`)·담당자 변경 (**닫힌 케이스 재오픈은 `ADMIN` 전용**) |
 | POST | `/cases/:id/comments` | ANALYST+ | 케이스 코멘트 작성 |
-| POST | `/cases/:id/verdict` | ANALYST+ | 판정 투표 (`TRUE_POSITIVE`/`FALSE_POSITIVE`/`UNDETERMINED` + `signal_feedback`). 과반 도달 시 케이스 종료, 닫힌 케이스는 `409 CONFLICT` |
+| POST | `/cases/:id/verdict` | ANALYST+ | 판정 투표 (`TRUE_POSITIVE`/`FALSE_POSITIVE`/`UNDETERMINED` + `signal_feedback`). 쿼럼 인원 전원이 투표하면 케이스 종료, 닫힌 케이스·지난 라운드(`round` 불일치)는 `409 CONFLICT` |
 | POST | `/cases/review-sample` | ANALYST+ | 미탐률 추정용 `LOW`/`MEDIUM` 무작위 검토 표본 추출 |
 | GET, PUT | `/rules`, `/rules/:code` | ANALYST+ / ADMIN | 탐지 규칙 조회 및 가중치·활성 여부·파라미터 수정(버전 증가) |
 | POST | `/rules/simulate` | ANALYST+ | 규칙 변경안을 과거 신고에 가상 적용해 등급 전이 및 정밀도·재현율 비교 |
@@ -107,16 +107,17 @@ cargo run --release
 
 ### 1. 실시간 분석가 화면 (`/analyst`)
 브라우저에서 `http://<서버>/analyst`를 열고 분석가 Bearer 토큰을 연결하면 사용할 수 있습니다.
-- **실시간 자동 새로고침 (3초 주기 + 탭 활성화 즉시 갱신)**: 새로고침 버튼을 누르지 않아도 3초마다 백그라운드에서 대기/완료 케이스 목록과 카운트, 각 케이스의 투표 현황(`현재 1/3, 확정까지 2표`)을 자동 갱신합니다. 새 신고가 유입되면 상단 토스트 알림(`새 신고 N건이 접수되었습니다`)으로 즉시 알려줍니다.
+- **실시간 자동 새로고침 (3초 주기 + 탭 활성화 즉시 갱신)**: 새로고침 버튼을 누르지 않아도 3초마다 백그라운드에서 대기/완료 케이스 목록과 카운트, 각 케이스의 투표 현황(`현재 1/3, 확정까지 2명 남음`)을 자동 갱신합니다. 새 신고가 유입되면 상단 토스트 알림(`새 신고 N건이 접수되었습니다`)으로 즉시 알려줍니다.
 - **안전한 렌더링**: 신고 요약·핸들·메시지 등 공격자가 입력할 수 있는 모든 텍스트는 `textContent`로만 렌더링하며, 인라인 스크립트와 외부 통신을 차단한 CSP를 적용합니다. 토큰은 탭 메모리에만 유지됩니다.
 
 ### 2. 다수결 쿼럼 투표 및 확정 규칙 (`src/quorum.rs`)
-한 사람의 실수로 판정이 확정되는 것을 막기 위해 `VERDICT_QUORUM`(1~9 홀수, 기본 `1`, 온프렘 테스트 기본 `3`)을 지원합니다.
-- **투표 저장**: 분석가별 투표는 `case_votes` 테이블에 `(case_id, round, voter_id)` 단위로 저장됩니다. 케이스가 열려 있는 동안 같은 분석가가 다시 투표하면 본인의 투표가 갱신됩니다.
-- **과반 확정 (`MAJORITY`)**: 과반(`quorum ÷ 2 + 1`, 예: 3명 중 2명)이 같은 판정에 모이는 즉시 케이스가 `CLOSED`로 닫히고 그 판정으로 확정됩니다.
-- **3방향 불일치 처리 (`NO_MAJORITY`)**: 쿼럼만큼 투표가 모두 모였는데도 세 판정(`정탐` 1 · `오탐` 1 · `판단 불가` 1)이 갈려 과반이 없으면 자동으로 **`UNDETERMINED` (`판단 불가`, `verdict_basis = 'NO_MAJORITY'`)** 로 확정됩니다.
+한 사람의 실수로 판정이 확정되는 것을 막기 위해 케이스는 `VERDICT_QUORUM`(3~9 홀수, 기본 `3`)명의 분석가가 **모두 투표해야** 확정됩니다. 3 미만이나 짝수를 지정하면 서버가 기동하지 않습니다.
+- **투표 저장**: 분석가별 투표는 `case_votes` 테이블에 `(case_id, round, analyst_id)` 단위로 저장됩니다. 케이스가 열려 있는 동안 같은 분석가가 다시 투표하면 본인의 투표가 갱신됩니다.
+- **전원 투표 후 과반 확정 (`MAJORITY`)**: 쿼럼 인원이 **모두 투표한 시점에** 과반(`quorum ÷ 2 + 1`, 예: 3명 중 2명)을 얻은 판정으로 케이스가 `CLOSED`됩니다. 먼저 투표한 2명이 일치해도 3번째 분석가의 투표를 기다리며, 쿼럼보다 적은 인원으로는 어떤 판정도 확정되지 않습니다.
+- **비공개 투표**: 케이스가 열려 있는 동안에는 투표 수(`cast`)와 본인의 판정만 보입니다. 득표 현황(`votes.tally`)은 `null`이고 타임라인의 `VOTE` 이벤트에도 판정 내용이 없어, 뒤에 투표하는 분석가가 앞선 판정을 따라갈 수 없습니다. 확정 후에 득표 현황이 공개됩니다.
+- **3방향 불일치 처리 (`NO_MAJORITY`)**: 쿼럼 인원이 모두 투표했는데도 세 판정(`정탐` 1 · `오탐` 1 · `판단 불가` 1)이 갈려 과반이 없으면 자동으로 **`UNDETERMINED` (`판단 불가`, `verdict_basis = 'NO_MAJORITY'`)** 로 확정됩니다.
 - **신호별 피드백 병합**: 개별 신호에 대한 `CORRECT`/`WRONG` 피드백도 확정 시점에 규칙별 다수결로 합산하여 저장합니다(동률은 제외).
-- **닫힌 케이스 잠금과 관리자 재오픈**: 이미 `CLOSED`된 케이스에 추가 투표를 보내면 `409 CONFLICT`로 거부됩니다. 재검토가 필요한 경우 **`ADMIN`** 권한으로 화면의 **재검토를 위해 다시 열기** 버튼(또는 `PATCH /api/v1/cases/:id` `{"status":"IN_REVIEW"}`)을 호출하면 `review_round`가 1 증가하며 `0/quorum`부터 새 투표 라운드가 시작됩니다(이전 라운드 투표는 감사 이력으로 보존).
+- **닫힌 케이스 잠금과 관리자 재오픈**: 이미 `CLOSED`된 케이스에 추가 투표를 보내면 `409 CONFLICT`로 거부됩니다. 재검토가 필요한 경우 **`ADMIN`** 권한으로 화면의 **재검토를 위해 다시 열기** 버튼(또는 `PATCH /api/v1/cases/:id` `{"status":"IN_REVIEW"}`)을 호출하면 `review_round`가 1 증가하며 `0/quorum`부터 새 투표 라운드가 시작됩니다(이전 라운드 투표는 감사 이력으로 보존). 화면이 보낸 `round`가 현재 라운드와 다르면(다시 열리기 전 화면에서 보낸 투표) `409 CONFLICT`로 거부합니다.
 
 ---
 
@@ -132,7 +133,9 @@ cargo run --release
 | `full` | `reasons` + 신호별 상세 설명문(계정 핸들·도메인 등 신고 원문 인용 포함 — 사내 전용 수신기에만 권장) |
 
 ### 2. 최종 판정 알림 (`kind = 'VERDICT'`)
-투표 중에는 알림을 보내지 않으며, **쿼럼이 충족되어 케이스가 확정되는 순간 딱 1건**의 최종 판정 알림(🔴 실제 공격 / 🟢 정상 접촉·오탐 / ⚪ 판단 불가)을 전송합니다.
+투표 중에는 알림을 보내지 않으며, **쿼럼 인원이 모두 투표해 케이스가 확정되는 순간 딱 1건**의 최종 판정 알림(🔴 실제 공격 / 🟢 정상 접촉·오탐 / ⚪ 판단 불가)을 전송합니다.
+- 알림에는 **득표 수**(`분석가 투표 3명: 정탐 2 · 오탐 1 · 판단 불가 0`, JSON `votes`)와 확정 근거(`verdict_basis`: `MAJORITY`/`NO_MAJORITY`)가 들어갑니다. 누가 어떻게 투표했는지는 넣지 않습니다.
+- 관리자가 다시 열어 **재검토한 판정**은 제목이 `재검토(2차) 최종 판정`으로 바뀌고, `이전 판정 오탐 → 이번 판정 정탐 (변경)`처럼 이전 판정과의 차이를 함께 알립니다(JSON `round`, `previous_verdict`). 수신 측은 같은 케이스의 이전 알림을 이 알림으로 대체해 읽으면 됩니다.
 - `ALERT_VERDICT=alerted`(기본): 초기 평가 알림이 나갔던 케이스만 최종 판정 알림 전송 (`all`: 모든 케이스, `off`: 비활성화).
 - 최소 한 번(at-least-once) 전달을 보장하며, 동일한 `Idempotency-Key` 헤더와 `delivery_id`로 중복을 방지합니다.
 

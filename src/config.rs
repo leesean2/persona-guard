@@ -18,7 +18,7 @@ pub struct Config {
     pub alert_detail: crate::notify::AlertDetail,
     /// Which closed cases announce their verdict (`ALERT_VERDICT`: all | alerted | off, default alerted).
     pub alert_verdict: crate::notify::VerdictAlerts,
-    /// Analysts whose votes decide a case (`VERDICT_QUORUM`: odd, 1..=9, default 1).
+    /// Analysts whose votes decide a case (`VERDICT_QUORUM`: odd, 3..=9, default 3).
     pub verdict_quorum: u32,
     /// Evaluation workers started in this process. 0 = only enqueue (workers run elsewhere).
     pub eval_workers: usize,

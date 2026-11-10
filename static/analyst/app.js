@@ -52,9 +52,14 @@
     const vt = c.votes || { round: 1, quorum: 1, majority: 1, cast: 0, remaining: 1, my_verdict: null };
     const closed = c.status === "CLOSED";
     const myVerdictLabel = vt.my_verdict ? ((VERDICTS[vt.my_verdict] || [vt.my_verdict])[0]) : "미투표";
-    return closed
-      ? "투표 현황: 현재 " + vt.cast + "/" + vt.quorum + " (확정 완료) · 내 판정: " + myVerdictLabel
-      : "투표 현황: 현재 " + vt.cast + "/" + vt.quorum + ", 확정까지 " + vt.remaining + "표 (과반 " + vt.majority + "표) · 내 판정: " + myVerdictLabel;
+    if (closed) {
+      // the tally is only sent once the case is closed (blind voting while it is open)
+      const t = vt.tally;
+      const split = t ? " · 정탐 " + (t.TRUE_POSITIVE || 0) + " · 오탐 " + (t.FALSE_POSITIVE || 0) + " · 판단 불가 " + (t.UNDETERMINED || 0) : "";
+      return "투표 결과: " + vt.cast + "/" + vt.quorum + " (확정 완료" + (vt.round > 1 ? ", 재검토 " + vt.round + "차" : "") + ")" + split + " · 내 판정: " + myVerdictLabel;
+    }
+    return "투표 현황: 현재 " + vt.cast + "/" + vt.quorum + (vt.round > 1 ? " (재검토 " + vt.round + "차)" : "") + ", 확정까지 " + vt.remaining + "명 남음 · 내 판정: " + myVerdictLabel
+      + " · 다른 분석가의 판정은 확정 후 공개됩니다";
   }
   function caseKey(c) {
     const vt = c.votes || {};
@@ -211,7 +216,7 @@
     if (closed) {
       const finalLabel = (VERDICTS[c.verdict] || [c.verdict || "완료"])[0];
       const basisNote = c.verdict_basis === "NO_MAJORITY" ? " (세 판정이 갈려 과반 없음 → 판단 불가로 확정)" : "";
-      panel.append(el("p", { class: "closed-note", text: "확정된 판정: " + finalLabel + basisNote + ". 닫힌 케이스는 판정을 바꿀 수 없으며, 관리자가 재검토로 다시 열면 투표를 처음부터 다시 받습니다." }));
+      panel.append(el("p", { class: "closed-note", text: "확정된 판정: " + finalLabel + basisNote + ". 닫힌 케이스는 판정을 바꿀 수 없으며, 관리자가 재검토로 다시 열면 투표를 처음부터 다시 받고, 재확정 시 재검토 알림이 전송됩니다." }));
       const reopen = el("button", { type: "button", text: "재검토를 위해 다시 열기 (관리자)" });
       reopen.addEventListener("click", async () => {
         reopen.disabled = true;
@@ -235,7 +240,7 @@
       const defaultBtnText = vt.my_verdict ? "내 판정 변경" : "판정 저장";
       const save = el("button", { type: "button", class: "primary", text: defaultBtnText });
       const hint = el("span", { class: "hint", text: vt.quorum > 1
-        ? "한 번 더 누르면 저장됩니다. 과반(" + vt.majority + "/" + vt.quorum + ")이 모인 순간에만 케이스가 닫히고 최종 판정 알림이 전송됩니다."
+        ? "한 번 더 누르면 저장됩니다. 분석가 " + vt.quorum + "명이 모두 투표해야 케이스가 닫히고(과반 " + vt.majority + "표 판정으로 확정) 그때 최종 판정 알림이 전송됩니다."
         : "한 번 더 누르면 저장됩니다. 접수 알림이 갔던 케이스는 저장 후 최종 판정 알림이 채널로 전송됩니다." });
       let armed = null;
       const reset = () => { armed = null; save.textContent = defaultBtnText; save.classList.remove("armed"); };
@@ -248,14 +253,14 @@
         }
         clearTimeout(armed); armed = null; save.disabled = true;
         try {
-          const out = await api("/cases/" + c.id + "/verdict", { method: "POST", body: JSON.stringify({ verdict: v, note: note.value.trim() || null, signal_feedback: feedback }) });
+          const out = await api("/cases/" + c.id + "/verdict", { method: "POST", body: JSON.stringify({ verdict: v, note: note.value.trim() || null, signal_feedback: feedback, round: vt.round }) });
           const ov = out.votes || vt;
           if (out.status === "CLOSED") {
             say("판정이 확정되었습니다: " + ((VERDICTS[out.verdict] || [out.verdict])[0]) + " (" + ov.cast + "/" + ov.quorum + "). " + (out.alert_queued
               ? "최종 판정 알림을 보냈습니다. 설정된 채널(Mattermost·Slack)에서 확인하세요."
               : "이 케이스는 최종 판정 알림 대상이 아닙니다 (접수 알림이 가지 않았거나, 알림이 꺼져 있음)."), "ok");
           } else {
-            say("투표를 저장했습니다: 현재 " + ov.cast + "/" + ov.quorum + ", 확정까지 " + ov.remaining + "표 · 내 판정: " + ((VERDICTS[out.my_verdict] || [out.my_verdict])[0]) + ". 확정 전에는 알림이 가지 않습니다.", "ok");
+            say("투표를 저장했습니다: 현재 " + ov.cast + "/" + ov.quorum + ", 확정까지 " + ov.remaining + "명 남음 · 내 판정: " + ((VERDICTS[out.my_verdict] || [out.my_verdict])[0]) + ". 확정 전에는 알림이 가지 않습니다.", "ok");
           }
           await loadCases(); const fresh = cases.find((x) => x.id === c.id); if (fresh) await openCase(fresh);
         } catch (e) { say(e.message, "err"); save.disabled = false; reset(); }

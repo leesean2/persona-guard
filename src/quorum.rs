@@ -3,33 +3,38 @@
 //! `POST /cases/:id/verdict` records one analyst's vote for the case's current review round
 //! (`case_votes`); voting again replaces that analyst's vote. After each vote [`tally`] decides:
 //!
-//! * a verdict with a majority of the quorum (`quorum / 2 + 1`) closes the case with it;
-//! * when the quorum is full without a majority — only possible when the votes split three ways,
-//!   since the quorum is odd — the case closes as UNDETERMINED with basis `NO_MAJORITY`;
-//! * otherwise the case stays open and nothing is announced.
+//! * while fewer analysts than the quorum have voted, the case stays open and nothing is
+//!   announced — **every** member of the quorum votes, even when the votes so far already agree,
+//!   so that no case is ever decided by fewer analysts than the quorum;
+//! * once the quorum is full, the verdict with a majority (`quorum / 2 + 1`) closes the case;
+//! * a full quorum without a majority — only possible when the votes split three ways, since the
+//!   quorum is odd — closes the case as UNDETERMINED with basis `NO_MAJORITY`.
 //!
-//! The quorum is `VERDICT_QUORUM` (odd, 1..=9, default 1). With 1 the first vote decides, which is
-//! the behaviour from before quorum voting.
+//! The quorum is `VERDICT_QUORUM` (odd, 3..=9, default 3): a single analyst's mistake must not be
+//! able to decide a case, so configurations below three are refused. (`tally` itself also works
+//! for a quorum of 1, which the tests of unrelated features use to close a case with one vote.)
 
 use std::collections::BTreeMap;
 
 use crate::domain::CaseVerdict;
 
-/// `VERDICT_QUORUM` when unset: one analyst decides.
-pub const DEFAULT_QUORUM: u32 = 1;
+/// Smallest `VERDICT_QUORUM` accepted: fewer than three analysts cannot outvote one mistake.
+pub const MIN_QUORUM: u32 = 3;
+/// `VERDICT_QUORUM` when unset.
+pub const DEFAULT_QUORUM: u32 = MIN_QUORUM;
 /// Upper bound for `VERDICT_QUORUM`; more reviewers than this is a misconfiguration.
 pub const MAX_QUORUM: u32 = 9;
 
-/// Votes one verdict needs to close the case.
+/// Votes one verdict needs to win once the quorum is full.
 pub fn majority(quorum: u32) -> u32 {
     quorum / 2 + 1
 }
 
 /// Checks a `VERDICT_QUORUM` value. Odd, so that two-way splits always produce a majority.
 pub fn validate(quorum: u32) -> Result<u32, String> {
-    if quorum == 0 || quorum > MAX_QUORUM || quorum.is_multiple_of(2) {
+    if !(MIN_QUORUM..=MAX_QUORUM).contains(&quorum) || quorum.is_multiple_of(2) {
         return Err(format!(
-            "VERDICT_QUORUM must be an odd number between 1 and {MAX_QUORUM}"
+            "VERDICT_QUORUM must be an odd number between {MIN_QUORUM} and {MAX_QUORUM}"
         ));
     }
     Ok(quorum)
@@ -95,7 +100,7 @@ impl Tally {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Outcome {
-    /// Not decided yet. `remaining` = votes until the quorum is full (it can close earlier).
+    /// Not decided yet. `remaining` = votes until the quorum is full, which is when it closes.
     Pending {
         cast: u32,
         remaining: u32,
@@ -106,9 +111,15 @@ pub enum Outcome {
     },
 }
 
-/// Decides a round from its votes.
+/// Decides a round from its votes. Nothing is decided before the whole quorum has voted.
 pub fn tally(votes: &[CaseVerdict], quorum: u32) -> Outcome {
     let t = Tally::of(votes);
+    if t.cast() < quorum {
+        return Outcome::Pending {
+            cast: t.cast(),
+            remaining: quorum - t.cast(),
+        };
+    }
     let need = majority(quorum);
     for v in [
         CaseVerdict::TruePositive,
@@ -122,15 +133,9 @@ pub fn tally(votes: &[CaseVerdict], quorum: u32) -> Outcome {
             };
         }
     }
-    if t.cast() >= quorum {
-        return Outcome::Decided {
-            verdict: CaseVerdict::Undetermined,
-            basis: Basis::NoMajority,
-        };
-    }
-    Outcome::Pending {
-        cast: t.cast(),
-        remaining: quorum - t.cast(),
+    Outcome::Decided {
+        verdict: CaseVerdict::Undetermined,
+        basis: Basis::NoMajority,
     }
 }
 
@@ -178,11 +183,12 @@ mod tests {
     }
 
     #[test]
-    fn only_odd_quorums_up_to_the_limit_are_accepted() {
-        for q in [1, 3, 5, 9] {
+    fn only_odd_quorums_from_three_up_to_the_limit_are_accepted() {
+        for q in [3, 5, 7, 9] {
             assert_eq!(validate(q), Ok(q));
         }
-        for q in [0, 2, 4, 10, 11] {
+        // 1 is odd but a single analyst deciding is exactly what the quorum exists to prevent
+        for q in [0, 1, 2, 4, 10, 11] {
             assert!(validate(q).is_err(), "{q}");
         }
     }
@@ -209,11 +215,55 @@ mod tests {
                 basis: Basis::Majority
             }
         );
-        // two agreeing votes are enough; the third is not awaited
+    }
+
+    #[test]
+    fn agreeing_votes_do_not_close_before_the_whole_quorum_has_voted() {
+        // two of three already agree, but the third analyst still votes
         assert_eq!(
             tally(&[FP, FP], 3),
+            Outcome::Pending {
+                cast: 2,
+                remaining: 1
+            }
+        );
+        assert_eq!(
+            tally(&[TP, TP, TP, TP], 5),
+            Outcome::Pending {
+                cast: 4,
+                remaining: 1
+            }
+        );
+        assert_eq!(
+            tally(&[FP, FP, FP], 3),
             Outcome::Decided {
                 verdict: FP,
+                basis: Basis::Majority
+            }
+        );
+    }
+
+    #[test]
+    fn no_majority_is_only_declared_once_everyone_has_voted() {
+        // 2:2 of five can still go either way, or end without a majority
+        assert_eq!(
+            tally(&[TP, TP, FP, FP], 5),
+            Outcome::Pending {
+                cast: 4,
+                remaining: 1
+            }
+        );
+        assert_eq!(
+            tally(&[TP, TP, FP, FP, UN], 5),
+            Outcome::Decided {
+                verdict: UN,
+                basis: Basis::NoMajority
+            }
+        );
+        assert_eq!(
+            tally(&[TP, TP, FP, FP, TP], 5),
+            Outcome::Decided {
+                verdict: TP,
                 basis: Basis::Majority
             }
         );
