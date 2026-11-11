@@ -1,6 +1,38 @@
 use anyhow::{Context, Result};
+use url::Url;
 
 use crate::oidc::OidcConfig;
+
+fn https_url_ok(raw: &str) -> bool {
+    Url::parse(raw).is_ok_and(|u| {
+        u.scheme() == "https"
+            && u.host_str().is_some()
+            && u.username().is_empty()
+            && u.password().is_none()
+    })
+}
+
+fn validate_webhook_url(raw: &str) -> Result<String> {
+    let trimmed = raw.trim();
+    anyhow::ensure!(
+        !trimmed.chars().any(char::is_control),
+        "ALERT_WEBHOOK_URL contains invalid control characters"
+    );
+    let u = Url::parse(trimmed).context("ALERT_WEBHOOK_URL must be an http(s) url")?;
+    anyhow::ensure!(
+        matches!(u.scheme(), "http" | "https") && u.host_str().is_some(),
+        "ALERT_WEBHOOK_URL must be an http(s) url"
+    );
+    Ok(trimmed.to_string())
+}
+
+fn parse_retention_days(raw: &str) -> Result<i64> {
+    raw.trim()
+        .parse::<i64>()
+        .ok()
+        .filter(|d| (1..=3650).contains(d))
+        .context("RETENTION_DAYS must be between 1 and 3650")
+}
 
 #[derive(Debug, Clone)]
 pub struct Config {
@@ -42,22 +74,20 @@ impl Config {
         // both kinds of token are accepted (a migration aid; unset JWT_SECRET once SSO works).
         let jwt_secret = match std::env::var("JWT_SECRET") {
             Ok(s) if !s.is_empty() => {
-                if s.len() < 32 {
-                    anyhow::bail!("JWT_SECRET must be at least 32 characters");
+                if s.trim().len() < 32 || s.chars().any(char::is_control) {
+                    anyhow::bail!(
+                        "JWT_SECRET must be at least 32 non-whitespace characters with no control characters"
+                    );
                 }
                 s
             }
             _ if oidc.is_some() => String::new(),
             _ => anyhow::bail!("JWT_SECRET is required (or configure OIDC_ISSUER)"),
         };
-        let webhook_url = std::env::var("ALERT_WEBHOOK_URL")
-            .ok()
-            .filter(|u| !u.trim().is_empty());
-        if let Some(u) = &webhook_url {
-            if !(u.starts_with("https://") || u.starts_with("http://")) {
-                anyhow::bail!("ALERT_WEBHOOK_URL must be an http(s) url");
-            }
-        }
+        let webhook_url = match std::env::var("ALERT_WEBHOOK_URL") {
+            Ok(u) if !u.trim().is_empty() => Some(validate_webhook_url(&u)?),
+            _ => None,
+        };
         let alert_min_level = match std::env::var("ALERT_MIN_LEVEL") {
             Ok(v) if !v.trim().is_empty() => {
                 crate::domain::RiskLevel::parse(&v.trim().to_ascii_uppercase())
@@ -120,10 +150,11 @@ impl Config {
         };
         let rdap_bootstrap_url = std::env::var("RDAP_BOOTSTRAP_URL")
             .ok()
-            .filter(|u| !u.trim().is_empty())
+            .map(|u| u.trim().to_string())
+            .filter(|u| !u.is_empty())
             .unwrap_or_else(|| crate::domaincheck::DEFAULT_BOOTSTRAP_URL.to_string());
-        if !rdap_bootstrap_url.starts_with("https://") {
-            anyhow::bail!("RDAP_BOOTSTRAP_URL must be an https url");
+        if !https_url_ok(&rdap_bootstrap_url) {
+            anyhow::bail!("RDAP_BOOTSTRAP_URL must be an https url without credentials");
         }
         let rdap_relay_url = match std::env::var("RDAP_RELAY_URL") {
             Ok(v) if !v.trim().is_empty() => {
@@ -134,6 +165,10 @@ impl Config {
                 Some(v)
             }
             _ => None,
+        };
+        let retention_days = match std::env::var("RETENTION_DAYS") {
+            Ok(v) if !v.trim().is_empty() => parse_retention_days(&v)?,
+            _ => 90,
         };
         Ok(Self {
             domain_checks,
@@ -151,10 +186,7 @@ impl Config {
             jwt_secret,
             oidc,
             bind_addr: std::env::var("BIND_ADDR").unwrap_or_else(|_| "0.0.0.0:8080".into()),
-            retention_days: std::env::var("RETENTION_DAYS")
-                .ok()
-                .and_then(|v| v.parse().ok())
-                .unwrap_or(90),
+            retention_days,
         })
     }
 }
@@ -193,16 +225,13 @@ fn oidc_from(get: impl Fn(&str) -> Option<String>) -> Result<Option<OidcConfig>>
         }
         return Ok(None);
     };
-    if !issuer.starts_with("https://") {
-        anyhow::bail!("OIDC_ISSUER must be an https url");
+    if !https_url_ok(&issuer) {
+        anyhow::bail!("OIDC_ISSUER must be an https url without credentials");
     }
     let audience = get("OIDC_AUDIENCE").context("OIDC_AUDIENCE is required with OIDC_ISSUER")?;
     let jwks_url = get("OIDC_JWKS_URL");
-    if jwks_url
-        .as_ref()
-        .is_some_and(|u| !u.starts_with("https://"))
-    {
-        anyhow::bail!("OIDC_JWKS_URL must be an https url");
+    if jwks_url.as_deref().is_some_and(|u| !https_url_ok(u)) {
+        anyhow::bail!("OIDC_JWKS_URL must be an https url without credentials");
     }
     let leeway_secs = match get("OIDC_LEEWAY_SECS") {
         Some(v) => v
@@ -279,9 +308,32 @@ mod tests {
             ("OIDC_AUDIENCE", "a")
         ])
         .is_err());
+        assert!(parse(&[
+            ("OIDC_ISSUER", "https://user:pw@sso.corp.example"),
+            ("OIDC_AUDIENCE", "a")
+        ])
+        .is_err());
+        assert!(parse(&[("OIDC_ISSUER", "https://"), ("OIDC_AUDIENCE", "a")]).is_err());
+        assert!(with(("OIDC_JWKS_URL", "https://user:pw@sso.corp.example/jwks")).is_err());
         assert!(
             parse(&[("OIDC_ISSUER", "https://sso.corp.example")]).is_err(),
             "audience is required"
         );
+    }
+
+    #[test]
+    fn webhook_and_retention_are_validated() {
+        assert_eq!(
+            validate_webhook_url(" https://hooks.slack.com/services/a/b ").unwrap(),
+            "https://hooks.slack.com/services/a/b"
+        );
+        assert!(validate_webhook_url("ftp://hooks.slack.com/a").is_err());
+        assert!(validate_webhook_url("https://hooks.slack.com/a\nb").is_err());
+        assert!(validate_webhook_url("https://").is_err());
+
+        assert_eq!(parse_retention_days(" 90 ").unwrap(), 90);
+        for bad in ["0", "-5", "abc", "99999"] {
+            assert!(parse_retention_days(bad).is_err(), "{bad}");
+        }
     }
 }

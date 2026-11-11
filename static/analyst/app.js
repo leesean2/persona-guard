@@ -19,6 +19,7 @@
   let msgTimer = null;
   let pollTimer = null;
   let polling = false;
+  let sessionEpoch = 0;
 
   function el(tag, props, ...kids) {
     const n = document.createElement(tag);
@@ -40,7 +41,13 @@
     const res = await fetch("/api/v1" + path, Object.assign({ headers: { Authorization: "Bearer " + token, "Content-Type": "application/json" } }, opts));
     let body = null; try { body = await res.json(); } catch (_) { /* no body */ }
     if (res.status === 401) throw new Error("토큰이 잘못되었거나 만료되었습니다. 다시 입력하세요.");
-    if (res.status === 403) throw new Error("분석가 권한이 필요한 토큰입니다.");
+    if (res.status === 403) {
+      // a rule about this action (not the role) says why: show that instead of the generic text
+      const why = body && body.error && body.error.message;
+      if (why && /SSO token/.test(why)) throw new Error("회사 SSO로 로그인한 토큰만 투표할 수 있습니다. (공유 시크릿으로 만든 토큰은 한 사람임을 증명하지 못합니다)");
+      if (why && /reporter cannot vote/.test(why)) throw new Error("본인이 신고한 케이스에는 투표할 수 없습니다.");
+      throw new Error("이 작업에 필요한 권한이 없는 토큰입니다.");
+    }
     if (!res.ok) throw new Error((body && body.error && body.error.message) || ("요청 실패 (" + res.status + ")"));
     return body;
   }
@@ -58,7 +65,7 @@
       const split = t ? " · 정탐 " + (t.TRUE_POSITIVE || 0) + " · 오탐 " + (t.FALSE_POSITIVE || 0) + " · 판단 불가 " + (t.UNDETERMINED || 0) : "";
       return "투표 결과: " + vt.cast + "/" + vt.quorum + " (확정 완료" + (vt.round > 1 ? ", 재검토 " + vt.round + "차" : "") + ")" + split + " · 내 판정: " + myVerdictLabel;
     }
-    return "투표 현황: 현재 " + vt.cast + "/" + vt.quorum + (vt.round > 1 ? " (재검토 " + vt.round + "차)" : "") + ", 확정까지 " + vt.remaining + "명 남음 · 내 판정: " + myVerdictLabel
+    return "투표 현황: 현재 " + vt.cast + "/" + vt.quorum + (vt.round > 1 ? " (재검토 " + vt.round + "차)" : "") + ", 같은 판정 " + vt.majority + "표가 모이면 확정 (남은 투표 최대 " + vt.remaining + "표) · 내 판정: " + myVerdictLabel
       + " · 다른 분석가의 판정은 확정 후 공개됩니다";
   }
   function caseKey(c) {
@@ -94,16 +101,27 @@
     }
   }
   async function loadCases() {
-    try { cases = (await api("/cases")).items; renderList(); }
-    catch (e) { say(e.message, "err"); throw e; }
+    const epoch = sessionEpoch;
+    try {
+      const data = await api("/cases");
+      if (epoch !== sessionEpoch || !token) return;
+      cases = data.items;
+      renderList();
+    }
+    catch (e) {
+      if (epoch === sessionEpoch) say(e.message, "err");
+      throw e;
+    }
   }
   async function pollCases() {
     if (!token || polling || document.visibilityState === "hidden") return;
     polling = true;
+    const epoch = sessionEpoch;
     try {
       const prevById = new Map(cases.map((c) => [c.id, c]));
       const prevSig = cases.map(caseKey).join(";");
       const fresh = (await api("/cases")).items;
+      if (epoch !== sessionEpoch || !token) return;
       const nextSig = fresh.map(caseKey).join(";");
       const newCount = prevById.size > 0 ? fresh.filter((c) => !prevById.has(c.id)).length : 0;
       cases = fresh;
@@ -128,13 +146,28 @@
 
   // ---- detail ---------------------------------------------------------------------------------
   async function openCase(c) {
+    const epoch = sessionEpoch;
     selected = c.id; renderList();
     const box = $("detail"); box.classList.remove("enter");
     box.replaceChildren(el("p", { class: "muted pad", text: "불러오는 중" }));
     try {
       const r = await api("/reports/" + c.report_id);
-      renderDetail(c, r);
-    } catch (e) { box.replaceChildren(el("p", { class: "pad", text: e.message })); say(e.message, "err"); }
+      if (epoch !== sessionEpoch || !token || selected !== c.id) return;
+      // a closed case also shows each analyst's vote and note side by side (sent only once closed)
+      let ballots = null;
+      if (c.status === "CLOSED") {
+        try {
+          const d = await api("/cases/" + c.id);
+          if (epoch !== sessionEpoch || !token || selected !== c.id) return;
+          ballots = (d.votes || {}).ballots || null;
+        } catch (_) { /* the verdict is shown without them */ }
+      }
+      renderDetail(Object.assign({}, c, { ballots: ballots }), r);
+    } catch (e) {
+      if (epoch !== sessionEpoch || !token) return;
+      box.replaceChildren(el("p", { class: "pad", text: e.message }));
+      say(e.message, "err");
+    }
   }
 
   // How the signals added up: segments sized by contribution, the largest in the accent, ticks
@@ -217,19 +250,37 @@
       const finalLabel = (VERDICTS[c.verdict] || [c.verdict || "완료"])[0];
       const basisNote = c.verdict_basis === "NO_MAJORITY" ? " (세 판정이 갈려 과반 없음 → 판단 불가로 확정)" : "";
       panel.append(el("p", { class: "closed-note", text: "확정된 판정: " + finalLabel + basisNote + ". 닫힌 케이스는 판정을 바꿀 수 없으며, 관리자가 재검토로 다시 열면 투표를 처음부터 다시 받고, 재확정 시 재검토 알림이 전송됩니다." }));
+      if (c.ballots && c.ballots.length > 1) {
+        // the analysts' votes and reasons next to each other; ids are shortened, names are not sent
+        const list = el("ul", { class: "ballots" });
+        c.ballots.forEach((b, i) => {
+          const fb = Object.entries(b.signal_feedback || {}).map(([rule, j]) => rule + (j === "CORRECT" ? " 맞음" : " 틀림")).join(", ");
+          list.append(el("li", {},
+            el("b", { text: "분석가 " + (i + 1) + " (" + String(b.analyst_id).slice(0, 8) + ") · " + ((VERDICTS[b.verdict] || [b.verdict])[0]) }),
+            el("span", { text: b.note ? " — " + b.note : " — 메모 없음" }),
+            fb ? el("div", { class: "code", text: "신호 판단: " + fb }) : ""));
+        });
+        panel.append(el("p", { class: "muted", text: "분석가별 판정과 근거 비교" }), list);
+      }
+      const reason = el("textarea", { maxlength: "1000", placeholder: "재검토 사유 (필수, 5자 이상 — 예: 신고자가 추가 증거를 제출함)", "aria-label": "재검토 사유" });
       const reopen = el("button", { type: "button", text: "재검토를 위해 다시 열기 (관리자)" });
       reopen.addEventListener("click", async () => {
+        const why = reason.value.trim();
+        if (why.length < 5) { say("재검토 사유를 5자 이상 입력하세요. 사유 없이는 닫힌 케이스를 다시 열 수 없습니다.", "err"); reason.focus(); return; }
         reopen.disabled = true;
         try {
-          await api("/cases/" + c.id, { method: "PATCH", body: JSON.stringify({ status: "IN_REVIEW" }) });
+          await api("/cases/" + c.id, { method: "PATCH", body: JSON.stringify({ status: "IN_REVIEW", reason: why }) });
           say("케이스를 다시 열었습니다. 새 투표 라운드가 시작됩니다.", "ok");
           await loadCases(); const fresh = cases.find((x) => x.id === c.id); if (fresh) await openCase(fresh);
         } catch (e) { say(e.message, "err"); reopen.disabled = false; }
       });
-      panel.append(el("div", { class: "save-row" }, reopen));
+      panel.append(reason, el("div", { class: "save-row" }, reopen));
+    } else if (vt.my_verdict) {
+      // one vote per analyst per round: nothing left to do here until the case closes
+      panel.append(el("p", { class: "closed-note", text: "이미 투표했습니다 (내 판정: " + ((VERDICTS[vt.my_verdict] || [vt.my_verdict])[0]) + "). 투표는 변경할 수 없으며, 다른 분석가의 투표로 과반이 모이면 케이스가 닫힙니다." }));
     } else {
       const fs = el("fieldset", { class: "opts" });
-      fs.append(el("legend", { class: "muted", text: vt.my_verdict ? "판정 선택 (다시 저장하면 내 투표가 바뀝니다)" : "판정 선택" }));
+      fs.append(el("legend", { class: "muted", text: "판정 선택 (저장한 투표는 변경할 수 없습니다)" }));
       for (const [v, [label, meaning]] of Object.entries(VERDICTS)) {
         const input = el("input", { type: "radio", name: "verdict", value: v });
         if (vt.my_verdict === v) input.checked = true;
@@ -237,10 +288,10 @@
       }
       const note = el("textarea", { maxlength: "2000", placeholder: "판정 근거 (예: 공식 대표번호로 담당자 확인)", "aria-label": "판정 메모" });
       if (vt.my_note) note.value = vt.my_note;
-      const defaultBtnText = vt.my_verdict ? "내 판정 변경" : "판정 저장";
+      const defaultBtnText = "판정 저장";
       const save = el("button", { type: "button", class: "primary", text: defaultBtnText });
       const hint = el("span", { class: "hint", text: vt.quorum > 1
-        ? "한 번 더 누르면 저장됩니다. 분석가 " + vt.quorum + "명이 모두 투표해야 케이스가 닫히고(과반 " + vt.majority + "표 판정으로 확정) 그때 최종 판정 알림이 전송됩니다."
+        ? "한 번 더 누르면 저장되며, 저장한 투표는 변경할 수 없습니다. 같은 판정이 과반(" + vt.majority + "/" + vt.quorum + ") 모이면 케이스가 닫히고 최종 판정 알림이 전송됩니다."
         : "한 번 더 누르면 저장됩니다. 접수 알림이 갔던 케이스는 저장 후 최종 판정 알림이 채널로 전송됩니다." });
       let armed = null;
       const reset = () => { armed = null; save.textContent = defaultBtnText; save.classList.remove("armed"); };
@@ -260,7 +311,7 @@
               ? "최종 판정 알림을 보냈습니다. 설정된 채널(Mattermost·Slack)에서 확인하세요."
               : "이 케이스는 최종 판정 알림 대상이 아닙니다 (접수 알림이 가지 않았거나, 알림이 꺼져 있음)."), "ok");
           } else {
-            say("투표를 저장했습니다: 현재 " + ov.cast + "/" + ov.quorum + ", 확정까지 " + ov.remaining + "명 남음 · 내 판정: " + ((VERDICTS[out.my_verdict] || [out.my_verdict])[0]) + ". 확정 전에는 알림이 가지 않습니다.", "ok");
+            say("투표를 저장했습니다: 현재 " + ov.cast + "/" + ov.quorum + ", 남은 투표 최대 " + ov.remaining + "표 · 내 판정: " + ((VERDICTS[out.my_verdict] || [out.my_verdict])[0]) + ". 확정 전에는 알림이 가지 않습니다.", "ok");
           }
           await loadCases(); const fresh = cases.find((x) => x.id === c.id); if (fresh) await openCase(fresh);
         } catch (e) { say(e.message, "err"); save.disabled = false; reset(); }
@@ -279,13 +330,15 @@
   }
   $("login").addEventListener("submit", async (e) => {
     e.preventDefault();
+    sessionEpoch += 1;
     token = $("token").value.trim().replace(/^Bearer\s+/i, "");
     $("token").value = "";
     if (!token) return;
     try { await loadCases(); connected(true); say("연결되었습니다 (3초마다 실시간 자동 갱신)", "ok"); }
-    catch (_) { token = ""; connected(false); }
+    catch (_) { sessionEpoch += 1; token = ""; connected(false); }
   });
   $("disconnect").addEventListener("click", () => {
+    sessionEpoch += 1;
     token = ""; cases = []; selected = null; connected(false);
     $("detail").replaceChildren(el("p", { class: "muted pad", text: "왼쪽에서 케이스를 고르세요" }));
     $("token").focus();

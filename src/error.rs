@@ -11,6 +11,9 @@ pub enum AppError {
     Conflict(String),
     Unauthorized,
     Forbidden,
+    /// 403 with the reason spelled out: the caller's role is fine, a rule about this particular
+    /// action excludes them (and telling them which one gives nothing away).
+    Denied(String),
     NotFound,
     Internal(anyhow::Error),
 }
@@ -22,6 +25,10 @@ impl AppError {
 
     pub fn conflict(msg: impl Into<String>) -> Self {
         Self::Conflict(msg.into())
+    }
+
+    pub fn denied(msg: impl Into<String>) -> Self {
+        Self::Denied(msg.into())
     }
 }
 
@@ -52,6 +59,7 @@ impl IntoResponse for AppError {
                 "FORBIDDEN",
                 "insufficient permissions".to_string(),
             ),
+            AppError::Denied(m) => (StatusCode::FORBIDDEN, "FORBIDDEN", m.clone()),
             AppError::NotFound => (StatusCode::NOT_FOUND, "NOT_FOUND", "not found".to_string()),
             AppError::Internal(e) => {
                 // Never leak internals to the client.

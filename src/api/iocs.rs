@@ -12,8 +12,8 @@ use uuid::Uuid;
 use crate::{
     auth::Auth,
     db,
-    detection::host_of,
-    domain::{normalize_handle, Role},
+    detection::{host_of, is_ip_host},
+    domain::{check_text_bounds, normalize_handle, Role},
     error::AppError,
     AppState,
 };
@@ -35,16 +35,17 @@ pub struct IocInput {
 /// Only DOMAIN and HANDLE indicators are consulted by the rule engine today; the other types are
 /// stored for analysts and later rules.
 pub fn normalize_ioc(kind: &str, value: &str) -> Result<String, AppError> {
-    let v = value.trim();
-    if v.is_empty() || v.len() > 2000 {
-        return Err(AppError::bad_request("value must be 1-2000 characters"));
+    check_text_bounds(value, "value", 1, 2000)?;
+    if value.chars().any(char::is_control) {
+        return Err(AppError::bad_request("value contains invalid characters"));
     }
+    let v = value.trim();
     match kind {
         "DOMAIN" => {
             let host = host_of(v.trim_start_matches("*."))
                 .ok_or_else(|| AppError::bad_request("invalid domain"))?;
-            if !host.contains('.') {
-                return Err(AppError::bad_request("domain must contain a dot"));
+            if host.len() > 253 || is_ip_host(&host) || !host.contains('.') {
+                return Err(AppError::bad_request("invalid domain"));
             }
             Ok(host)
         }
@@ -74,8 +75,9 @@ fn validate(i: &IocInput) -> Result<String, AppError> {
     if !TYPES.contains(&i.kind.as_str()) {
         return Err(AppError::bad_request("unknown ioc type"));
     }
-    if i.source.trim().is_empty() || i.source.len() > 300 {
-        return Err(AppError::bad_request("source must be 1-300 characters"));
+    check_text_bounds(&i.source, "source", 1, 300)?;
+    if i.source.chars().any(char::is_control) {
+        return Err(AppError::bad_request("source contains invalid characters"));
     }
     if i.confidence.is_some_and(|c| !(0..=100).contains(&c)) {
         return Err(AppError::bad_request(
@@ -241,6 +243,9 @@ mod tests {
         );
         assert_eq!(normalize_ioc("DOMAIN", "*.evil.test").unwrap(), "evil.test");
         assert!(normalize_ioc("DOMAIN", "localhost").is_err());
+        assert!(normalize_ioc("DOMAIN", "127.0.0.1").is_err());
+        assert!(normalize_ioc("DOMAIN", "[::1]").is_err());
+        assert!(normalize_ioc("URL", "https://evil.test/\0bad").is_err());
     }
 
     #[test]

@@ -81,7 +81,7 @@ pub fn identity(claims: &Claims) -> Identity {
         .as_deref()
         .map(str::trim)
         .map(str::to_lowercase)
-        .filter(|e| e.len() <= 320 && !e.chars().any(char::is_whitespace))
+        .filter(|e| e.len() <= 320 && !e.chars().any(|c| c.is_whitespace() || c.is_control()))
         .filter(|e| {
             e.split_once('@')
                 .is_some_and(|(l, d)| !l.is_empty() && d.contains('.'))
@@ -267,7 +267,14 @@ mod tests {
                 .as_deref(),
             Some("jane.doe@corp.example")
         );
-        for bad in ["", "nope", "@corp.example", "a@b", "a b@corp.example"] {
+        for bad in [
+            "",
+            "nope",
+            "@corp.example",
+            "a@b",
+            "a b@corp.example",
+            "a\0b@corp.example",
+        ] {
             assert_eq!(identity(&claims(Some(bad), None)).email, None, "{bad:?}");
         }
         assert_eq!(

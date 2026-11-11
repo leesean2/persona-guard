@@ -48,7 +48,8 @@ services:
       # Which closed cases announce their verdict: alerted (default; only cases that were alerted)
       # | all | off. See README, "최종 판정 알림".
       ALERT_VERDICT: ${ALERT_VERDICT:-alerted}
-      # Analysts who must all vote before a case closes: odd 3..=9 (default 3; below 3 is refused).
+      # Size of the analyst quorum: odd 3..=9 (default 3; below 3 is refused). A case closes when a
+      # majority of it agrees (2 of 3), or when all have voted without one.
       VERDICT_QUORUM: ${VERDICT_QUORUM:-3}
     # A private CA for the SSO's TLS certificate: mount the PEM and point OIDC_CA_FILE at it.
     # volumes:

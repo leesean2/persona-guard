@@ -168,19 +168,109 @@ pub struct CreateReport {
     pub snapshot: SnapshotInput,
 }
 
+/// Validates a bounded text field: rejects NUL bytes, checks character count (with an O(1) byte
+/// pre-check so multi-megabyte payloads never scan characters), and checks optional emptiness.
+pub(crate) fn check_text_bounds(
+    raw: &str,
+    field: &str,
+    min_chars: usize,
+    max_chars: usize,
+) -> Result<(), AppError> {
+    if raw.contains('\0') {
+        return Err(AppError::bad_request(format!(
+            "{field} contains invalid characters"
+        )));
+    }
+    let trimmed = raw.trim();
+    if min_chars > 0 && trimmed.is_empty() {
+        return Err(AppError::bad_request(format!(
+            "{field} must be {min_chars}-{max_chars} characters"
+        )));
+    }
+    let len_chars = if raw.len() > max_chars.saturating_mul(4) {
+        max_chars + 1
+    } else {
+        raw.chars().count()
+    };
+    if len_chars < min_chars || len_chars > max_chars {
+        return Err(AppError::bad_request(if min_chars > 0 {
+            format!("{field} must be {min_chars}-{max_chars} characters")
+        } else {
+            format!("{field} must be at most {max_chars} characters")
+        }));
+    }
+    Ok(())
+}
+
 impl CreateReport {
     pub fn validate(&self) -> Result<(), AppError> {
-        if self.handle.trim().is_empty() || self.handle.len() > 300 {
-            return Err(AppError::bad_request("handle must be 1-300 characters"));
+        check_text_bounds(&self.handle, "handle", 1, 300)?;
+        if self.handle.chars().any(char::is_control) {
+            return Err(AppError::bad_request("handle contains invalid characters"));
         }
-        if self.summary.trim().is_empty() || self.summary.len() > 5000 {
-            return Err(AppError::bad_request("summary must be 1-5000 characters"));
+        check_text_bounds(&self.summary, "summary", 1, 5000)?;
+        if let Some(u) = self
+            .profile_url
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            check_text_bounds(u, "profile_url", 1, 2048)?;
+            if u.chars().any(char::is_control) {
+                return Err(AppError::bad_request(
+                    "profile_url contains invalid characters",
+                ));
+            }
+            let ok = url::Url::parse(u)
+                .ok()
+                .is_some_and(|p| matches!(p.scheme(), "http" | "https") && p.host_str().is_some());
+            if !ok {
+                return Err(AppError::bad_request("profile_url must be an http(s) url"));
+            }
+        }
+        if let Some(a) = self.action_taken.as_deref() {
+            check_text_bounds(a, "action_taken", 0, 2000)?;
         }
         if self.urls.len() > 20 {
             return Err(AppError::bad_request("at most 20 urls"));
         }
+        for u in &self.urls {
+            check_text_bounds(u, "url", 1, 2048)?;
+            if u.chars().any(char::is_control) {
+                return Err(AppError::bad_request("url contains invalid characters"));
+            }
+        }
         if self.request_types.len() > 16 {
             return Err(AppError::bad_request("too many request_types"));
+        }
+        if let Some(b) = self.snapshot.bio_text.as_deref() {
+            check_text_bounds(b, "snapshot.bio_text", 0, 5000)?;
+        }
+        for (val, name) in [
+            (
+                self.snapshot.claimed_company.as_deref(),
+                "snapshot.claimed_company",
+            ),
+            (
+                self.snapshot.claimed_title.as_deref(),
+                "snapshot.claimed_title",
+            ),
+            (
+                self.snapshot.claimed_location.as_deref(),
+                "snapshot.claimed_location",
+            ),
+        ] {
+            if let Some(s) = val {
+                check_text_bounds(s, name, 0, 300)?;
+            }
+        }
+        if let Some(h) = self.snapshot.profile_image_hash.as_deref() {
+            check_text_bounds(h, "snapshot.profile_image_hash", 0, 256)?;
+            if h.chars().any(char::is_control) {
+                return Err(AppError::bad_request(
+                    "snapshot.profile_image_hash contains invalid characters",
+                ));
+            }
         }
         for n in [
             self.snapshot.followers_count,
@@ -202,6 +292,28 @@ impl CreateReport {
     /// `EMAIL` contact the sender domain defaults to the domain of the handle.
     pub fn normalize(&mut self) -> Result<(), AppError> {
         self.validate()?;
+        self.profile_url = self
+            .profile_url
+            .take()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        self.action_taken = self
+            .action_taken
+            .take()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        self.snapshot.profile_image_hash = self
+            .snapshot
+            .profile_image_hash
+            .take()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        self.urls = self
+            .urls
+            .iter()
+            .map(|u| u.trim().to_string())
+            .filter(|u| !u.is_empty())
+            .collect();
         if self.snapshot.sender_email_domain.is_none() && self.platform == Platform::Email {
             if let Some((_, d)) = self.handle.trim().rsplit_once('@') {
                 self.snapshot.sender_email_domain = Some(d.to_string());
@@ -251,12 +363,24 @@ pub fn extract_urls(text: &str) -> Vec<String> {
         )
     };
     text.split_whitespace()
-        .map(|t| {
-            t.trim_start_matches(is_wrapper)
-                .trim_end_matches(is_trailing)
+        .filter_map(|t| {
+            let trimmed = t
+                .trim_start_matches(is_wrapper)
+                .trim_end_matches(is_trailing);
+            if trimmed
+                .get(..7)
+                .is_some_and(|p| p.eq_ignore_ascii_case("http://"))
+            {
+                Some(format!("http://{}", &trimmed[7..]))
+            } else if trimmed
+                .get(..8)
+                .is_some_and(|p| p.eq_ignore_ascii_case("https://"))
+            {
+                Some(format!("https://{}", &trimmed[8..]))
+            } else {
+                None
+            }
         })
-        .filter(|t| t.starts_with("http://") || t.starts_with("https://"))
-        .map(str::to_string)
         .collect()
 }
 
@@ -362,8 +486,36 @@ mod tests {
 
     #[test]
     fn urls_are_extracted_from_free_text() {
-        let urls = extract_urls("clone https://example.org/a/b.git, then see (http://x.test/y).");
+        let urls = extract_urls("clone https://example.org/a/b.git, then see (HTTP://x.test/y).");
         assert_eq!(urls, vec!["https://example.org/a/b.git", "http://x.test/y"]);
+    }
+
+    #[test]
+    fn report_bounds_reject_oversized_nul_and_bad_profile_urls() {
+        let mut r = report("LINKEDIN", "someone", serde_json::json!({}));
+        r.profile_url = Some("javascript:alert(1)".into());
+        assert!(r.normalize().is_err());
+
+        let mut r = report("LINKEDIN", "someone", serde_json::json!({}));
+        r.snapshot.profile_image_hash = Some("a".repeat(300));
+        assert!(r.normalize().is_err());
+
+        let mut r = report("LINKEDIN", "someone", serde_json::json!({}));
+        r.summary = "hello\0world".into();
+        assert!(r.normalize().is_err());
+
+        let mut r = report("LINKEDIN", "someone", serde_json::json!({}));
+        r.urls = vec!["https://example.com/".to_string() + &"a".repeat(2100)];
+        assert!(r.normalize().is_err());
+
+        let mut r = report("LINKEDIN", "someone", serde_json::json!({}));
+        r.summary = "가".repeat(5000);
+        r.profile_url = Some("  https://linkedin.com/in/someone  ".into());
+        r.normalize().unwrap();
+        assert_eq!(
+            r.profile_url.as_deref(),
+            Some("https://linkedin.com/in/someone")
+        );
     }
 
     #[test]

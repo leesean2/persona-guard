@@ -82,14 +82,43 @@ fn signer(alg: &Algorithm, key: &EncodingKey) -> Result<Box<dyn JwtSigner>> {
 
 // ---- RS256 / ES256 verification with ring ------------------------------------------------------
 
-/// DER length octets.
+/// An RSA modulus accepted by `ring::signature::RSA_PKCS1_2048_8192_SHA256` (2048..=8192 bits).
+pub(crate) const MIN_RSA_MODULUS_BYTES: usize = 256;
+pub(crate) const MAX_RSA_MODULUS_BYTES: usize = 1024;
+/// Practical upper bound on RSA public exponents (covers 65537 and even large primes cleanly).
+pub(crate) const MAX_RSA_EXPONENT_BYTES: usize = 8;
+
+fn sig_bytes(b: &[u8]) -> &[u8] {
+    let start = b.iter().position(|x| *x != 0).unwrap_or(b.len());
+    &b[start..]
+}
+
+/// Checks big-endian RSA `(n, e)` components before turning them into DER or admitting a JWK:
+/// modulus must be 2048..=8192 bits and exponent must be odd, `>= 3`, and bounded in size.
+pub(crate) fn valid_rsa_components(n: &[u8], e: &[u8]) -> bool {
+    let n = sig_bytes(n);
+    let e = sig_bytes(e);
+    let n_ok = (MIN_RSA_MODULUS_BYTES..=MAX_RSA_MODULUS_BYTES).contains(&n.len());
+    let e_ok = !e.is_empty()
+        && e.len() <= MAX_RSA_EXPONENT_BYTES
+        && (e[e.len() - 1] & 1) == 1
+        && (e.len() > 1 || e[0] >= 3);
+    n_ok && e_ok
+}
+
+/// DER length octets (definite form, supporting arbitrary `usize` lengths without truncation).
 fn der_len(len: usize, out: &mut Vec<u8>) {
     if len < 0x80 {
         out.push(len as u8);
-    } else if len < 0x100 {
-        out.extend([0x81, len as u8]);
     } else {
-        out.extend([0x82, (len >> 8) as u8, len as u8]);
+        let bytes = len.to_be_bytes();
+        let first = bytes
+            .iter()
+            .position(|b| *b != 0)
+            .unwrap_or(bytes.len() - 1);
+        let octets = &bytes[first..];
+        out.push(0x80 | octets.len() as u8);
+        out.extend_from_slice(octets);
     }
 }
 
@@ -148,7 +177,14 @@ fn rsa_verifier(key: &DecodingKey) -> Result<Box<dyn JwtVerifier>> {
         return Err(ErrorKind::InvalidKeyFormat.into());
     }
     let public_key = match key.kind() {
-        DecodingKeyKind::RsaModulusExponent { n, e } => rsa_public_key_der(n, e),
+        DecodingKeyKind::RsaModulusExponent { n, e } => {
+            if !valid_rsa_components(n, e) {
+                return Err(
+                    ErrorKind::InvalidRsaKey("invalid RSA modulus or exponent".into()).into(),
+                );
+            }
+            rsa_public_key_der(n, e)
+        }
         DecodingKeyKind::SecretOrDer(der) => der.clone(),
     };
     Ok(Box::new(RingVerifier {
@@ -394,6 +430,35 @@ mod tests {
         assert_eq!(&der[..4], [0x30, 0x82, 0x01, 0x0A]);
         assert_eq!(&der[4..8], [0x02, 0x82, 0x01, 0x01]);
         assert_eq!(der.len(), 4 + 4 + 1 + 256 + 5);
+
+        // lengths >= 65536 encode cleanly with 3+ length octets instead of truncating to 16 bits
+        let mut big = Vec::new();
+        der_len(0x01_0203, &mut big);
+        assert_eq!(big, [0x83, 0x01, 0x02, 0x03]);
+    }
+
+    #[test]
+    fn rsa_verifier_rejects_weak_oversized_and_invalid_exponents() {
+        // Too small (< 2048 bits) or too large (> 8192 bits)
+        assert!(rsa_verifier(&DecodingKey::from_rsa_raw_components(
+            &[0xC1; 255],
+            &[1, 0, 1]
+        ))
+        .is_err());
+        assert!(rsa_verifier(&DecodingKey::from_rsa_raw_components(
+            &[0xC1; 1025],
+            &[1, 0, 1]
+        ))
+        .is_err());
+        // Weak or invalid exponents: 0, 1, 2 (even), oversized
+        for bad_e in [&[][..], &[0], &[1], &[2], &[1, 0, 0], &[3; 9]] {
+            assert!(
+                rsa_verifier(&DecodingKey::from_rsa_raw_components(&[0xC1; 256], bad_e)).is_err(),
+                "exponent {bad_e:?} must be rejected"
+            );
+        }
+        // Valid 8192-bit upper boundary with e=3 or e=65537
+        assert!(rsa_verifier(&DecodingKey::from_rsa_raw_components(&[0xC1; 1024], &[3])).is_ok());
     }
 
     /// Minimal base64url (no padding) decoder for the known-answer test, so the check does not

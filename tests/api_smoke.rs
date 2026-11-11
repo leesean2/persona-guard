@@ -398,3 +398,28 @@ fn the_analyst_screen_never_builds_markup_from_report_text() {
         "no inline style"
     );
 }
+
+#[tokio::test]
+async fn api_responses_carry_security_headers_and_enforce_body_limits() {
+    let res = app().oneshot(get("/api/v1/reports", None)).await.unwrap();
+    assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
+    let h = res.headers();
+    assert_eq!(h[header::X_CONTENT_TYPE_OPTIONS], "nosniff");
+    assert_eq!(h[header::X_FRAME_OPTIONS], "DENY");
+    assert_eq!(h[header::REFERRER_POLICY], "no-referrer");
+    assert_eq!(h[header::CACHE_CONTROL], "no-store");
+
+    let oversized = format!(
+        r#"{{"platform":"LINKEDIN","handle":"h","channel":"LINKEDIN","summary":"{}"}}"#,
+        "x".repeat(600 * 1024)
+    );
+    let res = app()
+        .oneshot(post_json(
+            "/api/v1/reports",
+            Some(bearer(Role::Member)),
+            &oversized,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::PAYLOAD_TOO_LARGE);
+}

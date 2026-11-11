@@ -394,10 +394,9 @@ impl Checker {
         if status != 200 {
             return Ok((status, None));
         }
-        let body = resp.bytes().await.map_err(|_| "body read failed")?;
-        if body.len() > MAX_BODY {
-            return Err("response too large".into());
-        }
+        let body = crate::read_bounded_body(resp, MAX_BODY)
+            .await
+            .map_err(str::to_string)?;
         let v = serde_json::from_slice(&body).map_err(|_| "invalid json")?;
         Ok((200, Some(v)))
     }
@@ -838,5 +837,28 @@ mod tests {
         ] {
             assert!(rdap_url("https://rdap.example/", bad).is_none(), "{bad}");
         }
+    }
+
+    #[tokio::test]
+    async fn oversized_registry_response_is_rejected_without_buffering_all_of_it() {
+        use axum::{body::Body, routing::get};
+
+        let big = "x".repeat(MAX_BODY + 4096);
+        let app = axum::Router::new().route(
+            "/dns.json",
+            get(move || {
+                let big = big.clone();
+                async move { Body::from(big) }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/dns.json", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+        let c = Checker::insecure_for_tests(url);
+        assert_eq!(
+            c.lookup("example.com").await,
+            Lookup::Unknown("response too large".into())
+        );
     }
 }

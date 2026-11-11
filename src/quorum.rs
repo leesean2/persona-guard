@@ -1,14 +1,15 @@
 //! Verdicts by quorum: several analysts vote, the majority decides.
 //!
 //! `POST /cases/:id/verdict` records one analyst's vote for the case's current review round
-//! (`case_votes`); voting again replaces that analyst's vote. After each vote [`tally`] decides:
+//! (`case_votes`). A vote is final: an analyst votes once per round. After each vote [`tally`]
+//! decides:
 //!
-//! * while fewer analysts than the quorum have voted, the case stays open and nothing is
-//!   announced — **every** member of the quorum votes, even when the votes so far already agree,
-//!   so that no case is ever decided by fewer analysts than the quorum;
-//! * once the quorum is full, the verdict with a majority (`quorum / 2 + 1`) closes the case;
-//! * a full quorum without a majority — only possible when the votes split three ways, since the
-//!   quorum is odd — closes the case as UNDETERMINED with basis `NO_MAJORITY`.
+//! * a verdict with a majority of the quorum (`quorum / 2 + 1`) closes the case with it, as soon
+//!   as that many analysts agree — with a quorum of 3, two agreeing votes;
+//! * when the whole quorum has voted without a majority — only possible when the votes split
+//!   three ways, since the quorum is odd — the case closes as UNDETERMINED with basis
+//!   `NO_MAJORITY`. This is never declared before every member of the quorum has voted;
+//! * otherwise the case stays open and nothing is announced.
 //!
 //! The quorum is `VERDICT_QUORUM` (odd, 3..=9, default 3): a single analyst's mistake must not be
 //! able to decide a case, so configurations below three are refused. (`tally` itself also works
@@ -25,7 +26,7 @@ pub const DEFAULT_QUORUM: u32 = MIN_QUORUM;
 /// Upper bound for `VERDICT_QUORUM`; more reviewers than this is a misconfiguration.
 pub const MAX_QUORUM: u32 = 9;
 
-/// Votes one verdict needs to win once the quorum is full.
+/// Votes one verdict needs to close the case.
 pub fn majority(quorum: u32) -> u32 {
     quorum / 2 + 1
 }
@@ -100,7 +101,8 @@ impl Tally {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Outcome {
-    /// Not decided yet. `remaining` = votes until the quorum is full, which is when it closes.
+    /// Not decided yet. `remaining` = votes until the quorum is full (it closes earlier when a
+    /// majority agrees before that).
     Pending {
         cast: u32,
         remaining: u32,
@@ -111,15 +113,10 @@ pub enum Outcome {
     },
 }
 
-/// Decides a round from its votes. Nothing is decided before the whole quorum has voted.
+/// Decides a round from its votes: a majority closes it at once, the lack of one only when the
+/// whole quorum has voted.
 pub fn tally(votes: &[CaseVerdict], quorum: u32) -> Outcome {
     let t = Tally::of(votes);
-    if t.cast() < quorum {
-        return Outcome::Pending {
-            cast: t.cast(),
-            remaining: quorum - t.cast(),
-        };
-    }
     let need = majority(quorum);
     for v in [
         CaseVerdict::TruePositive,
@@ -133,9 +130,15 @@ pub fn tally(votes: &[CaseVerdict], quorum: u32) -> Outcome {
             };
         }
     }
-    Outcome::Decided {
-        verdict: CaseVerdict::Undetermined,
-        basis: Basis::NoMajority,
+    if t.cast() >= quorum {
+        return Outcome::Decided {
+            verdict: CaseVerdict::Undetermined,
+            basis: Basis::NoMajority,
+        };
+    }
+    Outcome::Pending {
+        cast: t.cast(),
+        remaining: quorum - t.cast(),
     }
 }
 
@@ -218,27 +221,27 @@ mod tests {
     }
 
     #[test]
-    fn agreeing_votes_do_not_close_before_the_whole_quorum_has_voted() {
-        // two of three already agree, but the third analyst still votes
+    fn a_majority_closes_without_waiting_for_the_rest_of_the_quorum() {
         assert_eq!(
             tally(&[FP, FP], 3),
-            Outcome::Pending {
-                cast: 2,
-                remaining: 1
-            }
-        );
-        assert_eq!(
-            tally(&[TP, TP, TP, TP], 5),
-            Outcome::Pending {
-                cast: 4,
-                remaining: 1
-            }
-        );
-        assert_eq!(
-            tally(&[FP, FP, FP], 3),
             Outcome::Decided {
                 verdict: FP,
                 basis: Basis::Majority
+            }
+        );
+        assert_eq!(
+            tally(&[TP, FP, TP, TP], 5),
+            Outcome::Decided {
+                verdict: TP,
+                basis: Basis::Majority
+            }
+        );
+        // one short of a majority is not enough
+        assert_eq!(
+            tally(&[TP, TP], 5),
+            Outcome::Pending {
+                cast: 2,
+                remaining: 3
             }
         );
     }
@@ -267,6 +270,65 @@ mod tests {
                 basis: Basis::Majority
             }
         );
+    }
+
+    /// Different votes on every run: random quorums and vote sequences are checked against the
+    /// rule stated in plain terms. `PG_TEST_SEED=<n>` replays a run; a failure prints its seed.
+    #[test]
+    fn random_vote_sequences_follow_the_quorum_rule() {
+        let seed = crate::testseed::seed();
+        let mut rng = crate::testseed::Rng::new(seed);
+        for round in 0..2000 {
+            let quorum = [1u32, 3, 5, 7, 9][rng.below(5) as usize];
+            let need = quorum / 2 + 1;
+            let mut votes = Vec::new();
+            let mut counts = [0u32; 3];
+            loop {
+                let pick = rng.below(3) as usize;
+                votes.push([TP, FP, UN][pick]);
+                counts[pick] += 1;
+                let cast = votes.len() as u32;
+                let winner = (0..3).find(|&i| counts[i] >= need);
+                let got = tally(&votes, quorum);
+                let ctx = format!("seed {seed} round {round} quorum {quorum} votes {votes:?}");
+                match (winner, cast >= quorum) {
+                    (Some(i), _) => {
+                        assert_eq!(
+                            got,
+                            Outcome::Decided {
+                                verdict: [TP, FP, UN][i],
+                                basis: Basis::Majority
+                            },
+                            "{ctx}"
+                        );
+                        break;
+                    }
+                    (None, true) => {
+                        assert_eq!(
+                            got,
+                            Outcome::Decided {
+                                verdict: UN,
+                                basis: Basis::NoMajority
+                            },
+                            "{ctx}"
+                        );
+                        break;
+                    }
+                    (None, false) => assert_eq!(
+                        got,
+                        Outcome::Pending {
+                            cast,
+                            remaining: quorum - cast
+                        },
+                        "{ctx}"
+                    ),
+                }
+            }
+            assert!(
+                votes.len() as u32 <= quorum,
+                "never more votes than the quorum"
+            );
+        }
     }
 
     #[test]

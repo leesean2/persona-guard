@@ -22,6 +22,7 @@ pub mod quorum;
 pub mod replay;
 pub mod retention;
 pub mod scoring;
+pub mod testseed;
 pub mod text;
 
 use sqlx::PgPool;
@@ -51,4 +52,27 @@ pub struct AppState {
     pub provisioning: provision::Provisioning,
     /// RDAP lookups for identity domains (see `domaincheck`); `None` = stored answers only.
     pub domain_checker: Option<std::sync::Arc<domaincheck::Checker>>,
+}
+
+/// Reads an HTTP response body up to `max_bytes`, failing early on `Content-Length` or while
+/// streaming chunks so an adversarial upstream cannot exhaust process memory.
+pub(crate) async fn read_bounded_body(
+    mut resp: reqwest::Response,
+    max_bytes: usize,
+) -> Result<Vec<u8>, &'static str> {
+    if resp.content_length().is_some_and(|n| n > max_bytes as u64) {
+        return Err("response too large");
+    }
+    let cap = resp
+        .content_length()
+        .and_then(|n| usize::try_from(n).ok())
+        .map_or(8192, |n| n.min(max_bytes));
+    let mut body = Vec::with_capacity(cap);
+    while let Some(chunk) = resp.chunk().await.map_err(|_| "body read failed")? {
+        if body.len().saturating_add(chunk.len()) > max_bytes {
+            return Err("response too large");
+        }
+        body.extend_from_slice(&chunk);
+    }
+    Ok(body)
 }
