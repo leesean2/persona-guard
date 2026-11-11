@@ -202,13 +202,16 @@ impl Rule for FollowImbalance {
         if age_days(ctx).is_some_and(|d| d >= max_age) {
             return None;
         }
-        // `max(1)` so zero followers still needs `ratio` times one, not a free pass.
-        (following >= min_following && following >= followers.max(1) * ratio).then(|| Hit {
-            explanation: format!(
-                "{following}명을 팔로우하지만 팔로워는 {followers}명뿐 (대량 팔로우 패턴)"
-            ),
-            evidence: json!({ "following": following, "followers": followers, "ratio": ratio }),
-        })
+        // `max(1)` so zero followers still needs `ratio` times one, not a free pass; saturating
+        // multiplication avoids overflow panics or wrap-around on extreme rule parameters.
+        (following >= min_following && following >= followers.max(1).saturating_mul(ratio)).then(
+            || Hit {
+                explanation: format!(
+                    "{following}명을 팔로우하지만 팔로워는 {followers}명뿐 (대량 팔로우 패턴)"
+                ),
+                evidence: json!({ "following": following, "followers": followers, "ratio": ratio }),
+            },
+        )
     }
 }
 

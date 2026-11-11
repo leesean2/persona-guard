@@ -14,7 +14,7 @@ use uuid::Uuid;
 use crate::{
     auth::{Auth, TokenSource},
     db,
-    domain::{CaseVerdict, RiskLevel, Role},
+    domain::{check_text_bounds, CaseVerdict, RiskLevel, Role},
     error::AppError,
     notify::{self, VerdictAlerts},
     quorum::{self, Outcome as QuorumOutcome, Tally},
@@ -388,6 +388,9 @@ pub async fn patch(
     let reason = body.reason.as_deref().map(str::trim).unwrap_or("");
     if reopening {
         claims.role.require(Role::Admin)?;
+        if reason.contains('\0') {
+            return Err(AppError::bad_request("reason contains invalid characters"));
+        }
         let len = reason.chars().count();
         if !(MIN_REOPEN_REASON..=MAX_REOPEN_REASON).contains(&len) {
             return Err(AppError::bad_request(format!(
@@ -498,9 +501,7 @@ pub async fn comment(
 ) -> Result<(StatusCode, Json<Value>), AppError> {
     claims.role.require(Role::Analyst)?;
     let text = body.body.trim();
-    if text.is_empty() || text.len() > 5000 {
-        return Err(AppError::bad_request("comment must be 1-5000 characters"));
-    }
+    check_text_bounds(text, "comment", 1, 5000)?;
     let event_id: Uuid = sqlx::query_scalar(
         "INSERT INTO case_events (case_id, actor_id, event_type, body)
          SELECT id, $2, 'COMMENT', $3 FROM cases WHERE id = $1
@@ -586,14 +587,22 @@ pub async fn verdict(
             "votes need a company SSO token: a shared-secret token does not identify one person",
         ));
     }
-    if body.note.as_deref().is_some_and(|n| n.len() > 2000) {
-        return Err(AppError::bad_request(
-            "note must be at most 2000 characters",
-        ));
+    if let Some(n) = body.note.as_deref() {
+        check_text_bounds(n, "note", 0, 2000)?;
     }
     if body.signal_feedback.len() > MAX_SIGNAL_FEEDBACK {
         return Err(AppError::bad_request(format!(
             "at most {MAX_SIGNAL_FEEDBACK} signal_feedback entries"
+        )));
+    }
+    if let Some(k) = body
+        .signal_feedback
+        .keys()
+        .find(|k| k.is_empty() || k.len() > 64 || k.chars().any(char::is_control))
+    {
+        return Err(AppError::bad_request(format!(
+            "signal_feedback: invalid rule code '{}'",
+            k.chars().take(32).collect::<String>()
         )));
     }
 

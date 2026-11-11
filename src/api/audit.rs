@@ -27,6 +27,11 @@ pub async fn list(
     Query(p): Query<Params>,
 ) -> Result<Json<Value>, AppError> {
     claims.role.require(Role::Admin)?;
+    if let Some(a) = &p.action {
+        if a.len() > 100 || a.chars().any(char::is_control) {
+            return Err(AppError::bad_request("invalid action filter"));
+        }
+    }
     let limit = p.limit.unwrap_or(100).clamp(1, 500);
     let rows = sqlx::query(
         "SELECT id, actor_id, action, target_type, target_id, ip_address::text AS ip_address,

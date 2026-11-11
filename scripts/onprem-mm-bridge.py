@@ -69,15 +69,17 @@ def jwt(sub, role):
     return f"{h}.{p}." + b64(hmac.new(JWT_SECRET, f"{h}.{p}".encode(), hashlib.sha256).digest())
 
 
-def http(method, url, body=None, headers=None, timeout=15):
+def http(method, url, body=None, headers=None, timeout=15, max_body=10 << 20):
     data = json.dumps(body).encode() if body is not None else None
     req = urllib.request.Request(url, data=data, method=method, headers={"Content-Type": "application/json", **(headers or {})})
     try:
         with urllib.request.urlopen(req, timeout=timeout) as r:
-            raw = r.read()
+            raw = r.read(max_body + 1)
+            if len(raw) > max_body:
+                raise RuntimeError(f"response from {url} exceeded limit")
             return r.status, (json.loads(raw) if raw else None), r.headers
     except urllib.error.HTTPError as e:
-        raw = e.read()
+        raw = e.read(max_body)
         try:
             return e.code, json.loads(raw), e.headers
         except Exception:
@@ -138,12 +140,12 @@ def file_report(handle, create_at, messages):
     member = {"Authorization": f"Bearer {jwt('44444444-4444-4444-8444-444444444444', 'MEMBER')}"}
     analyst = {"Authorization": f"Bearer {jwt('55555555-5555-4555-8555-555555555555', 'ANALYST')}"}
     report = {
-        "platform": "OTHER", "handle": handle, "channel": "OTHER",
+        "platform": "OTHER", "handle": handle[:300], "channel": "OTHER",
         "first_contact_at": iso(messages[0][1]),
         "summary": "Mattermost 채팅 대화 (브리지가 자동 접수)",
         "request_types": request_types(text),
         "attachments_received": any(m[2] for m in messages),
-        "urls": URL_RE.findall(text)[:20],
+        "urls": [u[:2048] for u in URL_RE.findall(text)[:20]],
         "snapshot": {"account_created_at": iso(create_at) if create_at else None},
     }
     st, body, _ = http("POST", f"{PG_URL}/reports", report, member)

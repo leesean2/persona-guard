@@ -17,6 +17,9 @@ const SECOND_LEVEL: &[&str] = &[
 
 /// Names this short or shorter are never matched by "identical name, other suffix"/"embedded".
 const MIN_EXACT_NAME_LEN: usize = 5;
+/// Upper bound on label characters passed into dynamic-programming edit distance (DNS labels are
+/// <= 63 bytes; capping prevents O(N^2) heap allocations on crafted giant URLs).
+const MAX_EDIT_DISTANCE_LABEL_CHARS: usize = 256;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
@@ -166,7 +169,13 @@ pub fn classify(host: &str, ioc: &str, p: &Params) -> Option<Kind> {
     if skeleton(a) == skeleton(b) {
         return Some(Kind::Confusable);
     }
-    if alen >= p.min_len && blen >= p.min_len && edit_distance(a, b) <= p.max_distance {
+    if alen >= p.min_len
+        && blen >= p.min_len
+        && alen <= MAX_EDIT_DISTANCE_LABEL_CHARS
+        && blen <= MAX_EDIT_DISTANCE_LABEL_CHARS
+        && alen.abs_diff(blen) <= p.max_distance
+        && edit_distance(a, b) <= p.max_distance
+    {
         return Some(Kind::EditDistance);
     }
     // `b` as a whole hyphen-delimited part of `a`. Comparing against `a.split('-')` would miss

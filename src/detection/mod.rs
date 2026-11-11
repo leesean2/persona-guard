@@ -90,11 +90,20 @@ pub struct DomainCheck {
 
 pub type DomainChecks = HashMap<String, DomainCheck>;
 
+/// True when `host` (lowercased, with or without `[...]` IPv6 brackets) is an IP literal.
+pub(crate) fn is_ip_host(host: &str) -> bool {
+    let bare = host
+        .strip_prefix('[')
+        .and_then(|s| s.strip_suffix(']'))
+        .unwrap_or(host);
+    bare.parse::<std::net::IpAddr>().is_ok()
+}
+
 /// The domain a registry knows about, in ASCII (`careers.acme.co.kr` → `acme.co.kr`,
 /// `аcme.com` → `xn--cme-8cd.com`). `None` for IP addresses and single labels.
 pub fn registrable_domain(domain: &str) -> Option<String> {
     let host = host_of(domain)?;
-    if host.parse::<std::net::IpAddr>().is_ok() {
+    if is_ip_host(&host) {
         return None;
     }
     let r = lookalike::split_registrable(&host)?;
@@ -309,21 +318,32 @@ const DOMAIN_LIST_PARAMS: &[&str] = &[
     "free_mail_domains",
 ];
 const MAX_DOMAIN_LIST: usize = 200;
+const MAX_PARAMS_BYTES: usize = 32_768;
 
 /// A domain as written by an admin (`Acme.com`, `https://acme.com/`, `acme.com.`) in the form
-/// rules compare against: lower-case host, punycode decoded, no root dot.
+/// rules compare against: lower-case host, punycode decoded, no root dot (and never an IP literal).
 pub fn normalize_domain(raw: &str) -> Option<String> {
     let raw = raw.trim();
-    if raw.is_empty() || raw.chars().any(char::is_whitespace) {
+    if raw.is_empty()
+        || raw.len() > 1024
+        || raw.chars().any(|c| c.is_whitespace() || c.is_control())
+    {
         return None;
     }
-    let host = lookalike::display_host(&host_of(raw)?);
-    (host.contains('.') && !host.starts_with('.')).then_some(host)
+    let raw_host = host_of(raw)?;
+    if is_ip_host(&raw_host) {
+        return None;
+    }
+    let host = lookalike::display_host(&raw_host);
+    (host.len() <= 253 && host.contains('.') && !host.starts_with('.')).then_some(host)
 }
 
-/// Checks the domain-list parameters of any rule. Used by `PUT /rules/:code` and
-/// `POST /rules/simulate`; other parameters are not inspected.
+/// Checks the domain-list parameters and serialized size of any rule. Used by `PUT /rules/:code`
+/// and `POST /rules/simulate`; other parameters are not inspected structurally.
 pub fn validate_params(params: &Value) -> Result<(), String> {
+    if serde_json::to_string(params).map_or(usize::MAX, |s| s.len()) > MAX_PARAMS_BYTES {
+        return Err(format!("params exceeds {MAX_PARAMS_BYTES} bytes"));
+    }
     for key in DOMAIN_LIST_PARAMS {
         let Some(v) = params.get(*key) else { continue };
         let list = v
@@ -1701,5 +1721,19 @@ mod tests {
         let rule_codes: HashSet<_> = all_rules().iter().map(|r| r.code()).collect();
         let spec_codes: HashSet<_> = RULE_SPECS.iter().map(|s| s.code).collect();
         assert_eq!(rule_codes, spec_codes);
+    }
+
+    #[test]
+    fn ip_literals_and_huge_labels_are_handled_safely() {
+        assert_eq!(registrable_domain("https://[::ffff:1.2.3.4]/x"), None);
+        assert_eq!(normalize_domain("127.0.0.1"), None);
+        assert_eq!(normalize_domain("[::1]"), None);
+        let mut f = Fixture::benign();
+        f.snapshot.followers_count = Some(i32::MAX);
+        f.snapshot.following_count = Some(1000);
+        let mut cfg = spec_for("META_FOLLOW_IMBALANCE").unwrap().default_config();
+        cfg.params = serde_json::json!({ "ratio": i64::MAX });
+        let eng = Engine::new(&HashMap::from([("META_FOLLOW_IMBALANCE".to_string(), cfg)]));
+        assert!(!codes(&f.eval(&eng)).contains(&"META_FOLLOW_IMBALANCE"));
     }
 }

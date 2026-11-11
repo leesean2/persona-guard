@@ -22,10 +22,15 @@ pub struct Claims {
     pub name: Option<String>,
 }
 
+const MAX_TOKEN_BYTES: usize = 16_384;
+
 /// Checks a bearer token. The token's algorithm picks the path, never its contents: HS256 is
 /// verified with the shared secret (and only when one is configured), RS256/ES256 with the SSO's
 /// published keys (and only when SSO is configured). Anything else, including `none`, is refused.
 pub async fn authenticate(state: &AppState, token: &str) -> Result<Claims, AppError> {
+    if token.len() > MAX_TOKEN_BYTES {
+        return Err(AppError::Unauthorized);
+    }
     let header = decode_header(token).map_err(|_| AppError::Unauthorized)?;
     match header.alg {
         Algorithm::HS256 if !state.jwt_secret.is_empty() => verify(token, &state.jwt_secret),
@@ -39,11 +44,16 @@ pub async fn authenticate(state: &AppState, token: &str) -> Result<Claims, AppEr
 
 /// HS256 token signed with the shared secret.
 pub fn verify(token: &str, secret: &str) -> Result<Claims, AppError> {
+    if token.len() > MAX_TOKEN_BYTES {
+        return Err(AppError::Unauthorized);
+    }
     crate::jwt_crypto::install();
+    let mut validation = Validation::new(Algorithm::HS256);
+    validation.validate_nbf = true;
     decode::<Claims>(
         token,
         &DecodingKey::from_secret(secret.as_bytes()),
-        &Validation::new(Algorithm::HS256),
+        &validation,
     )
     .map(|d| d.claims)
     .map_err(|_| AppError::Unauthorized)
@@ -156,5 +166,19 @@ mod tests {
         .is_err());
         assert!(verify(&token(Role::Admin, 1, SECRET), SECRET).is_err());
         assert!(verify("not-a-jwt", SECRET).is_err());
+
+        // Future nbf on an HS256 token must be rejected.
+        let future_nbf = encode(
+            &Header::default(),
+            &serde_json::json!({
+                "sub": Uuid::new_v4(),
+                "role": Role::Analyst,
+                "nbf": far_future(),
+                "exp": far_future() + 3600,
+            }),
+            &EncodingKey::from_secret(SECRET.as_bytes()),
+        )
+        .unwrap();
+        assert!(verify(&future_nbf, SECRET).is_err());
     }
 }

@@ -3,5 +3,7 @@ target
 .github
 .env
 .env.*
+.analyst-token*
+.docker-nocreds
 *.log
 tests

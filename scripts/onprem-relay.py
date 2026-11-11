@@ -16,16 +16,36 @@ URLs carry secrets and are never logged; only target names and HTTP statuses are
 import json
 import os
 import threading
-from collections import OrderedDict
 import urllib.error
+import urllib.parse
 import urllib.request
+from collections import OrderedDict
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
+MAX_BODY = 1 << 20
+
+
+def _valid_target(url):
+    u = urllib.parse.urlsplit(url)
+    return u.scheme in ("http", "https") and bool(u.hostname)
+
+
 TARGETS = {
-    name: url
+    name: url.strip()
     for name, url in (("mattermost", os.environ.get("MM_URL", "")), ("slack", os.environ.get("SLACK_URL", "")))
-    if url
+    if url.strip()
 }
+for _name, _url in TARGETS.items():
+    if not _valid_target(_url):
+        raise SystemExit(f"invalid webhook url for {_name}")
+
+
+class NoRedirects(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+OPENER = urllib.request.build_opener(NoRedirects)
 
 
 MAX_KEYS = 2000
@@ -39,7 +59,7 @@ def send(url, body, key):
         headers["Idempotency-Key"] = key
     req = urllib.request.Request(url, data=body, method="POST", headers=headers)
     try:
-        with urllib.request.urlopen(req, timeout=4) as r:
+        with OPENER.open(req, timeout=4) as r:
             return r.status
     except urllib.error.HTTPError as e:
         return e.code
@@ -48,8 +68,30 @@ def send(url, body, key):
 
 
 class Handler(BaseHTTPRequestHandler):
+    def setup(self):
+        super().setup()
+        self.request.settimeout(10)
+
+    def _reply(self, code, payload):
+        raw = json.dumps(payload).encode()
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(raw)))
+        self.end_headers()
+        self.wfile.write(raw)
+
     def do_POST(self):
-        body = self.rfile.read(int(self.headers.get("Content-Length", 0)))
+        if self.path != "/hook":
+            return self._reply(404, {"error": "not found"})
+        raw_len = self.headers.get("Content-Length", "").strip()
+        if not raw_len.isdigit():
+            return self._reply(400, {"error": "valid Content-Length required"})
+        length = int(raw_len)
+        if length < 0 or length > MAX_BODY:
+            return self._reply(413, {"error": "payload too large"})
+        body = self.rfile.read(length)
+        if len(body) != length:
+            return self._reply(400, {"error": "incomplete body"})
         key = self.headers.get("Idempotency-Key")
         with _lock:
             done = set(_delivered.get(key, ())) if key else set()
@@ -67,9 +109,7 @@ class Handler(BaseHTTPRequestHandler):
                         _delivered.popitem(last=False)
         ok = bool(results) and all(v == "already" or 200 <= v < 300 for v in results.values())
         print("forwarded", results, flush=True)
-        self.send_response(200 if ok else 502)
-        self.end_headers()
-        self.wfile.write(json.dumps(results).encode())
+        self._reply(200 if ok else 502, results)
 
     def log_message(self, *args):
         pass

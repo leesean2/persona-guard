@@ -14,7 +14,7 @@ use crate::{
     cluster,
     db::{self, NewReport},
     detection::{DomainChecks, Engine, Evaluation, IocSet, RuleContext},
-    domain::{extract_urls, normalize_handle, CreateReport, RiskLevel, Role},
+    domain::{check_text_bounds, extract_urls, normalize_handle, CreateReport, RiskLevel, Role},
     domaincheck,
     error::AppError,
     queue, replay,
@@ -275,9 +275,7 @@ pub async fn add_message(
             "direction must be INBOUND or OUTBOUND",
         ));
     }
-    if body.body.trim().is_empty() || body.body.len() > 10_000 {
-        return Err(AppError::bad_request("body must be 1-10000 characters"));
-    }
+    check_text_bounds(&body.body, "body", 1, 10_000)?;
 
     let mut tx = st.pool.begin().await?;
     // Lock the report row so concurrent posts cannot slip past the per-report cap.
@@ -375,6 +373,22 @@ pub async fn reassess(
     let eval = replay::evaluate(&engine, &inputs, &iocs, reuse);
 
     let mut tx = st.pool.begin().await?;
+    // Re-check under row lock after RDAP lookups: an analyst may have cast the first vote while
+    // `refresh_domain_checks` was on the network.
+    let mid_round: Option<(bool, bool)> = sqlx::query_as(
+        "SELECT c.status = 'CLOSED',
+                EXISTS (SELECT 1 FROM case_votes v
+                        WHERE v.case_id = c.id AND v.round = c.review_round)
+         FROM cases c WHERE c.report_id = $1 FOR UPDATE OF c",
+    )
+    .bind(id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    if mid_round.is_some_and(|(closed, has_votes)| !closed && has_votes) {
+        return Err(AppError::conflict(
+            "the case is being voted on; re-assess after it is closed or before the first vote",
+        ));
+    }
     let assessment_id = db::persist_assessment(
         &mut tx,
         &rules,

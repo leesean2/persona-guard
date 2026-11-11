@@ -35,13 +35,34 @@ use tokio::{
     sync::{Mutex, RwLock},
     time::Instant,
 };
+use url::Url;
 use uuid::Uuid;
 
 use crate::{auth::Claims, domain::Role, error::AppError};
 
 const MAX_BODY: usize = 1 << 20;
-/// An RSA modulus of 2048 bits has 256 significant bytes.
-const MIN_RSA_MODULUS_BYTES: usize = 256;
+const MAX_JWKS_KEYS: usize = 256;
+
+/// Validates an external OIDC endpoint URL: requires http(s) (https only when `strict`), a host,
+/// and no embedded credentials.
+fn validate_endpoint_url(raw: &str, strict: bool) -> Result<(), &'static str> {
+    let Ok(u) = Url::parse(raw) else {
+        return Err("invalid url");
+    };
+    let scheme_ok = if strict {
+        u.scheme() == "https"
+    } else {
+        matches!(u.scheme(), "http" | "https")
+    };
+    if !scheme_ok || u.host_str().is_none() || !u.username().is_empty() || u.password().is_some() {
+        return Err(if strict {
+            "must be an https url without credentials"
+        } else {
+            "must be an http(s) url without credentials"
+        });
+    }
+    Ok(())
+}
 
 #[derive(Debug, Clone)]
 pub struct OidcConfig {
@@ -131,8 +152,10 @@ impl Oidc {
                 ("OIDC_ISSUER", Some(&cfg.issuer)),
                 ("OIDC_JWKS_URL", cfg.jwks_url.as_ref()),
             ] {
-                if url.is_some_and(|u| !u.starts_with("https://")) {
-                    anyhow::bail!("{name} must be an https url");
+                if let Some(u) = url {
+                    if let Err(why) = validate_endpoint_url(u, true) {
+                        anyhow::bail!("{name} {why}");
+                    }
                 }
             }
         }
@@ -343,8 +366,8 @@ impl Oidc {
             .and_then(Value::as_str)
             .ok_or_else(|| format!("{well_known}: no jwks_uri"))?
             .to_owned();
-        if self.strict && !url.starts_with("https://") {
-            return Err(format!("{well_known}: jwks_uri is not https"));
+        if validate_endpoint_url(&url, self.strict).is_err() {
+            return Err(format!("{well_known}: jwks_uri is not acceptable"));
         }
         self.cache.write().await.discovered_url = Some(url.clone());
         Ok(url)
@@ -370,13 +393,9 @@ impl Oidc {
         if !resp.status().is_success() {
             return Err(format!("{url}: http {}", resp.status().as_u16()));
         }
-        let body = resp
-            .bytes()
+        let body = crate::read_bounded_body(resp, MAX_BODY)
             .await
-            .map_err(|_| format!("{url}: body read failed"))?;
-        if body.len() > MAX_BODY {
-            return Err(format!("{url}: response too large"));
-        }
+            .map_err(|why| format!("{url}: {why}"))?;
         serde_json::from_slice(&body).map_err(|_| format!("{url}: invalid json"))
     }
 }
@@ -390,6 +409,7 @@ fn parse_jwks(jwks: &Value) -> Vec<CachedKey> {
         .and_then(Value::as_array)
         .map(|keys| {
             keys.iter()
+                .take(MAX_JWKS_KEYS)
                 .filter_map(|k| serde_json::from_value::<Jwk>(k.clone()).ok())
                 .filter_map(|jwk| admit(&jwk))
                 .collect()
@@ -422,8 +442,8 @@ fn admit(jwk: &Jwk) -> Option<CachedKey> {
     }
     let key = DecodingKey::from_jwk(jwk).ok()?;
     let strong = match key.kind() {
-        DecodingKeyKind::RsaModulusExponent { n, .. } => {
-            n.iter().skip_while(|b| **b == 0).count() >= MIN_RSA_MODULUS_BYTES
+        DecodingKeyKind::RsaModulusExponent { n, e } => {
+            crate::jwt_crypto::valid_rsa_components(n, e)
         }
         DecodingKeyKind::SecretOrDer(point) => point.len() == 65 && point[0] == 0x04,
     };
@@ -736,10 +756,16 @@ mod tests {
                               "n": rsa_n(128), "e": "AQAB" });
         let rsa2040 = json!({ "kty": "RSA", "kid": "r", "use": "sig", "alg": "RS256",
                              "n": rsa_n(255), "e": "AQAB" });
+        let rsa16384 = json!({ "kty": "RSA", "kid": "r", "use": "sig", "alg": "RS256",
+                              "n": rsa_n(2048), "e": "AQAB" });
+        let rsa_e1 = json!({ "kty": "RSA", "kid": "r", "use": "sig", "alg": "RS256",
+                            "n": rsa_n(256), "e": "AQ" });
+        let rsa_e2 = json!({ "kty": "RSA", "kid": "r", "use": "sig", "alg": "RS256",
+                            "n": rsa_n(256), "e": "Ag" });
         let oct = json!({ "kty": "oct", "kid": "o", "k": "c2VjcmV0" });
         let garbage = json!("not a key");
         for bad in [
-            enc, wrong_alg, p384, short_x, rsa1024, rsa2040, oct, garbage,
+            enc, wrong_alg, p384, short_x, rsa1024, rsa2040, rsa16384, rsa_e1, rsa_e2, oct, garbage,
         ] {
             assert!(
                 parse_jwks(&jwks(std::slice::from_ref(&bad))).is_empty(),

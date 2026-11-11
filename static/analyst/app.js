@@ -19,6 +19,7 @@
   let msgTimer = null;
   let pollTimer = null;
   let polling = false;
+  let sessionEpoch = 0;
 
   function el(tag, props, ...kids) {
     const n = document.createElement(tag);
@@ -100,16 +101,27 @@
     }
   }
   async function loadCases() {
-    try { cases = (await api("/cases")).items; renderList(); }
-    catch (e) { say(e.message, "err"); throw e; }
+    const epoch = sessionEpoch;
+    try {
+      const data = await api("/cases");
+      if (epoch !== sessionEpoch || !token) return;
+      cases = data.items;
+      renderList();
+    }
+    catch (e) {
+      if (epoch === sessionEpoch) say(e.message, "err");
+      throw e;
+    }
   }
   async function pollCases() {
     if (!token || polling || document.visibilityState === "hidden") return;
     polling = true;
+    const epoch = sessionEpoch;
     try {
       const prevById = new Map(cases.map((c) => [c.id, c]));
       const prevSig = cases.map(caseKey).join(";");
       const fresh = (await api("/cases")).items;
+      if (epoch !== sessionEpoch || !token) return;
       const nextSig = fresh.map(caseKey).join(";");
       const newCount = prevById.size > 0 ? fresh.filter((c) => !prevById.has(c.id)).length : 0;
       cases = fresh;
@@ -134,16 +146,28 @@
 
   // ---- detail ---------------------------------------------------------------------------------
   async function openCase(c) {
+    const epoch = sessionEpoch;
     selected = c.id; renderList();
     const box = $("detail"); box.classList.remove("enter");
     box.replaceChildren(el("p", { class: "muted pad", text: "불러오는 중" }));
     try {
       const r = await api("/reports/" + c.report_id);
+      if (epoch !== sessionEpoch || !token || selected !== c.id) return;
       // a closed case also shows each analyst's vote and note side by side (sent only once closed)
       let ballots = null;
-      if (c.status === "CLOSED") { try { ballots = ((await api("/cases/" + c.id)).votes || {}).ballots || null; } catch (_) { /* the verdict is shown without them */ } }
+      if (c.status === "CLOSED") {
+        try {
+          const d = await api("/cases/" + c.id);
+          if (epoch !== sessionEpoch || !token || selected !== c.id) return;
+          ballots = (d.votes || {}).ballots || null;
+        } catch (_) { /* the verdict is shown without them */ }
+      }
       renderDetail(Object.assign({}, c, { ballots: ballots }), r);
-    } catch (e) { box.replaceChildren(el("p", { class: "pad", text: e.message })); say(e.message, "err"); }
+    } catch (e) {
+      if (epoch !== sessionEpoch || !token) return;
+      box.replaceChildren(el("p", { class: "pad", text: e.message }));
+      say(e.message, "err");
+    }
   }
 
   // How the signals added up: segments sized by contribution, the largest in the accent, ticks
@@ -306,13 +330,15 @@
   }
   $("login").addEventListener("submit", async (e) => {
     e.preventDefault();
+    sessionEpoch += 1;
     token = $("token").value.trim().replace(/^Bearer\s+/i, "");
     $("token").value = "";
     if (!token) return;
     try { await loadCases(); connected(true); say("연결되었습니다 (3초마다 실시간 자동 갱신)", "ok"); }
-    catch (_) { token = ""; connected(false); }
+    catch (_) { sessionEpoch += 1; token = ""; connected(false); }
   });
   $("disconnect").addEventListener("click", () => {
+    sessionEpoch += 1;
     token = ""; cases = []; selected = null; connected(false);
     $("detail").replaceChildren(el("p", { class: "muted pad", text: "왼쪽에서 케이스를 고르세요" }));
     $("token").focus();

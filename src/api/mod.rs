@@ -1,11 +1,30 @@
 use std::time::Duration;
 
 use axum::{
-    extract::State,
-    http::StatusCode,
+    extract::{DefaultBodyLimit, Request, State},
+    http::{header, HeaderValue, StatusCode},
+    middleware::{self, Next},
+    response::Response,
     routing::{get, post, put},
     Router,
 };
+
+const MAX_API_BODY_BYTES: usize = 512 * 1024;
+const MAX_IOC_IMPORT_BYTES: usize = 4 * 1024 * 1024;
+
+async fn security_headers(req: Request, next: Next) -> Response {
+    let mut res = next.run(req).await;
+    let h = res.headers_mut();
+    h.entry(header::X_CONTENT_TYPE_OPTIONS)
+        .or_insert_with(|| HeaderValue::from_static("nosniff"));
+    h.entry(header::X_FRAME_OPTIONS)
+        .or_insert_with(|| HeaderValue::from_static("DENY"));
+    h.entry(header::REFERRER_POLICY)
+        .or_insert_with(|| HeaderValue::from_static("no-referrer"));
+    h.entry(header::CACHE_CONTROL)
+        .or_insert_with(|| HeaderValue::from_static("no-store"));
+    res
+}
 
 use crate::AppState;
 
@@ -52,7 +71,10 @@ pub fn router(state: AppState) -> Router {
         .route("/rules/simulate", post(rules::simulate))
         .route("/rules/{code}", put(rules::update))
         .route("/iocs", get(iocs::list).post(iocs::create))
-        .route("/iocs/import", post(iocs::import))
+        .route(
+            "/iocs/import",
+            post(iocs::import).layer(DefaultBodyLimit::max(MAX_IOC_IMPORT_BYTES)),
+        )
         .route("/jobs", get(jobs::list))
         .route("/jobs/{id}/retry", post(jobs::retry))
         .route("/alerts", get(alerts::list))
@@ -62,7 +84,8 @@ pub fn router(state: AppState) -> Router {
         .route("/stats/top-signals", get(stats::top_signals))
         .route("/stats/labels", get(labels::stats))
         .route("/labels/export", get(labels::export))
-        .route("/audit-logs", get(audit::list));
+        .route("/audit-logs", get(audit::list))
+        .layer(DefaultBodyLimit::max(MAX_API_BODY_BYTES));
 
     Router::new()
         // Liveness: the process answers. Deliberately independent of the database, so an
@@ -72,5 +95,6 @@ pub fn router(state: AppState) -> Router {
         .route("/ready", get(ready))
         .nest("/api/v1", v1)
         .merge(ui::routes())
+        .layer(middleware::from_fn(security_headers))
         .with_state(state)
 }
