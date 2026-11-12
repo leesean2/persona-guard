@@ -44,6 +44,8 @@ SLACK_FROM_SHELL="${RELAY_SLACK_URL:-}"
 
 # ---- secrets (generated once; .env.onprem is git-ignored) --------------------------------------
 if [ ! -f "$ENV_FILE" ]; then
+  # owner-only, like the token files below: it holds JWT_SECRET and the passwords
+  (umask 077; : > "$ENV_FILE")
   {
     echo "POSTGRES_PASSWORD=$(rand 12)"
     echo "MM_DB_PASSWORD=$(rand 12)"

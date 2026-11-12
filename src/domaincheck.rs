@@ -188,13 +188,14 @@ pub fn is_public(ip: IpAddr) -> bool {
                 let [c, d] = s[7].to_be_bytes();
                 return is_public_v4(Ipv4Addr::new(a, b, c, d));
             }
-            !(v6.is_unspecified()
-                || v6.is_loopback()
-                || v6.is_multicast()
-                || s[..6] == [0; 6] // ::/96, deprecated IPv4-compatible (includes ::a.b.c.d)
-                || (s[0] & 0xfe00) == 0xfc00 // fc00::/7 unique local
-                || (s[0] & 0xffc0) == 0xfe80 // fe80::/10 link-local
-                || (s[0] == 0x2001 && s[1] == 0x0db8)) // 2001:db8::/32 documentation
+            // Global unicast (2000::/3) only, which drops ::/96, unique local, link-local,
+            // multicast and local-use NAT64 (64:ff9b:1::/48) in one go; then the special-purpose
+            // blocks inside it. 6to4 and Teredo carry an IPv4 address this check would not see.
+            (s[0] & 0xe000) == 0x2000
+                && !(s[0] == 0x2001 && s[1] < 0x0200) // 2001::/23 IETF protocol (Teredo, ORCHID)
+                && !(s[0] == 0x2001 && s[1] == 0x0db8) // 2001:db8::/32 documentation
+                && s[0] != 0x2002 // 2002::/16 6to4
+                && (s[0] & 0xfff0) != 0x3ff0 // 3fff::/20 documentation
         }
     }
 }
@@ -690,7 +691,12 @@ mod tests {
             "::ffff:10.0.0.1",
             "::ffff:169.254.169.254",
             "::127.0.0.1",
-            "64:ff9b::a00:1", // NAT64 wrapping 10.0.0.1
+            "64:ff9b::a00:1",      // NAT64 wrapping 10.0.0.1
+            "64:ff9b:1::a00:1",    // local-use NAT64
+            "2002:a9fe:a9fe::1",   // 6to4 wrapping 169.254.169.254
+            "2001:0:a9fe:a9fe::1", // Teredo
+            "fec0::1",
+            "100::1",
         ];
         for ip in refused {
             assert!(!is_public(ip.parse().unwrap()), "{ip} must be refused");
