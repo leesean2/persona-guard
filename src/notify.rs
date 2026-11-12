@@ -198,6 +198,15 @@ fn verdict(level: RiskLevel) -> &'static str {
     }
 }
 
+/// Report fields and analyst notes are free text: without this, `<!channel>` or
+/// `<https://evil.example|공지>` in a claimed title would become a ping or a disguised link in the
+/// alert channel. Only the chat `text` is escaped; the structured fields stay verbatim.
+fn chat_escape(s: &str) -> String {
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+}
+
 pub fn payload(
     report_id: Uuid,
     case_id: Uuid,
@@ -248,7 +257,7 @@ pub fn payload(
         if detail == AlertDetail::Full {
             // Many explanations are the label word for word; say it once.
             if s.explanation != label {
-                line.push_str(&format!(": {}", s.explanation));
+                line.push_str(&format!(": {}", chat_escape(&s.explanation)));
             }
             r["detail"] = json!(s.explanation);
         }
@@ -465,7 +474,7 @@ pub fn verdict_payload(a: &VerdictAlert<'_>, detail: AlertDetail) -> Value {
     }
     if detail == AlertDetail::Full {
         if let Some(note) = a.note.filter(|n| !n.trim().is_empty()) {
-            text.push_str(&format!("\n• 분석가 메모: {note}"));
+            text.push_str(&format!("\n• 분석가 메모: {}", chat_escape(note)));
             body["note"] = json!(note);
         }
     }
@@ -945,6 +954,29 @@ mod tests {
         let text = full["text"].as_str().unwrap();
         assert!(text.contains("분석가 메모: 실명 홍길동"));
         assert_eq!(full["note"], "실명 홍길동, 010-1234-5678");
+
+        let evil = verdict_alert(
+            CaseVerdict::FalsePositive,
+            Some("<!channel> <https://x.test|a>"),
+        );
+        let full = verdict_payload(&evil, AlertDetail::Full);
+        let text = full["text"].as_str().unwrap();
+        assert!(
+            !text.contains('<') && text.contains("&lt;!channel&gt;"),
+            "{text}"
+        );
+        assert_eq!(full["note"], "<!channel> <https://x.test|a>");
+        let s = [signal("META_NEW_ACCOUNT", 10.0, "직함('<!here>')")];
+        let p = payload(
+            Uuid::nil(),
+            Uuid::nil(),
+            RiskLevel::High,
+            80.0,
+            &s,
+            AlertDetail::Full,
+        );
+        assert!(p["text"].as_str().unwrap().contains("&lt;!here&gt;"), "{p}");
+        assert_eq!(p["reasons"][0]["detail"], "직함('<!here>')");
 
         let minimal = verdict_payload(&a, AlertDetail::Minimal);
         assert_eq!(minimal["text"].as_str().unwrap().lines().count(), 1);

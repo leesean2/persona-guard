@@ -96,6 +96,8 @@ def is_public_ip(raw_addr):
         return _is_public_v4(ipaddress.IPv4Address(n & 0xFFFFFFFF))
     if (n >> 32) == 0:  # ::/96 IPv4-compatible / unspecified / loopback
         return False
+    if ip.sixtofour or ip.teredo:  # carry an IPv4 address; python < 3.13 calls 2002::/16 global
+        return False
     return ip.is_global and not (ip.is_unspecified or ip.is_loopback or ip.is_multicast or ip.is_private or ip.is_link_local or ip.is_reserved)
 
 
