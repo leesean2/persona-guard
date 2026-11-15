@@ -212,7 +212,9 @@ EOF
 wait_assessed() { # wait_assessed <report_id> → prints the assessment json
   local out
   for _ in $(seq 1 30); do
-    out=$(api "$MEMBER" GET "/reports/$1")
+    # Read as an admin: the reporter (MEMBER) only gets rule codes and labels, while the checks
+    # below also read explanations and evidence.
+    out=$(api "$ADMIN" GET "/reports/$1")
     echo "$out" | grep -q '"assessment_status": *"DONE"' && { echo "$out"; return 0; }
     sleep 1
   done
@@ -343,8 +345,18 @@ level_of() { grep -o '"level": *"[A-Z]*"' | head -1 | grep -o '[A-Z]\{3,8\}' | t
 has_rule() { grep -q "\"rule\": *\"$1\""; }
 # one line for the reader: level, score and every rule that fired, from the assessed report json
 summ() {
-  jq -r '([..|objects|select(has("rule"))|.rule]|unique) as $r
-    | "  평가 결과: 등급 \([..|.level?|strings]|first) · 점수 \([..|.score?|numbers]|first) · 발동한 규칙 \(if ($r|length)==0 then "없음" else ($r|join(", ")) end)"'
+  if command -v jq >/dev/null 2>&1; then
+    jq -r '([..|objects|select(has("rule"))|.rule]|unique) as $r
+      | "  평가 결과: 등급 \([..|.level?|strings]|first) · 점수 \([..|.score?|numbers]|first) · 발동한 규칙 \(if ($r|length)==0 then "없음" else ($r|join(", ")) end)"'
+  else
+    # Git Bash on Windows has no jq. This line is for the reader only, so a grep version will do.
+    local j level score rules
+    j=$(cat)
+    level=$(printf '%s' "$j" | grep -o '"level": *"[A-Z]*"' | head -1 | grep -o '[A-Z]\{3,8\}' | tail -1 || true)
+    score=$(printf '%s' "$j" | grep -o '"score": *[0-9.]*' | head -1 | grep -o '[0-9.]*$' || true)
+    rules=$(printf '%s' "$j" | grep -o '"rule": *"[A-Z_]*"' | grep -o '[A-Z_]\{3,\}' | sort -u | paste -sd, - | sed 's/,/, /g' || true)
+    printf '  평가 결과: 등급 %s · 점수 %s · 발동한 규칙 %s\n' "${level:-?}" "${score:-?}" "${rules:-없음}"
+  fi
 }
 NX="pg-onprem-nx-$(date +%s)-$RANDOM.com" # a .com name nobody has registered
 
@@ -414,7 +426,7 @@ CASE4=$(echo "$D" | case_of)
 [ -n "$CASE4" ] || { echo "$D"; fail "3d 응답에 case.id가 없음"; }
 wait_channel_has "위험 신고 접수.*케이스 $CASE4" 30 || fail "30초 안에 3d 알림($CASE4)이 오지 않음"
 pass "3d(임시 설정): 실제 정상 도메인으로 알림 도착 — $L (케이스 $CASE4)"
-echo "$D" | grep -o '"explanation": *"링크 도메인[^"]*"' | head -1 | sed 's/^/  근거: /'
+echo "$D" | grep -o '"explanation": *"링크 도메인[^"]*"' | head -1 | sed 's/^/  근거: /' || true
 
 restore_link_rule
 api "$ADMIN" GET /rules | grep -o '"code": *"NET_LINK_DOMAIN_NEW"[^}]*' | grep -q '"max_age_days": *30$' \
@@ -464,8 +476,10 @@ say "시나리오 4: 분석가 화면(/analyst)에서 판정 → Mattermost·Sla
 # analyst-ui is a separate forwarder container (not started by `up -d db app` above): start it, and
 # check the way a browser on this machine reaches the screen.
 dc up -d analyst-ui >/dev/null
-for _ in $(seq 1 20); do curl -fsS -m 3 -o /dev/null http://127.0.0.1:18080/analyst 2>/dev/null && break; sleep 1; done
-curl -fsS -m 5 -o /dev/null http://127.0.0.1:18080/analyst || { dc ps analyst-ui; dc logs --tail 20 analyst-ui; fail "4: 이 PC에서 http://localhost:18080/analyst 에 접속할 수 없음"; }
+# The shell discards the page, not curl: with MSYS_NO_PATHCONV=1 (top of this file) Git Bash hands
+# a Windows curl.exe the literal path /dev/null, which it cannot write ("curl: (23)").
+for _ in $(seq 1 20); do curl -fsS -m 3 http://127.0.0.1:18080/analyst >/dev/null 2>&1 && break; sleep 1; done
+curl -fsS -m 5 http://127.0.0.1:18080/analyst >/dev/null || { dc ps analyst-ui; dc logs --tail 20 analyst-ui; fail "4: 이 PC에서 http://localhost:18080/analyst 에 접속할 수 없음"; }
 pass "4: 이 PC의 http://localhost:18080/analyst 로 화면에 접속됨"
 PAGE=$(dc exec -T app curl -sSi -m 10 http://127.0.0.1:8080/analyst | tr -d '\r')
 echo "$PAGE" | head -1 | grep -q " 200" || { echo "$PAGE" | head -5; fail "4: /analyst 화면이 열리지 않음"; }
@@ -489,6 +503,12 @@ wait_channel_has "위험 신고 접수.*케이스 $CASE5" 30 || fail "4: 접수 
 api "$ANALYST1" GET "/cases" | grep -q "$CASE5" || fail "4: 분석가 대기 목록에 이번 케이스가 없음"
 api "$ANALYST1" GET "/reports/$REPORT5" | grep -q '"signals"' || fail "4: 케이스 상세(신호)를 볼 수 없음"
 pass "4: 분석가 대기 목록과 케이스 상세(신호·근거)에 이번 케이스가 보임 ($CASE5)"
+# The reporter sees the rules that fired (codes and fixed labels), never explanations or evidence:
+# those quote threat intel (a look-alike's evidence names the IOC domain it resembles).
+OWN=$(api "$MEMBER" GET "/reports/$REPORT5")
+echo "$OWN" | grep -q '"rule"' && ! echo "$OWN" | grep -q '"evidence"\|"explanation"' \
+  || { echo "$OWN"; fail "4: 신고자에게 신호 근거(evidence)·설명문이 보이거나 규칙 목록이 없음"; }
+pass "4: 신고자에게는 발동 규칙과 고정 문구만 보이고 근거·설명문은 보이지 않음"
 # 3-way split on the non-alerted LOW case $C -> UNDETERMINED (NO_MAJORITY), then admin reopens it:
 if [ -n "${C:-}" ]; then
   api "$ANALYST1" POST "/cases/$C/verdict" '{"verdict":"TRUE_POSITIVE"}' | grep -q '"status": *"IN_REVIEW"' || fail "4: 3방향 불일치 1표 실패"
