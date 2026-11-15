@@ -99,6 +99,7 @@ fn state(pool: PgPool, webhook: Option<String>) -> AppState {
         // One vote closes a case here so the tests of other features stay short; `Config` refuses
         // a quorum below 3, and the quorum tests set 3 themselves.
         verdict_quorum: 1,
+        reports_per_hour: 0,
         http: persona_guard::notify::http_client(),
         queue_wake: Default::default(),
         provisioning: persona_guard::provision::Provisioning::new(true, Duration::ZERO),

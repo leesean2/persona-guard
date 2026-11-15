@@ -82,6 +82,13 @@ pub struct CreateParams {
 
 const MAX_WAIT_MS: u64 = 10_000;
 
+/// Requests allowed to wait for their evaluation (`?wait_ms`) at the same time. Each waiter
+/// polls the database every 40 ms; past this many a request is answered at once with
+/// `assessment_status: PENDING` (the client polls `GET /reports/:id`) instead of competing with
+/// the analysts' requests for the 10 pooled connections.
+const MAX_CONCURRENT_WAITS: usize = 16;
+static WAITERS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(MAX_CONCURRENT_WAITS);
+
 /// How much of an assessment the caller may see.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum AssessmentView {
@@ -184,6 +191,37 @@ pub async fn create(
     let retention_until = Utc::now() + Duration::days(st.retention_days);
 
     let mut tx = st.pool.begin().await?;
+    if st.reports_per_hour > 0 {
+        // Serializes this reporter's concurrent filings, so a burst cannot all pass the count
+        // below before any of them is inserted. Released at commit or rollback.
+        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1::text, 7))")
+            .bind(claims.sub.to_string())
+            .execute(&mut *tx)
+            .await?;
+        let recent: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM reports
+             WHERE reporter_id = $1 AND created_at > now() - interval '1 hour'",
+        )
+        .bind(claims.sub)
+        .fetch_one(&mut *tx)
+        .await?;
+        if recent >= i64::from(st.reports_per_hour) {
+            drop(tx);
+            db::audit(
+                &st.pool,
+                claims.sub,
+                "REPORT_RATE_LIMITED",
+                "report",
+                None,
+                json!({ "last_hour": recent, "limit": st.reports_per_hour }),
+            )
+            .await;
+            return Err(AppError::TooManyRequests(format!(
+                "at most {} reports per hour; try again later",
+                st.reports_per_hour
+            )));
+        }
+    }
     let account_id = db::upsert_account(
         &mut *tx,
         body.platform,
@@ -226,10 +264,12 @@ pub async fn create(
     .await;
 
     let wait = std::time::Duration::from_millis(params.wait_ms.unwrap_or(0).min(MAX_WAIT_MS));
-    let status = if wait.is_zero() {
-        queue::JobStatus::Pending
-    } else {
-        queue::wait_for(&st.pool, job_id, wait).await?
+    let permit = (!wait.is_zero())
+        .then(|| WAITERS.try_acquire().ok())
+        .flatten();
+    let status = match permit {
+        Some(_permit) => queue::wait_for(&st.pool, job_id, wait).await?,
+        None => queue::JobStatus::Pending,
     };
     let assessment = if status == queue::JobStatus::Done {
         latest_assessment_json(&st.pool, report_id, AssessmentView::for_role(claims.role)).await?

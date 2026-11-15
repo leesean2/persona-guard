@@ -34,6 +34,7 @@ fn state(pool: PgPool) -> AppState {
         // One vote closes a case here so the tests of other features stay short; `Config` refuses
         // a quorum below 3, and the quorum tests set 3 themselves.
         verdict_quorum: 1,
+        reports_per_hour: 0,
         http: persona_guard::notify::http_client(),
         queue_wake: Default::default(),
         // Zero TTL: every request re-checks `users.is_active`.
@@ -810,6 +811,88 @@ async fn deactivated_users_are_blocked_and_role_follows_the_token(pool: PgPool) 
     )
     .await;
     assert_eq!(code, StatusCode::FORBIDDEN);
+}
+
+/// Filing is limited per user and hour (`REPORTS_PER_HOUR`), also under a concurrent burst.
+#[sqlx::test(migrations = "./migrations")]
+async fn report_filing_is_rate_limited_per_user(pool: PgPool) {
+    db::seed_rules(&pool).await.unwrap();
+    let mut st = state(pool);
+    st.reports_per_hour = 3;
+    let app = api::router(st.clone());
+    let file = |who: Uuid, n: usize| {
+        let app = app.clone();
+        async move {
+            call(
+                &app,
+                Method::POST,
+                "/reports",
+                &bearer(who, Role::Member),
+                Some(report_body(&format!("@flood_{n}"), "f1f1f1f1f1f1f1f1")),
+            )
+            .await
+        }
+    };
+
+    // A burst of 8 at once: exactly 3 get through, the rest are told why.
+    let flooder = Uuid::new_v4();
+    let handles: Vec<_> = (0..8).map(|n| tokio::spawn(file(flooder, n))).collect();
+    let mut results = Vec::new();
+    for h in handles {
+        results.push(h.await.unwrap());
+    }
+    let created = results
+        .iter()
+        .filter(|(c, _)| *c == StatusCode::CREATED)
+        .count();
+    assert_eq!(created, 3, "{results:?}");
+    for (code, body) in results.iter().filter(|(c, _)| *c != StatusCode::CREATED) {
+        assert_eq!(*code, StatusCode::TOO_MANY_REQUESTS, "{body}");
+        assert_eq!(body["error"]["code"], "TOO_MANY_REQUESTS");
+    }
+    let stored: i64 = sqlx::query_scalar("SELECT count(*) FROM reports WHERE reporter_id = $1")
+        .bind(flooder)
+        .fetch_one(&st.pool)
+        .await
+        .unwrap();
+    assert_eq!(stored, 3, "refused reports leave no rows");
+    let logged: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM audit_logs WHERE actor_id = $1 AND action = 'REPORT_RATE_LIMITED'",
+    )
+    .bind(flooder)
+    .fetch_one(&st.pool)
+    .await
+    .unwrap();
+    assert_eq!(logged, 5, "every refusal is audited");
+
+    // The limit is per user: someone else files as usual.
+    assert_eq!(file(Uuid::new_v4(), 99).await.0, StatusCode::CREATED);
+
+    // Reports older than an hour no longer count.
+    sqlx::query(
+        "UPDATE reports SET created_at = now() - interval '61 minutes' WHERE reporter_id = $1",
+    )
+    .bind(flooder)
+    .execute(&st.pool)
+    .await
+    .unwrap();
+    assert_eq!(file(flooder, 100).await.0, StatusCode::CREATED);
+
+    // 0 switches the limit off.
+    let mut off = st.clone();
+    off.reports_per_hour = 0;
+    let app_off = api::router(off);
+    for n in 0..5 {
+        let (code, b) = call(
+            &app_off,
+            Method::POST,
+            "/reports",
+            &bearer(flooder, Role::Member),
+            Some(report_body(&format!("@unlimited_{n}"), "f2f2f2f2f2f2f2f2")),
+        )
+        .await;
+        assert_eq!(code, StatusCode::CREATED, "{b}");
+    }
 }
 
 /// A reporter learns how their report was rated and which rules fired, not the threat intel

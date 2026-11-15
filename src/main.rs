@@ -85,6 +85,7 @@ async fn main() -> anyhow::Result<()> {
         alert_detail: cfg.alert_detail,
         alert_verdict: cfg.alert_verdict,
         verdict_quorum: cfg.verdict_quorum,
+        reports_per_hour: cfg.reports_per_hour,
         http: persona_guard::notify::http_client(),
         queue_wake: Default::default(),
         provisioning: persona_guard::provision::Provisioning::new(

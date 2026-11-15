@@ -276,9 +276,12 @@ mod tests {
     fn hs256_round_trips_and_matches_the_standard_signature() {
         install();
         install(); // idempotent
+
+        // One value: `claims()` reads the clock, and two calls can land in different seconds.
+        let sent = claims();
         let token = encode(
             &Header::new(Algorithm::HS256),
-            &claims(),
+            &sent,
             &EncodingKey::from_secret(SECRET),
         )
         .unwrap();
@@ -288,7 +291,7 @@ mod tests {
             &Validation::new(Algorithm::HS256),
         )
         .unwrap();
-        assert_eq!(back.claims, claims());
+        assert_eq!(back.claims, sent);
 
         // Known-answer check against an independent HMAC-SHA256 of the same signing input, so the
         // provider cannot be "consistent with itself" but wrong.
