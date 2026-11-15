@@ -15,6 +15,8 @@ pub enum AppError {
     /// action excludes them (and telling them which one gives nothing away).
     Denied(String),
     NotFound,
+    /// 429: the caller is over a rate limit; the message says which and when to retry.
+    TooManyRequests(String),
     Internal(anyhow::Error),
 }
 
@@ -60,6 +62,11 @@ impl IntoResponse for AppError {
                 "insufficient permissions".to_string(),
             ),
             AppError::Denied(m) => (StatusCode::FORBIDDEN, "FORBIDDEN", m.clone()),
+            AppError::TooManyRequests(m) => (
+                StatusCode::TOO_MANY_REQUESTS,
+                "TOO_MANY_REQUESTS",
+                m.clone(),
+            ),
             AppError::NotFound => (StatusCode::NOT_FOUND, "NOT_FOUND", "not found".to_string()),
             AppError::Internal(e) => {
                 // Never leak internals to the client.

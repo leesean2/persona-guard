@@ -198,13 +198,34 @@ fn verdict(level: RiskLevel) -> &'static str {
     }
 }
 
-/// Report fields and analyst notes are free text: without this, `<!channel>` or
-/// `<https://evil.example|공지>` in a claimed title would become a ping or a disguised link in the
-/// alert channel. Only the chat `text` is escaped; the structured fields stay verbatim.
+/// Report fields and analyst notes are free text that ends up in the alert channel, and the
+/// same body goes to Slack and to Mattermost, which read different markup:
+///
+/// * Slack turns `<!channel>` into a ping and `<https://evil.example|공지>` into a disguised link
+///   — neutralised by escaping `& < >` as entities, which Slack requires anyway;
+/// * Mattermost reads Markdown: `@channel` / `@all` / `@here` ping everyone and
+///   `[보안팀 공지](https://evil.example)` is a disguised link, and the entity escape does
+///   nothing against either.
+///
+/// So the text is also put in an inline code span, where neither app resolves mentions, links,
+/// emphasis or (Mattermost) auto-linked URLs. Backticks inside would end the span early and are
+/// replaced; line breaks, which can end a span or start a block, become spaces. Only the chat
+/// `text` is quoted like this; the structured fields stay verbatim.
 fn chat_escape(s: &str) -> String {
-    s.replace('&', "&amp;")
+    let flat: String = s
+        .chars()
+        .map(|c| match c {
+            '`' => '\'',
+            c if c.is_control() => ' ',
+            c => c,
+        })
+        .collect();
+    let escaped = flat
+        .trim()
+        .replace('&', "&amp;")
         .replace('<', "&lt;")
-        .replace('>', "&gt;")
+        .replace('>', "&gt;");
+    format!("`{escaped}`")
 }
 
 pub fn payload(
@@ -952,7 +973,7 @@ mod tests {
 
         let full = verdict_payload(&a, AlertDetail::Full);
         let text = full["text"].as_str().unwrap();
-        assert!(text.contains("분석가 메모: 실명 홍길동"));
+        assert!(text.contains("분석가 메모: `실명 홍길동"));
         assert_eq!(full["note"], "실명 홍길동, 010-1234-5678");
 
         let evil = verdict_alert(
@@ -977,6 +998,46 @@ mod tests {
         );
         assert!(p["text"].as_str().unwrap().contains("&lt;!here&gt;"), "{p}");
         assert_eq!(p["reasons"][0]["detail"], "직함('<!here>')");
+
+        // Mattermost reads Markdown: mentions and links must land inside a code span, intact
+        // characters and all, and nothing may close the span early.
+        let md = [signal(
+            "META_CLAIM_MISMATCH",
+            20.0,
+            "직함('VP @channel [보안팀 공지](https://evil.example) `닫기` @all\n## 제목')",
+        )];
+        let p = payload(
+            Uuid::nil(),
+            Uuid::nil(),
+            RiskLevel::High,
+            80.0,
+            &md,
+            AlertDetail::Full,
+        );
+        let text = p["text"].as_str().unwrap();
+        let line = text
+            .lines()
+            .find(|l| l.contains("@channel"))
+            .expect("the quoted title is on one line");
+        let quoted = &line[line.find(": `").unwrap() + 2..];
+        assert!(
+            quoted.starts_with('`') && quoted.ends_with('`'),
+            "free text sits in one code span: {line}"
+        );
+        assert_eq!(
+            quoted.matches('`').count(),
+            2,
+            "no backtick inside closes it: {line}"
+        );
+        assert!(
+            quoted.contains("@channel [보안팀 공지](https://evil.example)")
+                && quoted.contains("@all ## 제목"),
+            "shown as written, on one line: {line}"
+        );
+        assert!(
+            !text.contains("\n##"),
+            "a line break cannot start a heading: {text}"
+        );
 
         let minimal = verdict_payload(&a, AlertDetail::Minimal);
         assert_eq!(minimal["text"].as_str().unwrap().lines().count(), 1);

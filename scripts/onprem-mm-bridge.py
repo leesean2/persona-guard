@@ -58,6 +58,10 @@ def log(*a):
     print(time.strftime("%H:%M:%S"), *a, flush=True)
 
 
+BRIDGE_REPORTER = "77777777-7777-4777-8777-777777777777"
+BRIDGE_REASSESSOR = "88888888-8888-4888-8888-888888888888"
+
+
 def b64(b):
     return base64.urlsafe_b64encode(b).rstrip(b"=").decode()
 
@@ -137,8 +141,12 @@ def request_types(text):
 def file_report(handle, create_at, messages):
     """messages: [(text, sent_ms, has_file)]. Returns (report_id, case_id?)."""
     text = "\n".join(m[0] for m in messages)
-    member = {"Authorization": f"Bearer {jwt('44444444-4444-4444-8444-444444444444', 'MEMBER')}"}
-    analyst = {"Authorization": f"Bearer {jwt('55555555-5555-4555-8555-555555555555', 'ANALYST')}"}
+    # The bridge's own users, distinct from everyone in scripts/onprem-test.sh / onprem-token.sh
+    # (MEMBER 1111…, ADMIN 2222…, ANALYST1-3 3333…/4444…/5555…). Sharing an analyst's id made that
+    # analyst the reporter of every chat report, so they could not vote on any of them, and the
+    # user's stored role flipped between MEMBER and ANALYST with each token.
+    member = {"Authorization": f"Bearer {jwt(BRIDGE_REPORTER, 'MEMBER')}"}
+    analyst = {"Authorization": f"Bearer {jwt(BRIDGE_REASSESSOR, 'ANALYST')}"}
     report = {
         "platform": "OTHER", "handle": handle[:300], "channel": "OTHER",
         "first_contact_at": iso(messages[0][1]),

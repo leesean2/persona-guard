@@ -753,9 +753,12 @@ pub async fn verdict(
                 "CASE_VOTE",
                 "case",
                 Some(id),
+                // No verdict here: admins read the audit log and may vote too, so writing it
+                // would let them see open votes. The vote itself is kept in `case_votes` (and
+                // shown as `ballots` once the case closes); the round's CASE_VERDICT entry
+                // records the decision.
                 json!({
                     "round": round,
-                    "verdict": body.verdict.as_str(),
                     "cast": cast,
                     "quorum": quorum,
                     "report_id": report_id,

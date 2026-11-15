@@ -34,6 +34,7 @@ fn state(pool: PgPool) -> AppState {
         // One vote closes a case here so the tests of other features stay short; `Config` refuses
         // a quorum below 3, and the quorum tests set 3 themselves.
         verdict_quorum: 1,
+        reports_per_hour: 0,
         http: persona_guard::notify::http_client(),
         queue_wake: Default::default(),
         // Zero TTL: every request re-checks `users.is_active`.
@@ -810,6 +811,162 @@ async fn deactivated_users_are_blocked_and_role_follows_the_token(pool: PgPool) 
     )
     .await;
     assert_eq!(code, StatusCode::FORBIDDEN);
+}
+
+/// Filing is limited per user and hour (`REPORTS_PER_HOUR`), also under a concurrent burst.
+#[sqlx::test(migrations = "./migrations")]
+async fn report_filing_is_rate_limited_per_user(pool: PgPool) {
+    db::seed_rules(&pool).await.unwrap();
+    let mut st = state(pool);
+    st.reports_per_hour = 3;
+    let app = api::router(st.clone());
+    let file = |who: Uuid, n: usize| {
+        let app = app.clone();
+        async move {
+            call(
+                &app,
+                Method::POST,
+                "/reports",
+                &bearer(who, Role::Member),
+                Some(report_body(&format!("@flood_{n}"), "f1f1f1f1f1f1f1f1")),
+            )
+            .await
+        }
+    };
+
+    // A burst of 8 at once: exactly 3 get through, the rest are told why.
+    let flooder = Uuid::new_v4();
+    let handles: Vec<_> = (0..8).map(|n| tokio::spawn(file(flooder, n))).collect();
+    let mut results = Vec::new();
+    for h in handles {
+        results.push(h.await.unwrap());
+    }
+    let created = results
+        .iter()
+        .filter(|(c, _)| *c == StatusCode::CREATED)
+        .count();
+    assert_eq!(created, 3, "{results:?}");
+    for (code, body) in results.iter().filter(|(c, _)| *c != StatusCode::CREATED) {
+        assert_eq!(*code, StatusCode::TOO_MANY_REQUESTS, "{body}");
+        assert_eq!(body["error"]["code"], "TOO_MANY_REQUESTS");
+    }
+    let stored: i64 = sqlx::query_scalar("SELECT count(*) FROM reports WHERE reporter_id = $1")
+        .bind(flooder)
+        .fetch_one(&st.pool)
+        .await
+        .unwrap();
+    assert_eq!(stored, 3, "refused reports leave no rows");
+    let logged: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM audit_logs WHERE actor_id = $1 AND action = 'REPORT_RATE_LIMITED'",
+    )
+    .bind(flooder)
+    .fetch_one(&st.pool)
+    .await
+    .unwrap();
+    assert_eq!(logged, 5, "every refusal is audited");
+
+    // The limit is per user: someone else files as usual.
+    assert_eq!(file(Uuid::new_v4(), 99).await.0, StatusCode::CREATED);
+
+    // Reports older than an hour no longer count.
+    sqlx::query(
+        "UPDATE reports SET created_at = now() - interval '61 minutes' WHERE reporter_id = $1",
+    )
+    .bind(flooder)
+    .execute(&st.pool)
+    .await
+    .unwrap();
+    assert_eq!(file(flooder, 100).await.0, StatusCode::CREATED);
+
+    // 0 switches the limit off.
+    let mut off = st.clone();
+    off.reports_per_hour = 0;
+    let app_off = api::router(off);
+    for n in 0..5 {
+        let (code, b) = call(
+            &app_off,
+            Method::POST,
+            "/reports",
+            &bearer(flooder, Role::Member),
+            Some(report_body(&format!("@unlimited_{n}"), "f2f2f2f2f2f2f2f2")),
+        )
+        .await;
+        assert_eq!(code, StatusCode::CREATED, "{b}");
+    }
+}
+
+/// A reporter learns how their report was rated and which rules fired, not the threat intel
+/// behind them: a look-alike's evidence and explanation name the IOC domain it resembles, and a
+/// member filing reports with varied domains could read the IOC list off them.
+#[sqlx::test(migrations = "./migrations")]
+async fn reporters_see_rule_labels_but_never_the_ioc_behind_a_signal(pool: PgPool) {
+    let (st, app) = setup(pool).await;
+    let analyst = bearer(Uuid::new_v4(), Role::Analyst);
+    let (code, b) = call(
+        &app,
+        Method::POST,
+        "/iocs",
+        &analyst,
+        Some(
+            json!({ "type": "DOMAIN", "value": "secret-threat-intel.com", "source": "intel",
+                     "confidence": 90 }),
+        ),
+    )
+    .await;
+    assert!(code.is_success(), "{code} {b}");
+
+    let member = Uuid::new_v4();
+    let mut body = report_body("@probe", "1e1e1e1e1e1e1e1e");
+    body["urls"] = json!(["https://secret-threat-1ntel.com/x"]);
+    let (report, _) = create_report_with(&app, &st, member, body).await;
+    while queue::run_one(&st).await.unwrap() {}
+
+    let (code, own) = call(
+        &app,
+        Method::GET,
+        &format!("/reports/{report}"),
+        &bearer(member, Role::Member),
+        None,
+    )
+    .await;
+    assert_eq!(code, StatusCode::OK, "{own}");
+    let signals = own["assessment"]["signals"].as_array().unwrap();
+    let ioc = signals
+        .iter()
+        .find(|s| s["rule"] == "IOC_DOMAIN_LOOKALIKE")
+        .expect("the reporter is told which rules fired");
+    assert!(
+        ioc["label"].as_str().is_some_and(|l| !l.is_empty()),
+        "{ioc}"
+    );
+    assert!(
+        signals
+            .iter()
+            .all(|s| s.get("evidence").is_none() && s.get("explanation").is_none()),
+        "{own}"
+    );
+    assert!(
+        !own.to_string().contains("secret-threat-intel"),
+        "the IOC value never reaches a member: {own}"
+    );
+    assert!(
+        !own["assessment"]["level"].is_null()
+            && own["assessment"]["recommended_actions"].is_array()
+    );
+
+    // Analysts see everything, the IOC included.
+    let (_, full) = call(
+        &app,
+        Method::GET,
+        &format!("/reports/{report}"),
+        &analyst,
+        None,
+    )
+    .await;
+    assert!(
+        full.to_string().contains("secret-threat-intel.com"),
+        "{full}"
+    );
 }
 
 #[sqlx::test(migrations = "./migrations")]

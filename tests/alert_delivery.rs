@@ -99,6 +99,7 @@ fn state(pool: PgPool, webhook: Option<String>) -> AppState {
         // One vote closes a case here so the tests of other features stay short; `Config` refuses
         // a quorum below 3, and the quorum tests set 3 themselves.
         verdict_quorum: 1,
+        reports_per_hour: 0,
         http: persona_guard::notify::http_client(),
         queue_wake: Default::default(),
         provisioning: persona_guard::provision::Provisioning::new(true, Duration::ZERO),
@@ -1121,7 +1122,7 @@ async fn full_detail_adds_the_note_but_names_no_analyst(pool: PgPool) {
     let b = sink.hits().pop().unwrap().body;
     let text = b["text"].as_str().unwrap();
     assert!(
-        text.contains("🟢") && text.contains("분석가 메모: 채용 담당자 본인 확인됨"),
+        text.contains("🟢") && text.contains("분석가 메모: `채용 담당자 본인 확인됨`"),
         "{text}"
     );
     assert_eq!(b["note"], "채용 담당자 본인 확인됨");
@@ -1301,6 +1302,22 @@ async fn quorum_voting_closes_on_a_majority_with_final_blind_votes(pool: PgPool)
     assert!(
         !open_a2.to_string().contains("TRUE_POSITIVE") && !open_a2.to_string().contains("사칭"),
         "nothing in an open case reveals another analyst's vote or note: {open_a2}"
+    );
+
+    // Nor in the audit log: admins read it, and admins may vote.
+    let (code, logs) = call(&app, Method::GET, "/audit-logs?limit=50", &admin, None).await;
+    assert_eq!(code, StatusCode::OK, "{logs}");
+    let vote_logs: Vec<&Value> = logs["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|l| l["action"] == "CASE_VOTE" && l["target_id"] == c1.to_string())
+        .collect();
+    assert_eq!(vote_logs.len(), 1, "{logs}");
+    assert!(
+        !vote_logs[0].to_string().contains("TRUE_POSITIVE"),
+        "an open vote's verdict is not in the audit log: {}",
+        vote_logs[0]
     );
 
     // While the case is being voted on its report is not re-assessed.

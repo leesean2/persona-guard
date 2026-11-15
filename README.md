@@ -39,6 +39,7 @@ export BIND_ADDR=127.0.0.1:8080         # 기본 0.0.0.0:8080
 export RETENTION_DAYS=90                # 원문·스냅샷 보관 일수 (기본 90)
 export EVAL_WORKERS=2                   # 평가 워커 수 (기본 2, 0이면 큐 적재만 수행)
 export VERDICT_QUORUM=3                 # 케이스 판정 쿼럼 (3~9 홀수, 기본 3. 3 미만·짝수는 기동 거부)
+export REPORTS_PER_HOUR=30              # 한 사용자가 1시간에 접수할 수 있는 신고 수 (기본 30, 0=제한 없음, 초과 시 429)
 export ALERT_WEBHOOK_URL=https://...    # Slack/Mattermost Incoming Webhook URL (선택)
 export ALERT_MIN_LEVEL=HIGH             # 초기 평가 알림 최소 등급 (LOW|MEDIUM|HIGH|CRITICAL, 기본 HIGH)
 export ALERT_DETAIL=reasons             # 알림 상세도 (minimal|reasons|full, 기본 reasons)
@@ -58,7 +59,7 @@ cargo run --release
 인증 토큰은 헤더의 `alg`에 따라 두 경로로 검증하며, 그 밖의 알고리즘과 `none`은 거부합니다.
 - **HS256 공유 비밀 (`JWT_SECRET`)**: `{ "sub": <uuid>, "role": "MEMBER|ANALYST|ADMIN", "exp": <unix>, "email"?: …, "name"?: … }`.
 - **사내 SSO (`OIDC_ISSUER`)**: Keycloak·AD FS 등 IdP가 서명한 RS256/ES256 토큰을 공개 키(JWKS)로 검증합니다(비밀 공유 불필요).
-- `JWT_SECRET`과 `OIDC_ISSUER` 중 하나는 반드시 있어야 하며, 전환 기간에는 둘 다 설정해 양쪽 토큰을 허용할 수 있습니다.
+- `JWT_SECRET`과 `OIDC_ISSUER` 중 하나는 반드시 있어야 하며, 전환 기간에는 둘 다 설정해 양쪽 토큰을 허용할 수 있습니다. 이 상태로 기동하면 경고 로그가 남습니다. 공유 비밀을 아는 사람은 SSO·MFA를 거치지 않고 관리자 토큰을 만들 수 있으므로(투표만 SSO 토큰 전용), **SSO 전환이 끝나면 `JWT_SECRET`을 비우세요.**
 
 ### 사용자 자동 생성 (`AUTO_PROVISION_USERS=true`)
 검증된 토큰으로 첫 요청이 오면 `sub`를 기준으로 `users` 행을 자동 생성(감사 로그 `PROVISION_USER`)하고, 이후 요청에서 역할 변경 시 즉시 동기화(`SYNC_ROLE`)합니다.
@@ -80,7 +81,7 @@ cargo run --release
 ## API 요약 (`/api/v1`)
 | Method | Path | 권한 | 설명 |
 |---|---|---|---|
-| POST | `/reports` | MEMBER+ | 신고 접수 (`?wait_ms=N`, 최대 10000ms 대기 가능. 기본은 비동기 `PENDING`) |
+| POST | `/reports` | MEMBER+ | 신고 접수 (`?wait_ms=N`, 최대 10000ms 대기 가능. 기본은 비동기 `PENDING`. 동시에 대기하는 요청이 16개를 넘으면 기다리지 않고 바로 `PENDING`. 사용자별 시간당 `REPORTS_PER_HOUR`건 초과 시 `429 TOO_MANY_REQUESTS`) |
 | GET | `/reports`, `/reports/:id` | 본인 / ANALYST+ | 신고 상세 및 최신 평가·신호 조회 (비소유 일반 사용자는 404) |
 | POST | `/reports/:id/messages` | 신고 소유자만 | 대화 원문 메시지 추가 (신고와 동일한 보관기간 적용) |
 | POST | `/reports/:id/reassess` | ANALYST+ | 최신 메시지·규칙·IOC 기준으로 재평가 수행 |
@@ -198,6 +199,8 @@ RELAY_SLACK_URL=https://hooks.slack.com/services/... ./scripts/onprem-test.sh
 ./scripts/onprem-test.sh down
 ```
 - **분석가 콘솔**: `http://localhost:18080/analyst` (`.analyst-tokens` 파일에 생성된 `ANALYST1`, `ANALYST2`, `ANALYST3`, `ADMIN` 토큰 사용)
+- **토큰 재발급**: 토큰이 만료되면 `bash scripts/onprem-token.sh`로 시나리오를 다시 돌리지 않고 새로 발급합니다. 분석가 토큰은 7일(인자로 시간 지정), **관리자 토큰은 1시간**(`ADMIN_HOURS`로 최대 24시간)입니다. 관리자 토큰은 케이스 재오픈·규칙 가중치 변경·감사 로그 조회가 가능하고 파일로 디스크에 남으므로 짧게 둡니다.
+- **시크릿 파일 위치 주의**: `.env`, `.env.onprem`(서명 키), `.analyst-tokens`는 git에서 제외되지만 폴더 동기화(OneDrive, Dropbox 등)에는 포함됩니다. 동기화되지 않는 폴더에서 실행하세요.
 - **Mattermost**: `http://localhost:8065` (`persona-alerts` 채널에서 실시간 경보 확인)
 
 ### 2. 단위·통합 테스트 실행

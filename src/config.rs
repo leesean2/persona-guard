@@ -34,6 +34,9 @@ fn parse_retention_days(raw: &str) -> Result<i64> {
         .context("RETENTION_DAYS must be between 1 and 3650")
 }
 
+/// `REPORTS_PER_HOUR` when unset: far above what one person reports, far below a flood.
+pub const DEFAULT_REPORTS_PER_HOUR: u32 = 30;
+
 #[derive(Debug, Clone)]
 pub struct Config {
     pub database_url: String,
@@ -52,6 +55,8 @@ pub struct Config {
     pub alert_verdict: crate::notify::VerdictAlerts,
     /// Analysts whose votes decide a case (`VERDICT_QUORUM`: odd, 3..=9, default 3).
     pub verdict_quorum: u32,
+    /// Reports one user may file per hour (`REPORTS_PER_HOUR`, 0..=10000, default 30; 0 = off).
+    pub reports_per_hour: u32,
     /// Evaluation workers started in this process. 0 = only enqueue (workers run elsewhere).
     pub eval_workers: usize,
     /// Create `users` rows from SSO tokens on first request (default on).
@@ -166,6 +171,18 @@ impl Config {
             }
             _ => None,
         };
+        // Filing is open to every signed-in employee and each report costs an evaluation, registry
+        // lookups and rows that live for the retention period, so one account (or a stolen token)
+        // must not be able to flood the queue the analysts work from.
+        let reports_per_hour = match std::env::var("REPORTS_PER_HOUR") {
+            Ok(v) if !v.trim().is_empty() => v
+                .trim()
+                .parse::<u32>()
+                .ok()
+                .filter(|n| *n <= 10_000)
+                .context("REPORTS_PER_HOUR must be a number between 0 (no limit) and 10000")?,
+            _ => DEFAULT_REPORTS_PER_HOUR,
+        };
         let retention_days = match std::env::var("RETENTION_DAYS") {
             Ok(v) if !v.trim().is_empty() => parse_retention_days(&v)?,
             _ => 90,
@@ -182,6 +199,7 @@ impl Config {
             alert_detail,
             alert_verdict,
             verdict_quorum,
+            reports_per_hour,
             database_url: std::env::var("DATABASE_URL").context("DATABASE_URL is required")?,
             jwt_secret,
             oidc,

@@ -42,6 +42,8 @@ services:
       ALERT_VERDICT: ${ALERT_VERDICT:-alerted}
       # Quorum of 3 analysts (2 agreeing votes decide) for the scenarios in scripts/onprem-test.sh.
       VERDICT_QUORUM: ${VERDICT_QUORUM:-3}
+      # One scenario run files ~11 reports as the same member; leave room for several runs an hour.
+      REPORTS_PER_HOUR: ${REPORTS_PER_HOUR:-200}
       # Registry (RDAP) lookups for sender, company and link domains. This network has no internet,
       # so they go to the rdap-relay below, the only host the app asks (see src/domaincheck.rs).
       DOMAIN_CHECKS: "true"

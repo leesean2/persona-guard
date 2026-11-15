@@ -45,6 +45,8 @@ pub struct AppState {
     pub alert_verdict: notify::VerdictAlerts,
     /// Analysts whose votes decide a case (`VERDICT_QUORUM`, odd, 3..=9, default 3; see `quorum`).
     pub verdict_quorum: u32,
+    /// Reports one user may file per hour (`REPORTS_PER_HOUR`, default 30; 0 = no limit).
+    pub reports_per_hour: u32,
     pub http: reqwest::Client,
     /// Wakes idle evaluation workers right after a job is enqueued (they also poll).
     pub queue_wake: std::sync::Arc<tokio::sync::Notify>,

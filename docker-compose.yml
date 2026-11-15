@@ -51,6 +51,8 @@ services:
       # Size of the analyst quorum: odd 3..=9 (default 3; below 3 is refused). A case closes when a
       # majority of it agrees (2 of 3), or when all have voted without one.
       VERDICT_QUORUM: ${VERDICT_QUORUM:-3}
+      # Reports one user may file per hour (0 = no limit). Over it: 429 TOO_MANY_REQUESTS.
+      REPORTS_PER_HOUR: ${REPORTS_PER_HOUR:-30}
     # A private CA for the SSO's TLS certificate: mount the PEM and point OIDC_CA_FILE at it.
     # volumes:
     #   - ./corp-ca.pem:/etc/persona-guard/corp-ca.pem:ro

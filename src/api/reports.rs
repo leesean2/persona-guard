@@ -82,8 +82,41 @@ pub struct CreateParams {
 
 const MAX_WAIT_MS: u64 = 10_000;
 
+/// Requests allowed to wait for their evaluation (`?wait_ms`) at the same time. Each waiter
+/// polls the database every 40 ms; past this many a request is answered at once with
+/// `assessment_status: PENDING` (the client polls `GET /reports/:id`) instead of competing with
+/// the analysts' requests for the 10 pooled connections.
+const MAX_CONCURRENT_WAITS: usize = 16;
+static WAITERS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(MAX_CONCURRENT_WAITS);
+
+/// How much of an assessment the caller may see.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum AssessmentView {
+    /// Analysts and admins: every signal with its explanation and evidence.
+    Full,
+    /// The reporter (a member): level, score, recommended actions and each signal as its rule
+    /// code with the fixed label (`notify::rule_label`). No explanation or evidence: those quote
+    /// threat intelligence — a look-alike's evidence names the IOC domain it resembles — and a
+    /// member filing reports with varied domains could otherwise read the IOC list off them.
+    Reporter,
+}
+
+impl AssessmentView {
+    fn for_role(role: Role) -> Self {
+        if role >= Role::Analyst {
+            Self::Full
+        } else {
+            Self::Reporter
+        }
+    }
+}
+
 /// Latest assessment of a report as JSON (`null` before the first one exists).
-async fn latest_assessment_json(pool: &sqlx::PgPool, report_id: Uuid) -> Result<Value, AppError> {
+async fn latest_assessment_json(
+    pool: &sqlx::PgPool,
+    report_id: Uuid,
+    view: AssessmentView,
+) -> Result<Value, AppError> {
     let Some(a) = sqlx::query(
         "SELECT id, score::float8 AS score, level::text AS level, engine_version, created_at
          FROM assessments WHERE report_id = $1 ORDER BY created_at DESC, id LIMIT 1",
@@ -109,13 +142,21 @@ async fn latest_assessment_json(pool: &sqlx::PgPool, report_id: Uuid) -> Result<
     let mut codes = Vec::new();
     for s in &sig_rows {
         let code: String = s.try_get("code")?;
-        signals.push(json!({
-            "rule": code,
-            "category": s.try_get::<String, _>("category")?,
-            "contribution": s.try_get::<f64, _>("contribution")?,
-            "explanation": s.try_get::<String, _>("explanation")?,
-            "evidence": s.try_get::<Value, _>("evidence")?,
-        }));
+        signals.push(match view {
+            AssessmentView::Full => json!({
+                "rule": code,
+                "category": s.try_get::<String, _>("category")?,
+                "contribution": s.try_get::<f64, _>("contribution")?,
+                "explanation": s.try_get::<String, _>("explanation")?,
+                "evidence": s.try_get::<Value, _>("evidence")?,
+            }),
+            AssessmentView::Reporter => json!({
+                "rule": code,
+                "category": s.try_get::<String, _>("category")?,
+                "contribution": s.try_get::<f64, _>("contribution")?,
+                "label": crate::notify::rule_label(&code),
+            }),
+        });
         codes.push(code);
     }
     let actions = recommended_actions(
@@ -150,6 +191,37 @@ pub async fn create(
     let retention_until = Utc::now() + Duration::days(st.retention_days);
 
     let mut tx = st.pool.begin().await?;
+    if st.reports_per_hour > 0 {
+        // Serializes this reporter's concurrent filings, so a burst cannot all pass the count
+        // below before any of them is inserted. Released at commit or rollback.
+        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1::text, 7))")
+            .bind(claims.sub.to_string())
+            .execute(&mut *tx)
+            .await?;
+        let recent: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM reports
+             WHERE reporter_id = $1 AND created_at > now() - interval '1 hour'",
+        )
+        .bind(claims.sub)
+        .fetch_one(&mut *tx)
+        .await?;
+        if recent >= i64::from(st.reports_per_hour) {
+            drop(tx);
+            db::audit(
+                &st.pool,
+                claims.sub,
+                "REPORT_RATE_LIMITED",
+                "report",
+                None,
+                json!({ "last_hour": recent, "limit": st.reports_per_hour }),
+            )
+            .await;
+            return Err(AppError::TooManyRequests(format!(
+                "at most {} reports per hour; try again later",
+                st.reports_per_hour
+            )));
+        }
+    }
     let account_id = db::upsert_account(
         &mut *tx,
         body.platform,
@@ -192,13 +264,15 @@ pub async fn create(
     .await;
 
     let wait = std::time::Duration::from_millis(params.wait_ms.unwrap_or(0).min(MAX_WAIT_MS));
-    let status = if wait.is_zero() {
-        queue::JobStatus::Pending
-    } else {
-        queue::wait_for(&st.pool, job_id, wait).await?
+    let permit = (!wait.is_zero())
+        .then(|| WAITERS.try_acquire().ok())
+        .flatten();
+    let status = match permit {
+        Some(_permit) => queue::wait_for(&st.pool, job_id, wait).await?,
+        None => queue::JobStatus::Pending,
     };
     let assessment = if status == queue::JobStatus::Done {
-        latest_assessment_json(&st.pool, report_id).await?
+        latest_assessment_json(&st.pool, report_id, AssessmentView::for_role(claims.role)).await?
     } else {
         Value::Null
     };
@@ -440,7 +514,8 @@ pub async fn get_one(
         return Err(AppError::NotFound);
     }
 
-    let assessment = latest_assessment_json(&st.pool, id).await?;
+    let assessment =
+        latest_assessment_json(&st.pool, id, AssessmentView::for_role(claims.role)).await?;
     // Reports that predate the queue have an assessment but no job.
     let assessment_status = match queue::latest_status(&st.pool, id).await? {
         Some(s) => s.as_str(),
