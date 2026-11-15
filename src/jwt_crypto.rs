@@ -31,7 +31,12 @@ use jsonwebtoken::errors::{ErrorKind, Result};
 use jsonwebtoken::{Algorithm, AlgorithmFamily, DecodingKey, DecodingKeyKind, EncodingKey};
 use ring::signature::{UnparsedPublicKey, ECDSA_P256_SHA256_FIXED, RSA_PKCS1_2048_8192_SHA256};
 use sha2::Sha256;
-use signature::{Signer, Verifier};
+// The Signer/Verifier traits jsonwebtoken's CryptoProvider is built on, taken from jsonwebtoken's
+// own re-export rather than a direct `signature` dependency: the traits must be the very version
+// jsonwebtoken uses, and a direct dependency let them drift apart (a Dependabot bump of
+// `signature` alone to 3.0 broke the build with "multiple different versions of crate
+// `signature`"). Now the version follows jsonwebtoken and cannot be bumped on its own.
+use jsonwebtoken::signature::{self, Signer, Verifier};
 
 type HmacSha256 = Hmac<Sha256>;
 
