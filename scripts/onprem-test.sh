@@ -254,6 +254,7 @@ api "$ADMIN" GET "/alerts?limit=5" | grep -q '"status": *"DONE"' && pass "alert_
 
 # ---- 3b. final verdict by 3-analyst quorum → second alert ---------------------------------------
 say "시나리오 1b: 분석가 3명 쿼럼 투표(VERDICT_QUORUM=3, 같은 판정 2표로 확정, 1인 1표) → 확정 순간에만 최종 판정 알림"
+# Ids 7777…/8888… belong to the chat bridge (scripts/onprem-mm-bridge.py); keep these distinct.
 ANALYST1=$(jwt 33333333-3333-4333-8333-333333333333 ANALYST 604800)
 ANALYST2=$(jwt 44444444-4444-4444-8444-444444444444 ANALYST 604800)
 ANALYST3=$(jwt 55555555-5555-4555-8555-555555555555 ANALYST 604800)

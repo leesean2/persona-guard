@@ -82,8 +82,34 @@ pub struct CreateParams {
 
 const MAX_WAIT_MS: u64 = 10_000;
 
+/// How much of an assessment the caller may see.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum AssessmentView {
+    /// Analysts and admins: every signal with its explanation and evidence.
+    Full,
+    /// The reporter (a member): level, score, recommended actions and each signal as its rule
+    /// code with the fixed label (`notify::rule_label`). No explanation or evidence: those quote
+    /// threat intelligence — a look-alike's evidence names the IOC domain it resembles — and a
+    /// member filing reports with varied domains could otherwise read the IOC list off them.
+    Reporter,
+}
+
+impl AssessmentView {
+    fn for_role(role: Role) -> Self {
+        if role >= Role::Analyst {
+            Self::Full
+        } else {
+            Self::Reporter
+        }
+    }
+}
+
 /// Latest assessment of a report as JSON (`null` before the first one exists).
-async fn latest_assessment_json(pool: &sqlx::PgPool, report_id: Uuid) -> Result<Value, AppError> {
+async fn latest_assessment_json(
+    pool: &sqlx::PgPool,
+    report_id: Uuid,
+    view: AssessmentView,
+) -> Result<Value, AppError> {
     let Some(a) = sqlx::query(
         "SELECT id, score::float8 AS score, level::text AS level, engine_version, created_at
          FROM assessments WHERE report_id = $1 ORDER BY created_at DESC, id LIMIT 1",
@@ -109,13 +135,21 @@ async fn latest_assessment_json(pool: &sqlx::PgPool, report_id: Uuid) -> Result<
     let mut codes = Vec::new();
     for s in &sig_rows {
         let code: String = s.try_get("code")?;
-        signals.push(json!({
-            "rule": code,
-            "category": s.try_get::<String, _>("category")?,
-            "contribution": s.try_get::<f64, _>("contribution")?,
-            "explanation": s.try_get::<String, _>("explanation")?,
-            "evidence": s.try_get::<Value, _>("evidence")?,
-        }));
+        signals.push(match view {
+            AssessmentView::Full => json!({
+                "rule": code,
+                "category": s.try_get::<String, _>("category")?,
+                "contribution": s.try_get::<f64, _>("contribution")?,
+                "explanation": s.try_get::<String, _>("explanation")?,
+                "evidence": s.try_get::<Value, _>("evidence")?,
+            }),
+            AssessmentView::Reporter => json!({
+                "rule": code,
+                "category": s.try_get::<String, _>("category")?,
+                "contribution": s.try_get::<f64, _>("contribution")?,
+                "label": crate::notify::rule_label(&code),
+            }),
+        });
         codes.push(code);
     }
     let actions = recommended_actions(
@@ -198,7 +232,7 @@ pub async fn create(
         queue::wait_for(&st.pool, job_id, wait).await?
     };
     let assessment = if status == queue::JobStatus::Done {
-        latest_assessment_json(&st.pool, report_id).await?
+        latest_assessment_json(&st.pool, report_id, AssessmentView::for_role(claims.role)).await?
     } else {
         Value::Null
     };
@@ -440,7 +474,8 @@ pub async fn get_one(
         return Err(AppError::NotFound);
     }
 
-    let assessment = latest_assessment_json(&st.pool, id).await?;
+    let assessment =
+        latest_assessment_json(&st.pool, id, AssessmentView::for_role(claims.role)).await?;
     // Reports that predate the queue have an assessment but no job.
     let assessment_status = match queue::latest_status(&st.pool, id).await? {
         Some(s) => s.as_str(),

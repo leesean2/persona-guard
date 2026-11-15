@@ -8,3 +8,8 @@
 /_to_delete/
 __pycache__/
 *.pyc
+# work files (snapshots, patches, bundles) never belong in the repo
+*.tgz
+*.tar.gz
+*.patch
+*.bundle

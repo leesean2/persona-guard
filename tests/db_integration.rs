@@ -812,6 +812,80 @@ async fn deactivated_users_are_blocked_and_role_follows_the_token(pool: PgPool) 
     assert_eq!(code, StatusCode::FORBIDDEN);
 }
 
+/// A reporter learns how their report was rated and which rules fired, not the threat intel
+/// behind them: a look-alike's evidence and explanation name the IOC domain it resembles, and a
+/// member filing reports with varied domains could read the IOC list off them.
+#[sqlx::test(migrations = "./migrations")]
+async fn reporters_see_rule_labels_but_never_the_ioc_behind_a_signal(pool: PgPool) {
+    let (st, app) = setup(pool).await;
+    let analyst = bearer(Uuid::new_v4(), Role::Analyst);
+    let (code, b) = call(
+        &app,
+        Method::POST,
+        "/iocs",
+        &analyst,
+        Some(
+            json!({ "type": "DOMAIN", "value": "secret-threat-intel.com", "source": "intel",
+                     "confidence": 90 }),
+        ),
+    )
+    .await;
+    assert!(code.is_success(), "{code} {b}");
+
+    let member = Uuid::new_v4();
+    let mut body = report_body("@probe", "1e1e1e1e1e1e1e1e");
+    body["urls"] = json!(["https://secret-threat-1ntel.com/x"]);
+    let (report, _) = create_report_with(&app, &st, member, body).await;
+    while queue::run_one(&st).await.unwrap() {}
+
+    let (code, own) = call(
+        &app,
+        Method::GET,
+        &format!("/reports/{report}"),
+        &bearer(member, Role::Member),
+        None,
+    )
+    .await;
+    assert_eq!(code, StatusCode::OK, "{own}");
+    let signals = own["assessment"]["signals"].as_array().unwrap();
+    let ioc = signals
+        .iter()
+        .find(|s| s["rule"] == "IOC_DOMAIN_LOOKALIKE")
+        .expect("the reporter is told which rules fired");
+    assert!(
+        ioc["label"].as_str().is_some_and(|l| !l.is_empty()),
+        "{ioc}"
+    );
+    assert!(
+        signals
+            .iter()
+            .all(|s| s.get("evidence").is_none() && s.get("explanation").is_none()),
+        "{own}"
+    );
+    assert!(
+        !own.to_string().contains("secret-threat-intel"),
+        "the IOC value never reaches a member: {own}"
+    );
+    assert!(
+        !own["assessment"]["level"].is_null()
+            && own["assessment"]["recommended_actions"].is_array()
+    );
+
+    // Analysts see everything, the IOC included.
+    let (_, full) = call(
+        &app,
+        Method::GET,
+        &format!("/reports/{report}"),
+        &analyst,
+        None,
+    )
+    .await;
+    assert!(
+        full.to_string().contains("secret-threat-intel.com"),
+        "{full}"
+    );
+}
+
 #[sqlx::test(migrations = "./migrations")]
 async fn other_members_cannot_see_a_report_and_ioc_forces_critical(pool: PgPool) {
     let (st, app) = setup(pool).await;
