@@ -13,3 +13,9 @@ __pycache__/
 *.tar.gz
 *.patch
 *.bundle
+# Terraform (infra/): state and real variable files hold secrets
+/infra/.terraform/
+/infra/*.tfstate
+/infra/*.tfstate.*
+/infra/terraform.tfvars
+/infra/*.auto.tfvars
