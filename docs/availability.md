@@ -9,8 +9,8 @@ Solid Cloud 배포(VM 6대, 계정 할당량 CPU 8 / RAM 16 GB / 디스크 120 G
 |---|---|---|---|
 | 앱 (app-01, app-02) | **있음** (HAProxy 뒤 2대) | 무중단. 상태 확인이 4초(2초 × 2회) 안에 제외, 그 사이 요청은 1초 안에 다른 노드로 재전송 | 자동 |
 | edge-01 (HAProxy, relay) | 없음 | **외부 접속 전체 중단** | 재부팅 시 약 50초 자동 복구. VM 손실 시 재생성 |
-| db-01 (PostgreSQL primary) | 대기 서버만 (db-02 스트리밍 복제) | **서비스 중단** (앱 `/ready` 실패) | db-02 **수동** 승격 + 앱 DB 주소 변경 |
-| db-02 (standby) | - | 서비스 영향 없음 | 재부팅 후 복제 자동 재연결 |
+| DB primary (현재 db-02) | 대기 서버만 (현재 db-01이 스트리밍 복제) | **서비스 중단** (앱 `/ready` 실패) | db-02 **수동** 승격 + 앱 DB 주소 변경 |
+| DB standby (현재 db-01) | - | 서비스 영향 없음 | 재부팅 후 복제 자동 재연결 |
 | ops-01 (Prometheus, Grafana) | 없음 | 모니터링만 중단 | 재부팅 시 자동 복구 |
 | VR (CloudStack 가상 라우터, 네트워크마다 1대) | 없음 (`Redundant router: false`) | 해당 네트워크 전체 중단 | CloudStack이 재시작. 우리가 제어할 수 없음 |
 
@@ -34,6 +34,8 @@ Solid Cloud 배포(VM 6대, 계정 할당량 CPU 8 / RAM 16 GB / 디스크 120 G
 | 재부팅 후 자동 복구 시간 (app-02 / ops-01 / db-02) | 51초 / 50초 / 49초. 두 번째 NIC, nftables, `ip_forward=0`, 컨테이너 모두 복구 |
 | db-02 재부팅 후 복제 | 자동으로 `streaming` 재연결, 신고 건수 primary와 일치 |
 | HAProxy 설정 재적용(reload) 중 요청 | 40/40 성공 |
+| **DB 장애 전환 훈련** (db-01 정지 → db-02 승격 → 앱 전환) | 서비스 중단 34.7초(명령 실수로 약 20초 추가, 절차대로면 15초 안팎). 데이터 손실 없음(5건 → 승격 후 쓰기 포함 6건) |
+| db-01을 새 primary(db-02)의 대기 서버로 재구성 | 무중단, 복제 `streaming` 복원 |
 | 앱 이미지 무중단 교체(한 대씩) 중 요청 | 43/43 성공 |
 
 ## 4. 장애 대응 절차
@@ -78,7 +80,27 @@ ssh -J ubuntu@10.0.1.104 ubuntu@172.16.2.11 "sudo docker start persona-guard"   
          --env-file /etc/persona-guard/app.env "$img" && sleep 10 && curl -s 127.0.0.1:8080/ready'
    done
    ```
-4. **이후:** db-02가 primary이고 대기 서버가 없는 상태입니다. db-01을 db-02의 대기 서버로 다시 만드는 작업(데이터 삭제 후 `pg_basebackup`)은 별도로 계획해서 진행합니다. 지금 userdata는 db-01을 primary로 가정하므로 그대로 재생성하면 안 됩니다.
+4. **대기 서버 다시 만들기 (무중단):** 옛 primary(db-01)의 데이터는 장애 시점에 멈춘 사본이라 지우고 새 primary에서 복제해 받습니다.
+   ```bash
+   # 새 primary(db-02): 옛 primary가 복제 접속할 수 있게 허용 (이 저장소로 만든 VM은 이미 두 IP 모두 허용)
+   ssh -J ubuntu@10.0.1.104,ubuntu@172.16.2.20 ubuntu@172.16.3.11 \
+     "sudo grep -q 172.16.3.10/32 /srv/pgdata/pg_hba.conf || echo 'host replication replicator 172.16.3.10/32 scram-sha-256' | sudo tee -a /srv/pgdata/pg_hba.conf; \
+      sudo docker exec postgres psql -U persona -d persona_guard -tAc 'select pg_reload_conf()'"
+   # 옛 primary(db-01): 데이터 삭제 -> pg_basebackup -> standby로 기동
+   ssh -J ubuntu@10.0.1.104,ubuntu@172.16.2.20 ubuntu@172.16.3.10 'set -e
+     RP=$(sudo grep -oP "PASSWORD '"'"'\K[^'"'"']+" /srv/pg-init/10-replication.sh)
+     sudo docker rm -f postgres; sudo find /srv/pgdata -mindepth 1 -delete
+     sudo docker run --rm --network host --user 70:70 -e PGPASSWORD="$RP" -v /srv/pgdata:/var/lib/postgresql/data \
+       postgres:16-alpine pg_basebackup -h 172.16.3.11 -U replicator -D /var/lib/postgresql/data -R -X stream
+     sudo docker run -d --name postgres --restart unless-stopped --network host --shm-size 256m \
+       -v /srv/pgdata:/var/lib/postgresql/data postgres:16-alpine \
+       -c shared_buffers=512MB -c effective_cache_size=1GB -c wal_keep_size=1GB -c max_wal_senders=5'
+   ```
+   새 primary에서 `select client_addr, state from pg_stat_replication`이 `172.16.3.10|streaming`이면 끝입니다.
+5. **재배포 설정 맞추기:** `manual.tfvars`에 `db_primary = "db-02"`를 넣고 다시 렌더링합니다. 그래야 VM을 다시 만들 때 앱이 db-02를 쓰고, db-01은 db-02의 대기 서버로 만들어집니다.
+
+> **2026-11-19 이후 현재 역할:** 위 훈련으로 **db-02(172.16.3.11)가 primary, db-01(172.16.3.10)이 standby**입니다.
+> 반대 방향 장애가 나면 같은 절차에서 두 IP와 노드 이름을 바꿔 적용합니다.
 
 ### 4.4 VR 다운
 
