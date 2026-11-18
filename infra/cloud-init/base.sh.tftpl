@@ -73,6 +73,21 @@ done
 ip -o -4 addr show | grep -q " ${second_ip}/" || { echo "second NIC never came up" >&2; exit 1; }
 %{ endif ~}
 
+# --- Docker: host networking only. Without its own bridge and iptables rules Docker cannot
+# bypass the nftables input chain below or turn on IP forwarding. Written before the package is
+# installed: the package starts dockerd at once, and a dockerd started with the defaults turns
+# net.ipv4.ip_forward on (a later restart with ip-forward=false does not turn it back off).
+install -d -m 755 /etc/docker
+cat > /etc/docker/daemon.json <<'EOF'
+{
+  "bridge": "none",
+  "iptables": false,
+  "ip-forward": false,
+  "log-driver": "json-file",
+  "log-opts": { "max-size": "10m", "max-file": "3" }
+}
+EOF
+
 # --- Host firewall: allow only the ports this role serves, from the hosts that need them.
 # The networks' VRs do not filter traffic inside a network, so this is the per-VM boundary.
 retry apt-get update
@@ -99,18 +114,10 @@ EOF
 systemctl enable --now nftables
 nft -f /etc/nftables.conf
 
-# --- Docker: host networking only. Without its own bridge and iptables rules Docker cannot
-# bypass the nftables input chain above or turn on IP forwarding.
-cat > /etc/docker/daemon.json <<'EOF'
-{
-  "bridge": "none",
-  "iptables": false,
-  "ip-forward": false,
-  "log-driver": "json-file",
-  "log-opts": { "max-size": "10m", "max-file": "3" }
-}
-EOF
-systemctl restart docker
+# Belt and braces: whatever ran before, this VM must not route between its networks.
+sysctl -w net.ipv4.ip_forward=0
+[ "$(sysctl -n net.ipv4.ip_forward)" = 0 ] || { echo "ip_forward still on" >&2; exit 1; }
+
 
 %{ if ghcr_token != "" ~}
 retry sh -c "echo '${ghcr_token}' | docker login ghcr.io -u '${ghcr_user}' --password-stdin"
