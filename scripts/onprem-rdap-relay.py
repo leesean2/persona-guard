@@ -291,4 +291,5 @@ class Handler(BaseHTTPRequestHandler):
 
 
 print(f"rdap relay up; fixtures: {sorted(FIXTURES) or '-'}", flush=True)
-ThreadingHTTPServer(("0.0.0.0", 8080), Handler).serve_forever()
+# PORT lets several relays share one host network (infra/: rdap-relay 8081, alert-relay 8082).
+ThreadingHTTPServer(("0.0.0.0", int(os.environ.get("PORT", "8080"))), Handler).serve_forever()

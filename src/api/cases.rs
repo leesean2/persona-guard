@@ -131,6 +131,8 @@ pub async fn list(
                     "my_note": r.try_get::<Option<String>, _>("my_note")?,
                     "my_signal_feedback": r.try_get::<Value, _>("my_feedback")?,
                     "tally": votes_tally,
+                    // Only analysts vote and reopen; the analyst screen hides both for admins.
+                    "can_review": claims.role.is_reviewer(),
                 },
             }))
         })
@@ -289,6 +291,7 @@ pub async fn get_one(
             "my_signal_feedback": c.try_get::<Value, _>("my_feedback")?,
             "tally": votes_tally,
             "ballots": ballots,
+            "can_review": claims.role.is_reviewer(),
         },
         "events": events,
     })))
@@ -331,7 +334,7 @@ const MAX_REOPEN_REASON: usize = 1000;
 
 /// `PATCH /cases/:id` — start review, reopen, assign or unassign.
 /// Closing is only possible through `POST /cases/:id/verdict`, so a closed case always has a label.
-/// Reopening a closed case is an admin action and needs a `reason`.
+/// Reopening a closed case is an analyst action (admins do not review cases) and needs a `reason`.
 pub async fn patch(
     State(st): State<AppState>,
     Auth(claims): Auth,
@@ -382,12 +385,12 @@ pub async fn patch(
 
     let set_assignee = body.assigned_to.is_some();
     let assignee = body.assigned_to.flatten();
-    // Reopening a closed case is an admin action: it drops the confirmed verdict and its
+    // Reopening a closed case is an analyst action: it drops the confirmed verdict and its
     // per-signal feedback and starts a new voting round (earlier rounds stay in `case_votes`).
     let reopening = new_status.is_some() && old_status == "CLOSED";
     let reason = body.reason.as_deref().map(str::trim).unwrap_or("");
     if reopening {
-        claims.role.require(Role::Admin)?;
+        claims.role.require_reviewer()?;
         if reason.contains('\0') {
             return Err(AppError::bad_request("reason contains invalid characters"));
         }
@@ -565,7 +568,8 @@ const MAX_SIGNAL_FEEDBACK: usize = 32;
 /// of the quorum agrees (or the whole quorum has voted without one: UNDETERMINED / `NO_MAJORITY`).
 /// A vote is final: an analyst votes once per round, so everyone in a round judged the case as it
 /// was when they voted and nobody adjusts their vote to the others'. Closed cases refuse further
-/// votes until an admin reopens them (`PATCH /cases/:id`), which starts a new round.
+/// votes until an analyst reopens them (`PATCH /cases/:id`), which starts a new round.
+/// Admins do not vote: case review is the analysts' job (see `Role::require_reviewer`).
 ///
 /// One person, one vote. `case_votes` allows one vote per user id, so two more rules keep a user
 /// id from standing for more or less than one independent person:
@@ -581,7 +585,7 @@ pub async fn verdict(
     Path(id): Path<Uuid>,
     Json(body): Json<VerdictBody>,
 ) -> Result<Json<Value>, AppError> {
-    claims.role.require(Role::Analyst)?;
+    claims.role.require_reviewer()?;
     if st.oidc.is_some() && source != TokenSource::Sso {
         return Err(AppError::denied(
             "votes need a company SSO token: a shared-secret token does not identify one person",
@@ -626,7 +630,7 @@ pub async fn verdict(
     }
     if was_closed {
         return Err(AppError::conflict(
-            "case is already closed; an admin can reopen it for re-review",
+            "case is already closed; an analyst can reopen it for re-review",
         ));
     }
     if body.round.is_some_and(|r| r != round) {
@@ -753,8 +757,8 @@ pub async fn verdict(
                 "CASE_VOTE",
                 "case",
                 Some(id),
-                // No verdict here: admins read the audit log and may vote too, so writing it
-                // would let them see open votes. The vote itself is kept in `case_votes` (and
+                // No verdict here: the audit log is readable while the case is still open, so
+                // writing it would let its readers see open votes. The vote itself is kept in `case_votes` (and
                 // shown as `ballots` once the case closes); the round's CASE_VERDICT entry
                 // records the decision.
                 json!({

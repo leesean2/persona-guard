@@ -1742,26 +1742,26 @@ async fn labels_signal_feedback_review_sampling_stats_and_export(pool: PgPool) {
             .unwrap();
     assert_eq!(audited, 2);
 
-    // Reopening a closed case requires an admin, drops the label and the feedback that came with
-    // it, and starts a new voting round.
+    // Reopening a closed case is an analyst's call (admins do not review cases); it drops the
+    // label and the feedback that came with it, and starts a new voting round.
     let (code, _) = call(
         &app,
         Method::PATCH,
         &format!("/cases/{risky_case}"),
-        &analyst,
-        Some(json!({ "status": "IN_REVIEW" })),
+        &admin,
+        Some(json!({ "status": "IN_REVIEW", "reason": "라벨 재확인 요청" })),
     )
     .await;
     assert_eq!(
         code,
         StatusCode::FORBIDDEN,
-        "only an admin may reopen a closed case"
+        "an admin may not reopen a closed case"
     );
     let (code, b) = call(
         &app,
         Method::PATCH,
         &format!("/cases/{risky_case}"),
-        &admin,
+        &analyst,
         Some(json!({ "status": "IN_REVIEW", "reason": "라벨 재확인 요청" })),
     )
     .await;

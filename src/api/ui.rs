@@ -15,6 +15,29 @@ use axum::{
 
 use crate::AppState;
 
+const INDEX_HTML: &str = include_str!("../../static/analyst/index.html");
+const APP_JS: &str = include_str!("../../static/analyst/app.js");
+const APP_CSS: &str = include_str!("../../static/analyst/app.css");
+
+/// Fingerprint of the three screen files built into this binary, sent on every response as
+/// `X-UI-Version`. The screen keeps the token in memory only, so analysts tend to leave a tab
+/// open across deployments; the page compares this header with the one it first saw and asks for
+/// a reload when they differ, instead of running old screen code against a new API.
+pub fn ui_version() -> &'static str {
+    static V: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    V.get_or_init(|| {
+        // FNV-1a: stable across builds and Rust versions (unlike `DefaultHasher`).
+        let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+        for part in [INDEX_HTML, APP_JS, APP_CSS] {
+            for b in part.bytes().chain(std::iter::once(0)) {
+                h ^= u64::from(b);
+                h = h.wrapping_mul(0x0100_0000_01b3);
+            }
+        }
+        format!("{h:016x}")
+    })
+}
+
 const CSP: &str = "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; \
                    base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
 
@@ -43,29 +66,25 @@ pub fn routes() -> Router<AppState> {
     Router::new()
         .route(
             "/analyst",
-            get(|| async {
-                asset(
-                    "text/html; charset=utf-8",
-                    include_str!("../../static/analyst/index.html"),
-                )
-            }),
+            get(|| async { asset("text/html; charset=utf-8", INDEX_HTML) }),
         )
         .route(
             "/analyst/app.js",
-            get(|| async {
-                asset(
-                    "text/javascript; charset=utf-8",
-                    include_str!("../../static/analyst/app.js"),
-                )
-            }),
+            get(|| async { asset("text/javascript; charset=utf-8", APP_JS) }),
         )
         .route(
             "/analyst/app.css",
-            get(|| async {
-                asset(
-                    "text/css; charset=utf-8",
-                    include_str!("../../static/analyst/app.css"),
-                )
-            }),
+            get(|| async { asset("text/css; charset=utf-8", APP_CSS) }),
         )
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn ui_version_is_a_stable_hex_fingerprint() {
+        let v = super::ui_version();
+        assert_eq!(v.len(), 16);
+        assert!(v.chars().all(|c| c.is_ascii_hexdigit()));
+        assert_eq!(v, super::ui_version());
+    }
 }

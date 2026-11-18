@@ -1,0 +1,56 @@
+# Monitoring: Prometheus (15 days) + Grafana. Reach Grafana through the edge jump host:
+#   ssh -J ubuntu@<public ip> -L 3000:${ops_app_ip}:3000 ubuntu@${ops_app_ip}
+install -d -m 755 /etc/prometheus /etc/grafana-provisioning/datasources
+install -d -m 755 -o 65534 -g 65534 /srv/prometheus
+install -d -m 755 -o 472 -g 0 /srv/grafana
+
+cat > /etc/prometheus/prometheus.yml <<'EOF'
+global:
+  scrape_interval: 15s
+scrape_configs:
+  - job_name: node
+    static_configs:
+      - targets:
+%{ for t in node_targets ~}
+          - ${t}:9100
+%{ endfor ~}
+  - job_name: postgres
+    static_configs:
+      - targets:
+%{ for t in pg_targets ~}
+          - ${t}:9187
+%{ endfor ~}
+EOF
+
+cat > /etc/grafana-provisioning/datasources/prometheus.yml <<'EOF'
+apiVersion: 1
+datasources:
+  - name: Prometheus
+    type: prometheus
+    url: http://127.0.0.1:9090
+    isDefault: true
+EOF
+
+install -d -m 700 /etc/persona-guard
+cat > /etc/persona-guard/grafana.env <<'EOF'
+GF_SECURITY_ADMIN_PASSWORD=${grafana_password}
+GF_USERS_ALLOW_SIGN_UP=false
+GF_ANALYTICS_REPORTING_ENABLED=false
+EOF
+chmod 600 /etc/persona-guard/grafana.env
+
+retry docker pull prom/prometheus:v2.54.1
+retry docker pull grafana/grafana-oss:11.2.0
+docker run -d --name prometheus --restart unless-stopped --network host \
+  -v /etc/prometheus:/etc/prometheus:ro -v /srv/prometheus:/prometheus \
+  prom/prometheus:v2.54.1 --config.file=/etc/prometheus/prometheus.yml \
+  --storage.tsdb.path=/prometheus --storage.tsdb.retention.time=15d \
+  --storage.tsdb.retention.size=8GB --web.listen-address=127.0.0.1:9090
+
+docker run -d --name grafana --restart unless-stopped --network host \
+  --env-file /etc/persona-guard/grafana.env \
+  -v /srv/grafana:/var/lib/grafana \
+  -v /etc/grafana-provisioning/datasources:/etc/grafana/provisioning/datasources:ro \
+  grafana/grafana-oss:11.2.0
+
+echo "ops bootstrap done"
