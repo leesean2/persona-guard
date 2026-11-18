@@ -20,36 +20,63 @@ net.ipv4.ip_unprivileged_port_start = 443
 EOF
 sysctl --system
 
+retry() { # retry <command...>: transient network errors must not abort the whole bootstrap
+  for _ in $(seq 1 30); do "$@" && return 0; sleep 10; done
+  return 1
+}
+
 %{ if second_ip != "" ~}
 # --- Second NIC: Terraform attaches it (cloudstack_nic) right after the VM is created.
 # Static address, no gateway or DNS from it, so the default route stays on the first NIC.
+# A script + systemd unit + udev rule, not a one-off: the NIC is configured whenever it appears
+# (hot-plug now, every boot, or a NIC that Terraform re-created with a new MAC address).
+cat > /usr/local/sbin/pg-second-nic <<'EOF'
+#!/bin/bash
+set -euo pipefail
+addr=${second_ip}/24
 primary=$(ip -o route show default | awk '{print $5}' | head -1)
-extra=""
-for _ in $(seq 1 120); do
-  extra=$(ls /sys/class/net | grep -vE "^(lo|$primary|docker.*)$" | head -1 || true)
-  [ -n "$extra" ] && break
+[ -n "$primary" ] || exit 0
+extra=$(ls /sys/class/net | grep -vE "^(lo|$primary|docker.*)$" | head -1 || true)
+[ -n "$extra" ] || exit 0
+mac=$(cat /sys/class/net/$extra/address)
+conf=/etc/netplan/60-pg-second-nic.yaml
+new=$(printf 'network:\n  version: 2\n  ethernets:\n    pg-second:\n      match:\n        macaddress: "%s"\n      dhcp4: false\n      addresses: [%s]\n' "$mac" "$addr")
+if [ "$(cat $conf 2>/dev/null)" != "$new" ]; then
+  umask 077
+  printf '%s\n' "$new" > $conf
+  netplan apply
+fi
+EOF
+chmod 755 /usr/local/sbin/pg-second-nic
+cat > /etc/systemd/system/pg-second-nic.service <<'EOF'
+[Unit]
+Description=Configure persona-guard second NIC
+After=network-online.target
+Wants=network-online.target
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/pg-second-nic
+[Install]
+WantedBy=multi-user.target
+EOF
+cat > /etc/udev/rules.d/90-pg-second-nic.rules <<'EOF'
+ACTION=="add", SUBSYSTEM=="net", KERNEL!="lo", KERNEL!="docker*", RUN+="/usr/bin/systemctl --no-block restart pg-second-nic.service"
+EOF
+udevadm control --reload
+systemctl daemon-reload
+systemctl enable pg-second-nic.service
+for _ in $(seq 1 120); do   # up to 10 min for Terraform to attach the NIC
+  /usr/local/sbin/pg-second-nic
+  ip -o -4 addr show | grep -q " ${second_ip}/" && break
   sleep 5
 done
-[ -n "$extra" ] || { echo "second NIC never appeared" >&2; exit 1; }
-mac=$(cat /sys/class/net/$extra/address)
-cat > /etc/netplan/60-pg-second-nic.yaml <<EOF
-network:
-  version: 2
-  ethernets:
-    pg-second:
-      match:
-        macaddress: "$mac"
-      dhcp4: false
-      addresses: [${second_ip}/24]
-EOF
-chmod 600 /etc/netplan/60-pg-second-nic.yaml
-netplan apply
+ip -o -4 addr show | grep -q " ${second_ip}/" || { echo "second NIC never came up" >&2; exit 1; }
 %{ endif ~}
 
 # --- Host firewall: allow only the ports this role serves, from the hosts that need them.
 # The networks' VRs do not filter traffic inside a network, so this is the per-VM boundary.
-apt-get update
-DEBIAN_FRONTEND=noninteractive apt-get install -y nftables docker.io
+retry apt-get update
+DEBIAN_FRONTEND=noninteractive retry apt-get install -y nftables docker.io
 cat > /etc/nftables.conf <<'EOF'
 #!/usr/sbin/nft -f
 flush ruleset
@@ -86,9 +113,10 @@ EOF
 systemctl restart docker
 
 %{ if ghcr_token != "" ~}
-echo '${ghcr_token}' | docker login ghcr.io -u '${ghcr_user}' --password-stdin
+retry sh -c "echo '${ghcr_token}' | docker login ghcr.io -u '${ghcr_user}' --password-stdin"
 %{ endif ~}
 
+retry docker pull quay.io/prometheus/node-exporter:v1.8.2
 docker run -d --name node-exporter --restart unless-stopped --network host --pid host \
   -v /:/host:ro,rslave quay.io/prometheus/node-exporter:v1.8.2 --path.rootfs=/host
 

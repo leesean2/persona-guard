@@ -39,6 +39,8 @@ GF_ANALYTICS_REPORTING_ENABLED=false
 EOF
 chmod 600 /etc/persona-guard/grafana.env
 
+retry docker pull prom/prometheus:v2.54.1
+retry docker pull grafana/grafana-oss:11.2.0
 docker run -d --name prometheus --restart unless-stopped --network host \
   -v /etc/prometheus:/etc/prometheus:ro -v /srv/prometheus:/prometheus \
   prom/prometheus:v2.54.1 --config.file=/etc/prometheus/prometheus.yml \

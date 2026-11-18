@@ -35,6 +35,8 @@ backend app
 %{ endfor ~}
 EOF
 
+retry docker pull haproxy:3.0-alpine
+retry docker pull ${relay_image}
 docker run -d --name haproxy --restart unless-stopped --network host \
   -v /etc/haproxy:/usr/local/etc/haproxy:ro haproxy:3.0-alpine
 

@@ -3,6 +3,8 @@
 # template's 20 GB root disks use the whole 120 GiB storage limit, so there is no data volume.
 install -d -m 700 -o 70 -g 70 /srv/pgdata   # uid 70 = postgres in the alpine image
 install -d -m 700 /etc/persona-guard
+retry docker pull postgres:16-alpine
+retry docker pull quay.io/prometheuscommunity/postgres-exporter:v0.15.0
 PGARGS="-c shared_buffers=512MB -c effective_cache_size=1GB -c wal_keep_size=1GB -c max_wal_senders=5"
 
 %{ if primary ~}

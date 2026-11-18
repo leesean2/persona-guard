@@ -16,6 +16,7 @@ ALERT_DETAIL=${alert_detail}
 EOF
 chmod 600 /etc/persona-guard/app.env
 
+retry docker pull ${image}
 wait_tcp ${db_host} 5432
 
 # --stop-timeout 30: the app drains for up to 25 s on SIGTERM (same as docker-compose.yml).
