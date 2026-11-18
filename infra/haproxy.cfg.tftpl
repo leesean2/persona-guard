@@ -6,7 +6,9 @@ defaults
   mode http
   log global
   option httplog
-  timeout connect 5s
+  # The app nodes are on the same network: a connect that takes over 1 s means the node is gone
+  # (a VM that is rebooting drops packets instead of refusing them), so give up and redispatch.
+  timeout connect 1s
   timeout client 60s
   timeout server 60s
   # A refused connection (node stopping, before the health check marks it down) is retried on
