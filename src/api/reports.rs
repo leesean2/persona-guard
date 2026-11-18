@@ -13,8 +13,11 @@ use crate::{
     auth::Auth,
     cluster,
     db::{self, NewReport},
-    detection::{DomainChecks, Engine, Evaluation, IocSet, RuleContext},
-    domain::{check_text_bounds, extract_urls, normalize_handle, CreateReport, RiskLevel, Role},
+    detection::{ContextMessage, DomainChecks, Engine, Evaluation, IocSet, RuleContext},
+    domain::{
+        extract_urls, normalize_handle, CreateReport, NewMessage, RiskLevel, Role,
+        MAX_MESSAGES_PER_REPORT,
+    },
     domaincheck,
     error::AppError,
     queue, replay,
@@ -57,6 +60,15 @@ fn run_engine(
     image_seen: bool,
     domain_checks: &DomainChecks,
 ) -> Evaluation {
+    // The conversation sent with the body (only the preview evaluates a body directly).
+    let messages = &body
+        .messages
+        .iter()
+        .map(|m| ContextMessage {
+            inbound: m.direction == "INBOUND",
+            body: m.body.trim().to_string(),
+        })
+        .collect::<Vec<_>>();
     engine.evaluate(&RuleContext {
         now: Utc::now(),
         contact_at: body.first_contact_at,
@@ -67,8 +79,7 @@ fn run_engine(
         urls,
         iocs,
         image_hash_seen_elsewhere: image_seen,
-        // A new report has no stored conversation yet; reassess fills these in.
-        messages: &[],
+        messages,
         template_reuse_accounts: 0,
         domain_checks,
     })
@@ -248,6 +259,9 @@ pub async fn create(
         },
     )
     .await?;
+    for m in &body.messages {
+        insert_message(&mut *tx, report_id, m, retention_until).await?;
+    }
     let case_id = db::insert_case(&mut *tx, report_id).await?;
     let job_id = queue::enqueue(&mut *tx, report_id).await?;
     tx.commit().await?;
@@ -259,7 +273,7 @@ pub async fn create(
         "CREATE_REPORT",
         "report",
         Some(report_id),
-        json!({ "job_id": job_id, "urls": urls.len() }),
+        json!({ "job_id": job_id, "urls": urls.len(), "messages": body.messages.len() }),
     )
     .await;
 
@@ -326,14 +340,31 @@ pub async fn preview(
     Ok(Json(AssessmentOut::from_eval(None, &eval)))
 }
 
-#[derive(Deserialize)]
-pub struct AddMessage {
-    direction: String,
-    body: String,
-    sent_at: Option<chrono::DateTime<Utc>>,
+/// Stores one message of a report's conversation (the caller has checked the owner and the cap).
+/// Returns the message id and the urls found in it.
+async fn insert_message(
+    e: impl sqlx::PgExecutor<'_>,
+    report_id: Uuid,
+    m: &NewMessage,
+    retention_until: chrono::DateTime<Utc>,
+) -> Result<(Uuid, Vec<String>), AppError> {
+    let urls = extract_urls(&m.body);
+    let id: Uuid = sqlx::query_scalar(
+        "INSERT INTO report_messages
+           (report_id, sent_at, direction, body, extracted_urls, retention_until, simhash)
+         VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING id",
+    )
+    .bind(report_id)
+    .bind(m.sent_at)
+    .bind(&m.direction)
+    .bind(m.body.trim())
+    .bind(&urls)
+    .bind(retention_until)
+    .bind(text::simhash(&m.body))
+    .fetch_one(e)
+    .await?;
+    Ok((id, urls))
 }
-
-const MAX_MESSAGES_PER_REPORT: i64 = 200;
 
 /// `POST /reports/:id/messages` — the reporter may attach raw message text (optional, sensitive).
 /// Kept on the same retention clock as the report; non-owners get 404, analysts included.
@@ -341,15 +372,9 @@ pub async fn add_message(
     State(st): State<AppState>,
     Auth(claims): Auth,
     Path(id): Path<Uuid>,
-    Json(body): Json<AddMessage>,
+    Json(mut body): Json<NewMessage>,
 ) -> Result<(StatusCode, Json<Value>), AppError> {
-    let direction = body.direction.to_uppercase();
-    if direction != "INBOUND" && direction != "OUTBOUND" {
-        return Err(AppError::bad_request(
-            "direction must be INBOUND or OUTBOUND",
-        ));
-    }
-    check_text_bounds(&body.body, "body", 1, 10_000)?;
+    body.normalize()?;
 
     let mut tx = st.pool.begin().await?;
     // Lock the report row so concurrent posts cannot slip past the per-report cap.
@@ -367,26 +392,18 @@ pub async fn add_message(
             .bind(id)
             .fetch_one(&mut *tx)
             .await?;
-    if existing >= MAX_MESSAGES_PER_REPORT {
+    if existing >= MAX_MESSAGES_PER_REPORT as i64 {
         return Err(AppError::bad_request(
             "message limit reached for this report",
         ));
     }
 
-    let urls = extract_urls(&body.body);
-    let message_id: Uuid = sqlx::query_scalar(
-        "INSERT INTO report_messages
-           (report_id, sent_at, direction, body, extracted_urls, retention_until, simhash)
-         VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING id",
+    let (message_id, urls) = insert_message(
+        &mut *tx,
+        id,
+        &body,
+        Utc::now() + Duration::days(st.retention_days),
     )
-    .bind(id)
-    .bind(body.sent_at)
-    .bind(&direction)
-    .bind(body.body.trim())
-    .bind(&urls)
-    .bind(Utc::now() + Duration::days(st.retention_days))
-    .bind(text::simhash(&body.body))
-    .fetch_one(&mut *tx)
     .await?;
     tx.commit().await?;
     // A new inbound template may link this account to others; the assessment itself only

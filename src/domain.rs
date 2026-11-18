@@ -184,6 +184,41 @@ pub struct CreateReport {
     pub urls: Vec<String>,
     #[serde(default)]
     pub snapshot: SnapshotInput,
+    /// The conversation, filed together with the report (in order). Stored like
+    /// `POST /reports/:id/messages`, but before the first evaluation, so that evaluation already
+    /// sees it (a member cannot ask for a reassessment).
+    #[serde(default)]
+    pub messages: Vec<NewMessage>,
+}
+
+/// Most messages one report may hold (the report form and `POST /reports/:id/messages` alike).
+pub const MAX_MESSAGES_PER_REPORT: usize = 200;
+
+/// One message of the reported conversation.
+#[derive(Debug, Clone, Deserialize)]
+pub struct NewMessage {
+    /// `INBOUND` (from the contact, the default) or `OUTBOUND` (from the reporter).
+    #[serde(default = "inbound")]
+    pub direction: String,
+    pub body: String,
+    pub sent_at: Option<DateTime<Utc>>,
+}
+
+fn inbound() -> String {
+    "INBOUND".to_string()
+}
+
+impl NewMessage {
+    /// Checks the fields and upper-cases the direction.
+    pub fn normalize(&mut self) -> Result<(), AppError> {
+        self.direction = self.direction.trim().to_uppercase();
+        if self.direction != "INBOUND" && self.direction != "OUTBOUND" {
+            return Err(AppError::bad_request(
+                "direction must be INBOUND or OUTBOUND",
+            ));
+        }
+        check_text_bounds(&self.body, "body", 1, 10_000)
+    }
 }
 
 /// Validates a bounded text field: rejects NUL bytes, checks character count (with an O(1) byte
@@ -310,6 +345,14 @@ impl CreateReport {
     /// `EMAIL` contact the sender domain defaults to the domain of the handle.
     pub fn normalize(&mut self) -> Result<(), AppError> {
         self.validate()?;
+        if self.messages.len() > MAX_MESSAGES_PER_REPORT {
+            return Err(AppError::bad_request(format!(
+                "at most {MAX_MESSAGES_PER_REPORT} messages"
+            )));
+        }
+        for m in &mut self.messages {
+            m.normalize()?;
+        }
         self.profile_url = self
             .profile_url
             .take()
@@ -353,10 +396,13 @@ impl CreateReport {
         Ok(())
     }
 
-    /// Explicit urls plus any http(s) urls mentioned in the summary, de-duplicated.
+    /// Explicit urls plus any http(s) urls in the summary and the messages, de-duplicated.
     pub fn all_urls(&self) -> Vec<String> {
         let mut urls = self.urls.clone();
         urls.extend(extract_urls(&self.summary));
+        for m in &self.messages {
+            urls.extend(extract_urls(&m.body));
+        }
         urls.sort();
         urls.dedup();
         urls
