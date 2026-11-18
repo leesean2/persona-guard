@@ -38,7 +38,8 @@ Solid Cloud 배포(VM 6대, 계정 할당량 CPU 8 / RAM 16 GB / 디스크 120 G
 
 ## 4. 장애 대응 절차
 
-아래 SSH는 VPN 연결 상태에서 사용자 PC 기준입니다(`ssh ubuntu@10.0.1.104` = edge-01, 나머지는 edge를 경유).
+아래 명령은 VPN 연결 상태의 bash 기준입니다(Git Bash, WSL 등. `ssh ubuntu@10.0.1.104` = edge-01, 나머지는 edge를 경유).
+Windows PowerShell 5.1은 따옴표가 섞인 인자를 ssh에 넘길 때 깨뜨리므로 4.3의 여러 줄 명령은 bash에서 실행하세요.
 
 ### 4.1 앱 노드 한 대 다운
 
