@@ -55,6 +55,10 @@ ssh -J ubuntu@<공인IP>,ubuntu@172.16.2.20 ubuntu@172.16.3.10 `
 
 각 VM의 부트스트랩 로그: `sudo tail /var/log/pg-bootstrap.log` (마지막 줄 `... bootstrap done`).
 
+## 장애 대응
+
+edge-01 재생성 후 포트포워딩 재연결, db-02 수동 승격 등은 [docs/availability.md](../../docs/availability.md)를 따릅니다.
+
 ## 나중에 API 키가 생기면
 
 `infra/`의 Terraform으로 넘어갈 때는 같은 이름·IP로 이미 있는 자원을 `terraform import`로 가져오면 됩니다.

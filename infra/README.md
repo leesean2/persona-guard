@@ -68,6 +68,9 @@ ssh ubuntu@<public_ip> 'sudo tail -n 20 /var/log/pg-bootstrap.log'
 
 ## 가용성 테스트
 
+이중화 범위, 단일 장애점(edge-01, db-01, VR), 실제 측정값, 장애별 대응 절차는 [docs/availability.md](../docs/availability.md)에 정리되어 있습니다.
+
+
 - **앱 페일오버:** `ssh -J ubuntu@<public_ip> ubuntu@172.16.2.11 'sudo docker stop persona-guard'`를 실행하면, HAProxy가 4초(2초 × 2회) 안에 app-02로만 보냅니다.
 - **DB 장애 대응:** 승격은 수동입니다.
   1. db-02에서 `sudo docker exec -u postgres postgres pg_ctl promote -D /var/lib/postgresql/data`를 실행합니다.
