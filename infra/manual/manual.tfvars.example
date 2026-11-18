@@ -1,0 +1,7 @@
+# Copy to manual.tfvars (git-ignored) and fill in. Keep this folder outside OneDrive.
+public_ip         = "10.0.1.x"                  # pg-dmz source NAT IP from the console
+ssh_public_key    = "ssh-ed25519 AAAA... you@pc"
+image_tag         = "<merge commit SHA on main>"
+ghcr_token        = ""                          # only if the GHCR packages are private
+slack_webhook_url = ""                          # https://hooks.slack.com/services/...
+alert_detail      = "reasons"
