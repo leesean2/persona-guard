@@ -25,6 +25,9 @@
   ];
   const STATUS = { NEW: "접수됨", IN_REVIEW: "검토 중", CLOSED: "검토 완료" };
   const MAX_MESSAGES = 200, MAX_URLS = 20, MAX_MESSAGE_CHARS = 10000;
+  // The server accepts a report body up to 2 MiB (MAX_REPORT_BODY_BYTES); check it here first.
+  const MAX_BODY_BYTES = 2 * 1024 * 1024;
+  const TOO_LONG = "대화가 너무 깁니다. 신고 한 건은 약 2MB(한글 약 60만 자)까지 보낼 수 있습니다. 중요한 부분만 남겨 주세요.";
   const OUTBOUND = /^\s*(나|me)\s*[:：]\s*/i;
 
   let token = "";
@@ -49,6 +52,7 @@
     const m = (body && body.error && body.error.message) || "";
     if (status === 401) return "토큰이 잘못되었거나 만료되었습니다. 다시 입력하세요.";
     if (status === 403) return "이 토큰으로는 신고할 수 없습니다.";
+    if (status === 413) return TOO_LONG;
     if (status === 429) return "1시간에 접수할 수 있는 신고 수를 넘었습니다. 잠시 뒤 다시 시도하세요.";
     if (/profile_url/.test(m)) return "상대 프로필 주소는 http:// 또는 https://로 시작해야 합니다.";
     if (/sender_email_domain/.test(m)) return "보낸 이메일 주소의 형식이 올바르지 않습니다.";
@@ -77,7 +81,7 @@
     for (const [v, t] of TYPES) {
       $("types").append(el("label", { class: "check" }, el("input", { type: "checkbox", value: v }), " " + t));
     }
-    $("first_contact").max = new Date().toISOString().slice(0, 10);
+    $("first_contact").max = localDay(new Date());
   }
   function messages() {
     return $("messages").value.split(/\r?\n/).filter((l) => l.trim()).map((l) => {
@@ -89,6 +93,18 @@
     const n = messages().length;
     $("msg-count").textContent = "메시지 " + n + "개 (최대 " + MAX_MESSAGES + "개)";
     $("msg-count").classList.toggle("over", n > MAX_MESSAGES);
+  }
+  // YYYY-MM-DD of the reporter's own calendar (toISOString would give the UTC date, which in
+  // Korea is still yesterday until 09:00).
+  function localDay(d) {
+    const p = (n) => String(n).padStart(2, "0");
+    return d.getFullYear() + "-" + p(d.getMonth() + 1) + "-" + p(d.getDate());
+  }
+  // The picked day at local noon, but never later than now (today, before noon).
+  function contactAt(day) {
+    if (!day) return null;
+    const t = new Date(day + "T12:00:00"), now = new Date();
+    return (t > now ? now : t).toISOString();
   }
   const trimmed = (id) => $(id).value.trim();
   const opt = (id) => trimmed(id) || null;
@@ -105,14 +121,14 @@
     if (urls.some((u) => !/^https?:\/\//i.test(u))) throw new Error("링크는 http:// 또는 https://로 시작해야 합니다.");
     const platform = $("platform").value;
     const day = $("first_contact").value;
+    if (day && day > localDay(new Date())) { $("first_contact").focus(); throw new Error("처음 연락 받은 날은 오늘이나 그 이전이어야 합니다."); }
     const companyDomain = opt("company_domain");
     return {
       platform,
       handle,
       profile_url: opt("profile_url"),
       channel: $("channel").value || platform,
-      // noon local time: the day the reporter picked, whatever their time zone
-      first_contact_at: day ? new Date(day + "T12:00:00").toISOString() : null,
+      first_contact_at: contactAt(day),
       summary,
       request_types: [...$("types").querySelectorAll("input:checked")].map((c) => c.value),
       attachments_received: $("attachments").checked,
@@ -133,9 +149,11 @@
     ev.preventDefault();
     let body;
     try { body = build(); } catch (e) { say(e.message, "err"); return; }
+    const json = JSON.stringify(body);
+    if (new TextEncoder().encode(json).length > MAX_BODY_BYTES) { say(TOO_LONG, "err"); return; }
     const btn = $("submit"); btn.disabled = true; btn.textContent = "접수 중…";
     try {
-      const r = await api("/reports", { method: "POST", body: JSON.stringify(body) });
+      const r = await api("/reports", { method: "POST", body: json });
       $("report").reset(); countMessages();
       $("report").hidden = true;
       $("done-id").textContent = String(r.report_id || "").slice(0, 8);
@@ -207,6 +225,8 @@
   $("report").addEventListener("submit", submit);
   $("report").addEventListener("reset", () => setTimeout(countMessages, 0));
   $("messages").addEventListener("input", countMessages);
+  // a tab left open past midnight still offers the new day
+  $("first_contact").addEventListener("focus", () => { $("first_contact").max = localDay(new Date()); });
   $("again").addEventListener("click", () => { $("done").hidden = true; $("report").hidden = false; $("handle").focus(); });
   $("mine-reload").addEventListener("click", loadMine);
 })();

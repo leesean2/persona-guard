@@ -422,17 +422,21 @@ async fn api_responses_carry_security_headers_and_enforce_body_limits() {
     assert_eq!(h[header::REFERRER_POLICY], "no-referrer");
     assert_eq!(h[header::CACHE_CONTROL], "no-store");
 
-    let oversized = format!(
-        r#"{{"platform":"LINKEDIN","handle":"h","channel":"LINKEDIN","summary":"{}"}}"#,
-        "x".repeat(600 * 1024)
-    );
-    let res = app()
-        .oneshot(post_json(
-            "/api/v1/reports",
-            Some(bearer(Role::Member)),
-            &oversized,
-        ))
-        .await
-        .unwrap();
-    assert_eq!(res.status(), StatusCode::PAYLOAD_TOO_LARGE);
+    // The API default is 512 KiB; filing a report allows 2 MiB (it may carry the conversation).
+    let body = |kib: usize| {
+        format!(
+            r#"{{"platform":"LINKEDIN","handle":"h","channel":"LINKEDIN","summary":"{}"}}"#,
+            "x".repeat(kib * 1024)
+        )
+    };
+    for (path, kib) in [
+        ("/api/v1/assessments/preview", 600),
+        ("/api/v1/reports", 2100),
+    ] {
+        let res = app()
+            .oneshot(post_json(path, Some(bearer(Role::Member)), &body(kib)))
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::PAYLOAD_TOO_LARGE, "{path}");
+    }
 }
