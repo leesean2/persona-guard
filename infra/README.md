@@ -73,6 +73,40 @@ ssh ubuntu@<public_ip> 'sudo tail -n 20 /var/log/pg-bootstrap.log'
   1. db-02에서 `sudo docker exec -u postgres postgres pg_ctl promote -D /var/lib/postgresql/data`를 실행합니다.
   2. 앱의 `DATABASE_URL` 호스트를 172.16.3.11로 바꿉니다.
 
+## 로컬 리허설 (Docker Desktop)
+
+Solid Cloud에 올리기 전에 같은 구성을 Docker로 띄워 볼 수 있습니다. 망 3개, IP, NIC 배치가 클라우드와 같습니다. HAProxy 설정과 DB 복제 초기화 스크립트는 클라우드와 같은 템플릿(`haproxy.cfg.tftpl`, `pg-replication-init.sh.tftpl`)에서 만들어집니다.
+
+```bash
+cd infra/local
+terraform init
+terraform apply          # 앱 이미지를 저장소 Dockerfile로 빌드 (처음 한 번 5~10분)
+curl -k https://localhost:8443/ready
+```
+
+- **Slack 알림:** `slack_webhook_url`을 비워 두면 가짜 수신기가 알림을 받습니다. `docker logs pgl-fake-slack`으로 확인합니다.
+- **페일오버 시연:** `docker stop pgl-app1-persona-guard`
+- **DB 승격:** `docker exec -u postgres pgl-db2-postgres pg_ctl promote -D /var/lib/postgresql/data`
+- **정리:** `terraform destroy`
+
+이 리허설로 확인되지 않는 것은 CloudStack 쪽 동작뿐입니다. VR egress, 포트 포워딩, NIC 핫플러그, cloud-init 실행은 Solid Cloud에서만 확인할 수 있습니다.
+
+### 2026-11-18 로컬 검증 결과
+
+| 항목 | 결과 |
+|---|---|
+| `terraform apply` | 26개 자원 생성 |
+| `destroy` 후 다시 `apply` | 재현됨 |
+| HTTPS → HAProxy → app → PostgreSQL | `/ready` 정상 |
+| 신고 접수 → 평가 | CRITICAL, alert-relay를 거쳐 Slack(가짜 수신기)에 알림 도착 |
+| primary → standby 스트리밍 복제 | 정상 |
+| standby 승격 후 앱 재연결 | 정상 |
+| app-01 정지 중 요청 60건 | 60건 모두 성공 (`retries` + `redispatch` 적용 전에는 2건 실패) |
+| 렌더링한 nftables 규칙 13개 (허용·차단) | 13개 모두 통과 |
+| 이중 NIC VM의 망 간 전달 | 차단됨 |
+| 두 번째 NIC 스크립트 | 추가, 재실행, 교체(새 MAC) 모두 정상 |
+| systemd 유닛, udev 규칙 문법 | 통과 |
+
 ## 한계 (리포트에 적을 것)
 
 - **비밀 값 평문 저장:** DB 비밀번호, `JWT_SECRET`, Slack URL, GHCR 토큰이 Terraform state와 VM user data에 평문으로 남습니다. state는 git과 동기화 폴더 밖에 두세요.

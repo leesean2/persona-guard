@@ -17,11 +17,7 @@ chmod 600 /etc/persona-guard/db.env
 
 install -d -m 755 /srv/pg-init
 cat > /srv/pg-init/10-replication.sh <<'EOF'
-#!/bin/sh
-set -e
-psql -v ON_ERROR_STOP=1 --username "$POSTGRES_USER" --dbname "$POSTGRES_DB" \
-  -c "CREATE ROLE replicator WITH REPLICATION LOGIN PASSWORD '${replication_password}'"
-echo "host replication replicator ${standby_ip}/32 scram-sha-256" >> "$PGDATA/pg_hba.conf"
+${replication_init}
 EOF
 chmod 755 /srv/pg-init/10-replication.sh
 

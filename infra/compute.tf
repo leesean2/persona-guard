@@ -49,7 +49,7 @@ locals {
       })),
       templatefile("${path.module}/cloud-init/edge.sh.tftpl", {
         public_ip         = cloudstack_network.tier["dmz"].source_nat_ip_address
-        app_ips           = local.ip.app_app
+        haproxy_cfg       = trimsuffix(templatefile("${path.module}/haproxy.cfg.tftpl", { app_ips = local.ip.app_app }), "\n")
         relay_image       = local.relay_image
         slack_enabled     = local.slack_enabled
         slack_webhook_url = var.slack_webhook_url
@@ -83,6 +83,10 @@ locals {
         standby_ip           = local.ip.db2
         db_password          = random_password.db.result
         replication_password = random_password.replication.result
+        replication_init = trimsuffix(templatefile("${path.module}/pg-replication-init.sh.tftpl", {
+          replication_password = random_password.replication.result
+          standby_ip           = local.ip.db2
+        }), "\n")
       }),
     ]))]
     ops = base64encode(join("\n", [
