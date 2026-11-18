@@ -1,4 +1,4 @@
-//! The analyst screen: three static files served by the app itself (no external requests, nothing
+//! The analyst screen and the members' report form: static files served by the app itself (no external requests, nothing
 //! to install). The pages carry no data; everything comes from the JSON API with the analyst's own
 //! bearer token, so the API's role checks are the only gate and the screen adds no new access.
 //!
@@ -18,6 +18,12 @@ use crate::AppState;
 const INDEX_HTML: &str = include_str!("../../static/analyst/index.html");
 const APP_JS: &str = include_str!("../../static/analyst/app.js");
 const APP_CSS: &str = include_str!("../../static/analyst/app.css");
+
+// The report form (`/report`): files a report with the member's own token and lists their
+// reports with the review status only (no score or signals; the analysts make the call).
+const REPORT_HTML: &str = include_str!("../../static/report/index.html");
+const REPORT_JS: &str = include_str!("../../static/report/app.js");
+const REPORT_CSS: &str = include_str!("../../static/report/app.css");
 
 /// Fingerprint of the three screen files built into this binary, sent on every response as
 /// `X-UI-Version`. The screen keeps the token in memory only, so analysts tend to leave a tab
@@ -75,6 +81,18 @@ pub fn routes() -> Router<AppState> {
         .route(
             "/analyst/app.css",
             get(|| async { asset("text/css; charset=utf-8", APP_CSS) }),
+        )
+        .route(
+            "/report",
+            get(|| async { asset("text/html; charset=utf-8", REPORT_HTML) }),
+        )
+        .route(
+            "/report/app.js",
+            get(|| async { asset("text/javascript; charset=utf-8", REPORT_JS) }),
+        )
+        .route(
+            "/report/app.css",
+            get(|| async { asset("text/css; charset=utf-8", REPORT_CSS) }),
         )
 }
 

@@ -24,6 +24,7 @@ src/oidc.rs                사내 SSO(OIDC/JWKS) RS256·ES256 토큰 검증 및 
 src/provision.rs           SSO 사용자 자동 생성 및 역할 동기화
 src/retention.rs           보관기간 만료 원문·스냅샷·전송 완료 알림 자동 파기(1시간 주기)
 src/api/                   REST API (reports · cases · rules · iocs · clusters · jobs · alerts · stats · labels · audit · ui)
+static/report/             구성원 신고 양식 (/report)
 static/analyst/            분석가 웹 화면 (/analyst — 실시간 자동 갱신, 쿼럼 투표, 신호별 정오 피드백)
 scripts/                   온프레미스 시뮬레이션(onprem-test.sh, RDAP·알림 중계, Mattermost 브리지) 및 개발 스크립트(dev.sh)
 tests/                     단위·스모크(api_smoke)·시퀀스 말뭉치(sequence_corpus)·DB 통합(db_integration, alert_delivery, oidc_flow)
@@ -81,15 +82,15 @@ cargo run --release
 ## API 요약 (`/api/v1`)
 | Method | Path | 권한 | 설명 |
 |---|---|---|---|
-| POST | `/reports` | MEMBER+ | 신고 접수 (`?wait_ms=N`, 최대 10000ms 대기 가능. 기본은 비동기 `PENDING`. 동시에 대기하는 요청이 16개를 넘으면 기다리지 않고 바로 `PENDING`. 사용자별 시간당 `REPORTS_PER_HOUR`건 초과 시 `429 TOO_MANY_REQUESTS`) |
+| POST | `/reports` | MEMBER+ | 신고 접수 (`?wait_ms=N`, 최대 10000ms 대기 가능. 기본은 비동기 `PENDING`. 동시에 대기하는 요청이 16개를 넘으면 기다리지 않고 바로 `PENDING`. 사용자별 시간당 `REPORTS_PER_HOUR`건 초과 시 `429 TOO_MANY_REQUESTS`). 대화 원문을 `messages`(`[{"direction":"INBOUND"|"OUTBOUND","body":…,"sent_at"?:…}]`, 최대 200개)로 함께 보내면 첫 평가부터 대화 순서 규칙에 반영 |
 | GET | `/reports`, `/reports/:id` | 본인 / ANALYST+ | 신고 상세 및 최신 평가·신호 조회 (비소유 일반 사용자는 404) |
 | POST | `/reports/:id/messages` | 신고 소유자만 | 대화 원문 메시지 추가 (신고와 동일한 보관기간 적용) |
 | POST | `/reports/:id/reassess` | ANALYST+ | 최신 메시지·규칙·IOC 기준으로 재평가 수행 |
 | POST | `/assessments/preview` | ANALYST+ | 저장 없이 규칙 엔진 드라이런 평가 |
 | GET | `/cases`, `/cases/:id` | ANALYST+ | 케이스 목록(심각도순, 투표 현황 `votes` 포함) 및 타임라인 조회 |
-| PATCH | `/cases/:id` | ANALYST+ | 상태(`NEW`/`IN_REVIEW`)·담당자 변경 (**닫힌 케이스 재오픈은 `ADMIN` 전용**) |
+| PATCH | `/cases/:id` | ANALYST+ | 상태(`NEW`/`IN_REVIEW`)·담당자 변경 (**닫힌 케이스 재오픈은 사유와 함께 `ANALYST`만**, 관리자는 불가) |
 | POST | `/cases/:id/comments` | ANALYST+ | 케이스 코멘트 작성 |
-| POST | `/cases/:id/verdict` | ANALYST+ | 판정 투표 (`TRUE_POSITIVE`/`FALSE_POSITIVE`/`UNDETERMINED` + `signal_feedback`). 같은 판정이 과반에 이르면 케이스 종료. 투표는 1인 1회이며 재투표·닫힌 케이스·지난 라운드(`round` 불일치)는 `409 CONFLICT` |
+| POST | `/cases/:id/verdict` | ANALYST만 | 판정 투표 (`TRUE_POSITIVE`/`FALSE_POSITIVE`/`UNDETERMINED` + `signal_feedback`). 같은 판정이 과반에 이르면 케이스 종료. 투표는 1인 1회이며 재투표·닫힌 케이스·지난 라운드(`round` 불일치)는 `409 CONFLICT` |
 | POST | `/cases/review-sample` | ANALYST+ | 미탐률 추정용 `LOW`/`MEDIUM` 무작위 검토 표본 추출 |
 | GET, PUT | `/rules`, `/rules/:code` | ANALYST+ / ADMIN | 탐지 규칙 조회 및 가중치·활성 여부·파라미터 수정(버전 증가) |
 | POST | `/rules/simulate` | ANALYST+ | 규칙 변경안을 과거 신고에 가상 적용해 등급 전이 및 정밀도·재현율 비교 |
@@ -101,8 +102,16 @@ cargo run --release
 | GET, POST | `/alerts`, `/alerts/:id/retry` | ADMIN | 웹훅 알림 전달 내역(`ASSESSMENT`/`VERDICT`) 조회 및 재전송 |
 | GET | `/audit-logs` | ADMIN | 감사 로그 조회 |
 | GET | `/analyst` | 없음 | 분석가 정적 웹 콘솔 (데이터는 Bearer 토큰으로 API 호출 시에만 로드) |
+| GET | `/report` | 없음 | 구성원용 신고 양식 (신고자 토큰으로 `POST /reports`를 호출. 내 신고의 처리 상태만 보여 주고 점수·근거는 보여 주지 않음) |
 
 ---
+
+## 신고 양식 (`/report`)
+구성원이 의심 접촉을 직접 신고하는 화면입니다. 분석가 화면과 같은 방식(외부 의존성 없는 정적 페이지, `textContent` 전용 렌더링, 엄격한 CSP, 토큰은 탭 메모리에만)으로 앱이 직접 제공합니다.
+- **입력:** 상대 계정·플랫폼·프로필 주소, 요청 유형(체크), 파일 수신 여부, 대화를 옮겨 간 곳, 처음 연락 받은 날, 받은 메시지, 링크, 상대가 밝힌 회사·직함·이메일·회사 도메인, 상황 설명(필수), 이미 한 조치.
+- **받은 메시지:** 받은 순서대로 한 줄에 하나씩 붙여 넣습니다. `나:`로 시작하는 줄은 내가 보낸 메시지(`OUTBOUND`)로 저장합니다. 메시지는 신고와 같은 요청(`messages`)으로 함께 저장되므로, 분석가가 재평가하지 않아도 첫 평가부터 "친밀감 형성 → 채널 이동 → 파일/링크 요청" 같은 순서 규칙이 대화를 봅니다.
+- **결과 화면:** 접수 번호와 행동 안내(링크·파일을 열지 말 것)만 보여 주고, 위험 점수와 탐지 근거는 보여 주지 않습니다. 판단은 분석가 쿼럼이 하고, 높은 등급은 알림 채널로 바로 전달됩니다. `내 신고`에는 처리 상태(접수됨·검토 중·검토 완료)만 나옵니다.
+- **로그인:** 시연·온프렘 테스트에서는 신고자 토큰을 직접 입력합니다. 운영에서는 회사 SSO(OIDC)로 받은 토큰을 쓰는 것을 전제로 하며, 이 화면 자체에 SSO 로그인 흐름은 아직 없습니다.
 
 ## 분석가 웹 콘솔 (`/analyst`) 및 쿼럼 투표 (`VERDICT_QUORUM`)
 
@@ -120,7 +129,7 @@ cargo run --release
 - **비공개 투표**: 케이스가 열려 있는 동안에는 투표 수(`cast`)와 본인의 판정만 보입니다. 득표 현황(`votes.tally`)은 `null`이고 타임라인의 `VOTE` 이벤트에도 판정 내용이 없어, 뒤에 투표하는 분석가가 앞선 판정을 따라갈 수 없습니다. 확정 후에 득표 현황이 공개됩니다.
 - **3방향 불일치 처리 (`NO_MAJORITY`)**: 쿼럼 인원이 **모두 투표했는데도** 세 판정(`정탐` 1 · `오탐` 1 · `판단 불가` 1)이 갈려 과반이 없으면 자동으로 **`UNDETERMINED` (`판단 불가`, `verdict_basis = 'NO_MAJORITY'`)** 로 확정됩니다.
 - **신호별 피드백 병합**: 개별 신호에 대한 `CORRECT`/`WRONG` 피드백도 확정 시점에 규칙별 다수결로 합산하여 저장합니다(동률은 제외).
-- **닫힌 케이스 잠금과 사유가 있는 관리자 재오픈**: 이미 `CLOSED`된 케이스에 추가 투표를 보내면 `409 CONFLICT`로 거부됩니다. 재검토가 필요하면 **`ADMIN`** 권한으로 **재검토 사유(5~1000자, 필수)** 를 적어 화면의 **재검토를 위해 다시 열기** 버튼(또는 `PATCH /api/v1/cases/:id` `{"status":"IN_REVIEW","reason":"..."}`)을 호출합니다. 사유가 없으면 `400`입니다. 다시 열면 `review_round`가 1 증가하며 `0/quorum`부터 새 투표 라운드가 시작되고, 사유는 타임라인(`REOPEN` 이벤트)·감사 로그·`case_rounds`(라운드별 판정·재오픈 기록, 마이그레이션 0013)에 남습니다. 이전 라운드 투표는 감사 이력으로 보존됩니다. 화면이 보낸 `round`가 현재 라운드와 다르면(다시 열리기 전 화면에서 보낸 투표) `409 CONFLICT`로 거부합니다.
+- **닫힌 케이스 잠금과 사유가 있는 분석가 재오픈**: 이미 `CLOSED`된 케이스에 추가 투표를 보내면 `409 CONFLICT`로 거부됩니다. 재검토가 필요하면 **분석가(`ANALYST`)** 가 **재검토 사유(5~1000자, 필수)** 를 적어 화면의 **재검토를 위해 다시 열기** 버튼(또는 `PATCH /api/v1/cases/:id` `{"status":"IN_REVIEW","reason":"..."}`)을 호출합니다. 사유가 없으면 `400`입니다. 다시 열면 `review_round`가 1 증가하며 `0/quorum`부터 새 투표 라운드가 시작되고, 사유는 타임라인(`REOPEN` 이벤트)·감사 로그·`case_rounds`(라운드별 판정·재오픈 기록, 마이그레이션 0013)에 남습니다. 이전 라운드 투표는 감사 이력으로 보존됩니다. 화면이 보낸 `round`가 현재 라운드와 다르면(다시 열리기 전 화면에서 보낸 투표) `409 CONFLICT`로 거부합니다.
 - **확정 후 판정 비교**: 닫힌 케이스의 `GET /cases/:id`는 `votes.ballots`로 분석가별 판정·메모·신호 판단을 나란히 보여 줍니다(열려 있는 동안에는 `null`). 판정이 갈린 케이스에서 근거가 어디서 달랐는지 비교하는 용도입니다.
 
 ---
@@ -199,7 +208,7 @@ RELAY_SLACK_URL=https://hooks.slack.com/services/... ./scripts/onprem-test.sh
 ./scripts/onprem-test.sh down
 ```
 - **분석가 콘솔**: `http://localhost:18080/analyst` (`.analyst-tokens` 파일에 생성된 `ANALYST1`, `ANALYST2`, `ANALYST3`, `ADMIN` 토큰 사용)
-- **토큰 재발급**: 토큰이 만료되면 `bash scripts/onprem-token.sh`로 시나리오를 다시 돌리지 않고 새로 발급합니다. 분석가 토큰은 7일(인자로 시간 지정), **관리자 토큰은 1시간**(`ADMIN_HOURS`로 최대 24시간)입니다. 관리자 토큰은 케이스 재오픈·규칙 가중치 변경·감사 로그 조회가 가능하고 파일로 디스크에 남으므로 짧게 둡니다.
+- **토큰 재발급**: 토큰이 만료되면 `bash scripts/onprem-token.sh`로 시나리오를 다시 돌리지 않고 새로 발급합니다. 분석가 토큰은 7일(인자로 시간 지정), **관리자 토큰은 1시간**(`ADMIN_HOURS`로 최대 24시간)입니다. 관리자 토큰은 규칙 가중치 변경·감사 로그 조회가 가능하고 파일로 디스크에 남으므로 짧게 둡니다.
 - **시크릿 파일 위치 주의**: `.env`, `.env.onprem`(서명 키), `.analyst-tokens`는 git에서 제외되지만 폴더 동기화(OneDrive, Dropbox 등)에는 포함됩니다. 동기화되지 않는 폴더에서 실행하세요.
 - **Mattermost**: `http://localhost:8065` (`persona-alerts` 채널에서 실시간 경보 확인)
 

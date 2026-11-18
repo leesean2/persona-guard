@@ -2078,3 +2078,61 @@ async fn call_request_types_are_stored_and_scored(pool: PgPool) {
             .unwrap();
     assert!(stored.contains(&"SCREEN_SHARE".to_string()), "{stored:?}");
 }
+
+/// The report form files the conversation together with the report: the messages are stored
+/// before the first evaluation, so that evaluation (by the queue worker) already sees them,
+/// without the reassessment that only an analyst may ask for.
+#[sqlx::test(migrations = "./migrations")]
+async fn messages_filed_with_the_report_reach_the_first_assessment(pool: PgPool) {
+    let (st, app) = setup(pool).await;
+    let member = bearer(Uuid::new_v4(), Role::Member);
+    let mut body = report_body("@form-recruiter", "cccc2222cccc2222");
+    body["messages"] = json!([
+        { "body": "I came across your profile, impressed" },
+        { "body": "let's continue on telegram" },
+        { "direction": "outbound", "body": "ok" },
+        { "body": "please git clone https://bit.ly/3form and run it" }
+    ]);
+    let (status, created) = call(&app, Method::POST, "/reports", &member, Some(body)).await;
+    assert_eq!(status, StatusCode::CREATED, "{created}");
+    let id: Uuid = created["report_id"].as_str().unwrap().parse().unwrap();
+    while queue::run_one(&st).await.unwrap() {}
+
+    let stored: Vec<(String, String)> = sqlx::query_as(
+        "SELECT direction, body FROM report_messages WHERE report_id = $1 ORDER BY seq",
+    )
+    .bind(id)
+    .fetch_all(&st.pool)
+    .await
+    .unwrap();
+    assert_eq!(stored.len(), 4);
+    assert_eq!(stored[2], ("OUTBOUND".to_string(), "ok".to_string()));
+
+    let analyst = bearer(Uuid::new_v4(), Role::Analyst);
+    let (status, report) = call(&app, Method::GET, &format!("/reports/{id}"), &analyst, None).await;
+    assert_eq!(status, StatusCode::OK);
+    let rules: Vec<&str> = report["assessment"]["signals"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s["rule"].as_str().unwrap())
+        .collect();
+    assert!(rules.contains(&"SEQ_GROOMING_TO_PAYLOAD"), "{rules:?}");
+
+    // Invalid messages reject the whole report; nothing is stored.
+    for bad in [
+        json!([{ "direction": "SIDEWAYS", "body": "x" }]),
+        json!([{ "body": "   " }]),
+        Value::Array(vec![json!({ "body": "x" }); 201]),
+    ] {
+        let mut body = report_body("@form-bad", "dddd3333dddd3333");
+        body["messages"] = bad;
+        let (status, _) = call(&app, Method::POST, "/reports", &member, Some(body)).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+    }
+    let reports: i64 = sqlx::query_scalar("SELECT count(*) FROM reports")
+        .fetch_one(&st.pool)
+        .await
+        .unwrap();
+    assert_eq!(reports, 1);
+}

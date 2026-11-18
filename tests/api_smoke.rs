@@ -348,6 +348,9 @@ async fn the_analyst_screen_is_static_locked_down_and_carries_no_data() {
         ("/analyst", "text/html"),
         ("/analyst/app.js", "text/javascript"),
         ("/analyst/app.css", "text/css"),
+        ("/report", "text/html"),
+        ("/report/app.js", "text/javascript"),
+        ("/report/app.css", "text/css"),
     ] {
         let res = app().oneshot(get(path, None)).await.unwrap();
         assert_eq!(res.status(), StatusCode::OK, "{path}");
@@ -373,31 +376,40 @@ async fn the_analyst_screen_is_static_locked_down_and_carries_no_data() {
 }
 
 #[test]
-fn the_analyst_screen_never_builds_markup_from_report_text() {
+fn the_screens_never_build_markup_from_report_text() {
     // Report fields (handles, summaries, URLs) are attacker-controlled; the page may only use
     // textContent. No inline script/handlers, no HTML sinks, no storage of the token.
-    let js = include_str!("../static/analyst/app.js");
-    let html = include_str!("../static/analyst/index.html");
-    for bad in [
-        "innerHTML",
-        "outerHTML",
-        "insertAdjacentHTML",
-        "document.write",
-        "eval(",
-        "localStorage",
-        "sessionStorage",
-        "document.cookie",
+    for (js, html) in [
+        (
+            include_str!("../static/analyst/app.js"),
+            include_str!("../static/analyst/index.html"),
+        ),
+        (
+            include_str!("../static/report/app.js"),
+            include_str!("../static/report/index.html"),
+        ),
     ] {
-        assert!(!js.contains(bad), "app.js uses {bad}");
+        for bad in [
+            "innerHTML",
+            "outerHTML",
+            "insertAdjacentHTML",
+            "document.write",
+            "eval(",
+            "localStorage",
+            "sessionStorage",
+            "document.cookie",
+        ] {
+            assert!(!js.contains(bad), "app.js uses {bad}");
+        }
+        assert!(
+            !html.contains("<script>") && !html.contains(" onclick="),
+            "no inline script"
+        );
+        assert!(
+            !html.contains("style=") && !html.contains("<style"),
+            "no inline style"
+        );
     }
-    assert!(
-        !html.contains("<script>") && !html.contains(" onclick="),
-        "no inline script"
-    );
-    assert!(
-        !html.contains("style=") && !html.contains("<style"),
-        "no inline style"
-    );
 }
 
 #[tokio::test]
