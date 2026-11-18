@@ -513,7 +513,7 @@ pub async fn get_one(
     let row = sqlx::query(
         "SELECT r.id, r.reporter_id, r.summary, r.channel::text AS channel,
                 r.request_types::text[] AS request_types, r.attachments_received, r.action_taken,
-                r.first_contact_at, r.created_at,
+                r.first_contact_at, r.created_at, r.retention_until,
                 a.platform::text AS platform, a.handle, a.profile_url,
                 c.id AS case_id, c.status::text AS case_status, c.verdict::text AS verdict
          FROM reports r
@@ -539,6 +539,25 @@ pub async fn get_one(
         None if !assessment.is_null() => "DONE",
         None => "NONE",
     };
+
+    // The conversation the reporter attached, in order. Analysts judge it alongside the signals;
+    // the reporter sees their own. Gone (deleted) once the retention period has passed.
+    let messages: Vec<Value> = sqlx::query(
+        "SELECT direction, body, sent_at FROM report_messages
+         WHERE report_id = $1 ORDER BY sent_at NULLS LAST, seq",
+    )
+    .bind(id)
+    .fetch_all(&st.pool)
+    .await?
+    .iter()
+    .map(|m| {
+        Ok(json!({
+            "direction": m.try_get::<Option<String>, _>("direction")?,
+            "body": m.try_get::<Option<String>, _>("body")?,
+            "sent_at": m.try_get::<Option<chrono::DateTime<Utc>>, _>("sent_at")?,
+        }))
+    })
+    .collect::<Result<_, sqlx::Error>>()?;
 
     db::audit(
         &st.pool,
@@ -569,6 +588,8 @@ pub async fn get_one(
         "action_taken": row.try_get::<Option<String>, _>("action_taken")?,
         "first_contact_at": row.try_get::<Option<chrono::DateTime<Utc>>, _>("first_contact_at")?,
         "created_at": row.try_get::<chrono::DateTime<Utc>, _>("created_at")?,
+        "retention_until": row.try_get::<Option<chrono::DateTime<Utc>>, _>("retention_until")?,
+        "messages": messages,
         "assessment_status": assessment_status,
         "assessment": assessment,
     })))
