@@ -94,6 +94,15 @@ h3 { margin: 32px 0 12px; font-size: 14px; line-height: 20px; font-weight: 500; 
 .summary { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; padding: 16px; border-radius: 12px; border: 1px solid var(--line); background: var(--card); }
 .req { margin: 8px 0 0; font-size: 12px; line-height: 16px; color: var(--mut); }
 
+/* the attached conversation: contact on the left, reporter on the right */
+.convo-note { margin: 0 0 8px; font-size: 12px; line-height: 16px; }
+.msgs { list-style: none; margin: 0; padding: 12px; display: flex; flex-direction: column; gap: 10px; max-height: 420px; overflow: auto; border: 1px solid var(--line); border-radius: 12px; background: var(--card); }
+.msg-row { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; }
+.msg-row.out { align-items: flex-end; }
+.msg-row .who { font-size: 12px; line-height: 16px; color: var(--mut); }
+.bubble { margin: 0; max-width: 80%; padding: 8px 12px; border-radius: 12px 12px 12px 4px; background: var(--raised); white-space: pre-wrap; overflow-wrap: anywhere; }
+.msg-row.out .bubble { border-radius: 12px 12px 4px 12px; background: color-mix(in srgb, var(--acc) 16%, var(--card)); }
+
 /* score: the one rich element */
 .score { margin-top: 24px; padding: 20px 24px; border-radius: 12px; border: 1px solid var(--line); background: var(--card); }
 .score-top { display: flex; align-items: baseline; gap: 12px; }

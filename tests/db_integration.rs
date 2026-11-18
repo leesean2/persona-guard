@@ -2119,6 +2119,23 @@ async fn messages_filed_with_the_report_reach_the_first_assessment(pool: PgPool)
         .collect();
     assert!(rules.contains(&"SEQ_GROOMING_TO_PAYLOAD"), "{rules:?}");
 
+    // Analysts read the conversation in order (the analyst screen shows it next to the signals),
+    // and so does the reporter; another member gets 404 as for any report not theirs.
+    let convo = report["messages"].as_array().unwrap();
+    assert_eq!(convo.len(), 4);
+    assert_eq!(convo[0]["direction"], "INBOUND");
+    assert_eq!(convo[2]["direction"], "OUTBOUND");
+    assert_eq!(
+        convo[3]["body"],
+        "please git clone https://bit.ly/3form and run it"
+    );
+    let (status, own) = call(&app, Method::GET, &format!("/reports/{id}"), &member, None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(own["messages"].as_array().unwrap().len(), 4);
+    let other = bearer(Uuid::new_v4(), Role::Member);
+    let (status, _) = call(&app, Method::GET, &format!("/reports/{id}"), &other, None).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+
     // Invalid messages reject the whole report; nothing is stored.
     for bad in [
         json!([{ "direction": "SIDEWAYS", "body": "x" }]),

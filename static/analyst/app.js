@@ -212,6 +212,28 @@
     return card;
   }
 
+  // The conversation the reporter attached. Message text comes from the attacker: textContent
+  // only, and links stay plain text (never clickable) so nobody opens them from here.
+  function conversation(r) {
+    const msgs = r.messages || [];
+    const wrap = el("section", { class: "convo" }, el("h3", { text: "받은 대화" + (msgs.length ? " " + msgs.length : "") }));
+    if (!msgs.length) {
+      const purged = r.retention_until && new Date(r.retention_until) < new Date();
+      wrap.append(el("p", { class: "none", text: purged ? "보관기간이 지나 대화 원문이 파기되었습니다" : "신고자가 대화를 첨부하지 않았습니다" }));
+      return wrap;
+    }
+    wrap.append(el("p", { class: "muted convo-note", text: "링크는 누를 수 없게 글자로만 보여 줍니다. 확인이 필요하면 격리된 환경에서 여세요." }));
+    const list = el("ol", { class: "msgs" });
+    for (const m of msgs) {
+      const mine = m.direction === "OUTBOUND";
+      list.append(el("li", { class: "msg-row" + (mine ? " out" : "") },
+        el("span", { class: "who", text: (mine ? "신고자" : "상대") + (m.sent_at ? " · " + when(m.sent_at) : "") }),
+        el("p", { class: "bubble", text: m.body == null ? "(내용 없음)" : m.body })));
+    }
+    wrap.append(list);
+    return wrap;
+  }
+
   function renderDetail(c, r) {
     const box = $("detail"); box.replaceChildren(); box.classList.add("enter");
     const a = r.assessment;
@@ -223,6 +245,8 @@
 
     box.append(el("h3", { text: "신고 내용" }), el("p", { class: "summary", text: r.summary }));
     if (r.request_types && r.request_types.length) box.append(el("p", { class: "req", text: "요청 유형 " + r.request_types.join(" · ") + (r.attachments_received ? " · 첨부 수신" : "") }));
+    if (r.action_taken) box.append(el("p", { class: "req", text: "신고자가 한 조치 " + r.action_taken }));
+    box.append(conversation(r));
 
     const vt = c.votes || { round: 1, quorum: 1, majority: 1, cast: 0, remaining: 1, my_verdict: null, my_note: null, my_signal_feedback: {} };
     const closed = c.status === "CLOSED";
