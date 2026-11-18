@@ -19,6 +19,10 @@ defaults
   timeout connect 5s
   timeout client 60s
   timeout server 60s
+  # A refused connection (node stopping, before the health check marks it down) is retried on
+  # the other node instead of failing the request: zero errors in the failover demo.
+  retries 3
+  option redispatch 1
 
 frontend https
   bind :443 ssl crt /usr/local/etc/haproxy/pg.pem
