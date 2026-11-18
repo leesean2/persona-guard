@@ -91,6 +91,18 @@ resource "docker_image" "app" {
   count        = var.app_image == "" ? 1 : 0
   name         = "persona-guard:local"
   keep_locally = true
+  # Rebuild (and so replace the app containers) whenever the code, UI or migrations change.
+  triggers = {
+    src = sha1(join("", [
+      for f in sort(setunion(
+        fileset("${path.module}/../..", "src/**"),
+        fileset("${path.module}/../..", "static/**"),
+        fileset("${path.module}/../..", "migrations/**"),
+        fileset("${path.module}/../..", "{Cargo.toml,Cargo.lock,Dockerfile}"),
+      )) :
+      filesha1("${path.module}/../../${f}")
+    ]))
+  }
   build {
     context    = "${path.module}/../.."
     dockerfile = "Dockerfile"
