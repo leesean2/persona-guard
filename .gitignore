@@ -22,3 +22,7 @@ __pycache__/
 /infra/local/.terraform/
 /infra/local/*.tfstate
 /infra/local/*.tfstate.*
+infra/manual/.terraform/
+infra/manual/terraform.tfstate*
+infra/manual/*.tfvars
+infra/manual/out/
