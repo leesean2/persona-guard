@@ -37,8 +37,22 @@
   const dot = (level) => el("span", { class: "dot " + (level || ""), "aria-hidden": "true" });
   const when = (iso) => { try { return new Date(iso).toLocaleString("ko-KR", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" }); } catch (_) { return ""; } };
 
+  // The server sends a fingerprint of the screen files it serves. A tab left open across a
+  // deployment keeps running the old screen code (the token lives only in this tab, so people
+  // avoid reloading); when the fingerprint changes, ask for a reload instead of silently
+  // showing outdated buttons and texts.
+  let uiVersion = null, staleShown = false;
+  function checkUiVersion(v) {
+    if (!v) return;
+    if (uiVersion === null) { uiVersion = v; return; }
+    if (v !== uiVersion && !staleShown) {
+      staleShown = true;
+      say("분석가 화면이 새 버전으로 바뀌었습니다. 이 탭은 이전 화면이라 버튼과 안내가 다를 수 있습니다. 새로고침(F5)한 뒤 토큰을 다시 입력하세요.", "err");
+    }
+  }
   async function api(path, opts) {
     const res = await fetch("/api/v1" + path, Object.assign({ headers: { Authorization: "Bearer " + token, "Content-Type": "application/json" } }, opts));
+    checkUiVersion(res.headers.get("X-UI-Version"));
     let body = null; try { body = await res.json(); } catch (_) { /* no body */ }
     if (res.status === 401) throw new Error("토큰이 잘못되었거나 만료되었습니다. 다시 입력하세요.");
     if (res.status === 403) {

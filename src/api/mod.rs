@@ -23,6 +23,7 @@ async fn security_headers(req: Request, next: Next) -> Response {
         .or_insert_with(|| HeaderValue::from_static("no-referrer"));
     h.entry(header::CACHE_CONTROL)
         .or_insert_with(|| HeaderValue::from_static("no-store"));
+    h.insert("x-ui-version", HeaderValue::from_static(ui::ui_version()));
     res
 }
 
