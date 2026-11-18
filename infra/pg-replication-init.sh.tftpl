@@ -3,4 +3,7 @@
 set -e
 psql -v ON_ERROR_STOP=1 --username "$POSTGRES_USER" --dbname "$POSTGRES_DB" \
   -c "CREATE ROLE replicator WITH REPLICATION LOGIN PASSWORD '${replication_password}'"
-echo "host replication replicator ${standby_ip}/32 scram-sha-256" >> "$PGDATA/pg_hba.conf"
+# Both DB nodes may replicate: after a switchover the old primary comes back as the standby.
+%{ for ip in replica_ips ~}
+echo "host replication replicator ${ip}/32 scram-sha-256" >> "$PGDATA/pg_hba.conf"
+%{ endfor ~}

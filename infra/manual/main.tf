@@ -62,6 +62,11 @@ variable "slack_webhook_url" {
   sensitive = true
   default   = ""
 }
+variable "db_primary" {
+  type        = string
+  default     = "db-01"
+  description = "Current primary DB node (db-01 or db-02); see docs/availability.md 4.3."
+}
 variable "alert_detail" {
   type    = string
   default = "reasons"
@@ -99,6 +104,7 @@ module "bootstrap" {
   relay_image          = "ghcr.io/${var.ghcr_owner}/persona-guard-relay:${var.image_tag}"
   slack_webhook_url    = var.slack_webhook_url
   alert_detail         = var.alert_detail
+  db_primary           = var.db_primary
   db_password          = random_password.db.result
   replication_password = random_password.replication.result
   jwt_secret           = random_password.jwt.result

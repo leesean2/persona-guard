@@ -28,6 +28,10 @@ locals {
   }
   slack_enabled = var.slack_webhook_url != ""
 
+  # The DB roles: which node the apps write to and which one replicates from it.
+  db_primary_ip = var.db_primary == "db-01" ? local.ip.db1 : local.ip.db2
+  db_standby_ip = var.db_primary == "db-01" ? local.ip.db2 : local.ip.db1
+
   # Who may open which port on which role (nftables input rules).
   nft = {
     edge = <<-EOT
@@ -73,7 +77,7 @@ locals {
       })),
       templatefile("${path.module}/../../cloud-init/app.sh.tftpl", {
         image         = var.image
-        db_host       = local.ip.db1
+        db_host       = local.db_primary_ip
         db_password   = var.db_password
         jwt_secret    = var.jwt_secret
         relay_host    = local.ip.edge_app
@@ -88,14 +92,14 @@ locals {
         nft_rules = local.nft.db
       })),
       templatefile("${path.module}/../../cloud-init/db.sh.tftpl", {
-        primary              = i == 0
-        primary_ip           = local.ip.db1
-        standby_ip           = local.ip.db2
+        primary              = "db-0${i + 1}" == var.db_primary
+        primary_ip           = local.db_primary_ip
+        standby_ip           = local.db_standby_ip
         db_password          = var.db_password
         replication_password = var.replication_password
         replication_init = trimsuffix(templatefile("${path.module}/../../pg-replication-init.sh.tftpl", {
           replication_password = var.replication_password
-          standby_ip           = local.ip.db2
+          replica_ips          = [local.ip.db1, local.ip.db2]
         }), "\n")
       }),
     ]))]

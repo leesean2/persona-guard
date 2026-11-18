@@ -1,0 +1,113 @@
+# 가용성: 이중화 범위, 한계, 장애 대응
+
+Solid Cloud 배포(VM 6대, 계정 할당량 CPU 8 / RAM 16 GB / 디스크 120 GiB를 모두 사용)의 가용성 설계와 그 한계,
+장애별 대응 절차입니다. 측정값은 2026-11-19 실제 환경(공인 IP 10.0.1.104)에서 잰 것입니다.
+
+## 1. 이중화 범위
+
+| 구성요소 | 이중화 | 장애 시 | 복구 |
+|---|---|---|---|
+| 앱 (app-01, app-02) | **있음** (HAProxy 뒤 2대) | 무중단. 상태 확인이 4초(2초 × 2회) 안에 제외, 그 사이 요청은 1초 안에 다른 노드로 재전송 | 자동 |
+| edge-01 (HAProxy, relay) | 없음 | **외부 접속 전체 중단** | 재부팅 시 약 50초 자동 복구. VM 손실 시 재생성 |
+| DB primary (현재 db-02) | 대기 서버만 (현재 db-01이 스트리밍 복제) | **서비스 중단** (앱 `/ready` 실패) | db-02 **수동** 승격 + 앱 DB 주소 변경 |
+| DB standby (현재 db-01) | - | 서비스 영향 없음 | 재부팅 후 복제 자동 재연결 |
+| ops-01 (Prometheus, Grafana) | 없음 | 모니터링만 중단 | 재부팅 시 자동 복구 |
+| VR (CloudStack 가상 라우터, 네트워크마다 1대) | 없음 (`Redundant router: false`) | 해당 네트워크 전체 중단 | CloudStack이 재시작. 우리가 제어할 수 없음 |
+
+**한 줄 요약:** 앱 계층은 무중단이고, edge·DB·VR은 단일 장애점이며 각각 "빠른 자동 복구" 또는 "문서화된 수동 복구"로 대응합니다.
+
+## 2. 더 이중화하지 않은 이유
+
+- **할당량:** CPU, RAM, 디스크를 정확히 다 쓰고 있습니다. 템플릿 루트 디스크가 20 GB로 고정이라 VM 6대가 120 GiB를 채웁니다. edge-02 같은 7번째 VM은 다른 VM을 빼야만 만들 수 있습니다.
+- **VR 이중화:** CloudStack의 Redundant Virtual Router(VRRP 주·대기)는 관리자가 만든 전용 네트워크 오퍼링이 있어야 쓸 수 있습니다. 이 계정에서 고를 수 있는 오퍼링은 기본형(Source NAT) 하나입니다.
+- **학교 공용 인프라:** VR을 이중화해도 그 앞의 공용 네트워크, 물리 서버, 스토리지는 학교 인프라라 이 프로젝트의 범위 밖입니다.
+- **DB 자동 장애 전환:** Patroni 같은 자동 승격은 판정용 노드(etcd 등) 3대가 추가로 필요해 할당량을 넘습니다. 잘못된 자동 승격(split brain)보다 확인 후 수동 승격이 안전하다고 판단했습니다.
+
+할당량 증설과 redundant router 오퍼링이 생기면 edge-02 + VR 부하분산 규칙 + VR 이중화로 확장할 수 있습니다.
+
+## 3. 측정값 (2026-11-19, Solid Cloud)
+
+| 시험 | 결과 |
+|---|---|
+| app-01 컨테이너 정지 중 요청 60개 | 60/60 성공 |
+| app-02 VM 재부팅 중 요청 (0.5초 간격, 클라이언트 제한 3초) | `timeout connect 5s`: 81/83 → **`1s`: 86/86** |
+| 재부팅 후 자동 복구 시간 (app-02 / ops-01 / db-02) | 51초 / 50초 / 49초. 두 번째 NIC, nftables, `ip_forward=0`, 컨테이너 모두 복구 |
+| db-02 재부팅 후 복제 | 자동으로 `streaming` 재연결, 신고 건수 primary와 일치 |
+| HAProxy 설정 재적용(reload) 중 요청 | 40/40 성공 |
+| **DB 장애 전환 훈련** (db-01 정지 → db-02 승격 → 앱 전환) | 서비스 중단 34.7초(명령 실수로 약 20초 추가, 절차대로면 15초 안팎). 데이터 손실 없음(5건 → 승격 후 쓰기 포함 6건) |
+| db-01을 새 primary(db-02)의 대기 서버로 재구성 | 무중단, 복제 `streaming` 복원 |
+| 앱 이미지 무중단 교체(한 대씩) 중 요청 | 43/43 성공 |
+
+## 4. 장애 대응 절차
+
+아래 명령은 VPN 연결 상태의 bash 기준입니다(Git Bash, WSL 등. `ssh ubuntu@10.0.1.104` = edge-01, 나머지는 edge를 경유).
+Windows PowerShell 5.1은 따옴표가 섞인 인자를 ssh에 넘길 때 깨뜨리므로 4.3의 여러 줄 명령은 bash에서 실행하세요.
+
+### 4.1 앱 노드 한 대 다운
+
+자동입니다. 확인과 수동 재시작만 하면 됩니다.
+
+```bash
+ssh ubuntu@10.0.1.104 "curl -s 172.16.2.11:8080/ready; echo; curl -s 172.16.2.12:8080/ready"
+ssh -J ubuntu@10.0.1.104 ubuntu@172.16.2.11 "sudo docker start persona-guard"   # 필요 시
+```
+
+### 4.2 edge-01 다운
+
+1. **먼저 재부팅:** 콘솔 → Instances → edge-01 → Reboot. 약 50초 뒤 `curl -k https://10.0.1.104/ready`가 `ready`면 끝입니다.
+2. **VM이 망가졌으면 재생성:** `pg-deploy\infra\manual\out\edge-01.userdata.sh`로 같은 오퍼링(Medium), 같은 NIC(pg-dmz 172.16.1.10 기본, pg-app 172.16.2.10)로 다시 만듭니다. 절차는 `infra/manual/README.md`.
+3. **포트포워딩 다시 연결:** 포트포워딩 규칙은 VM에 묶여 있어서, 재생성하면 공인 IP 10.0.1.104의 443·22 규칙을 새 edge-01로 다시 만들어야 합니다. 방화벽 규칙은 그대로입니다.
+4. Slack이 켜진 userdata라 alert-relay도 함께 올라옵니다.
+
+### 4.3 db-01 다운 (수동 승격)
+
+> 승격은 되돌릴 수 없습니다. db-01이 정말 복구 불가인지 먼저 확인하세요(콘솔에서 재부팅 → 약 50초 대기).
+
+1. **db-01이 다시 primary로 살아나지 않게 막기:** 접속이 되면 `sudo docker stop postgres`, 안 되면 콘솔에서 VM을 Stop합니다. 두 대가 동시에 primary면 데이터가 갈라집니다.
+2. **db-02 승격:**
+   ```bash
+   ssh -J ubuntu@10.0.1.104,ubuntu@172.16.2.20 ubuntu@172.16.3.11 \
+     "sudo docker exec -u postgres postgres pg_ctl promote -D /var/lib/postgresql/data && sleep 2 && \
+      sudo docker exec postgres psql -U persona -d persona_guard -tAc 'select pg_is_in_recovery()'"   # f 가 나와야 함
+   ```
+3. **앱 두 대의 DB 주소를 한 대씩 바꾸고 재시작:**
+   ```bash
+   for ip in 172.16.2.11 172.16.2.12; do
+     ssh -J ubuntu@10.0.1.104 ubuntu@$ip 'img=$(sudo docker inspect -f "{{.Config.Image}}" persona-guard) && \
+       sudo sed -i "s/@172.16.3.10:/@172.16.3.11:/" /etc/persona-guard/app.env && \
+       sudo docker stop -t 30 persona-guard && sudo docker rm persona-guard && \
+       sudo docker run -d --name persona-guard --restart unless-stopped --stop-timeout 30 --network host \
+         --env-file /etc/persona-guard/app.env "$img" && sleep 10 && curl -s 127.0.0.1:8080/ready'
+   done
+   ```
+4. **대기 서버 다시 만들기 (무중단):** 옛 primary(db-01)의 데이터는 장애 시점에 멈춘 사본이라 지우고 새 primary에서 복제해 받습니다.
+   ```bash
+   # 새 primary(db-02): 옛 primary가 복제 접속할 수 있게 허용 (이 저장소로 만든 VM은 이미 두 IP 모두 허용)
+   ssh -J ubuntu@10.0.1.104,ubuntu@172.16.2.20 ubuntu@172.16.3.11 \
+     "sudo grep -q 172.16.3.10/32 /srv/pgdata/pg_hba.conf || echo 'host replication replicator 172.16.3.10/32 scram-sha-256' | sudo tee -a /srv/pgdata/pg_hba.conf; \
+      sudo docker exec postgres psql -U persona -d persona_guard -tAc 'select pg_reload_conf()'"
+   # 옛 primary(db-01): 데이터 삭제 -> pg_basebackup -> standby로 기동
+   ssh -J ubuntu@10.0.1.104,ubuntu@172.16.2.20 ubuntu@172.16.3.10 'set -e
+     RP=$(sudo grep -oP "PASSWORD '"'"'\K[^'"'"']+" /srv/pg-init/10-replication.sh)
+     sudo docker rm -f postgres; sudo find /srv/pgdata -mindepth 1 -delete
+     sudo docker run --rm --network host --user 70:70 -e PGPASSWORD="$RP" -v /srv/pgdata:/var/lib/postgresql/data \
+       postgres:16-alpine pg_basebackup -h 172.16.3.11 -U replicator -D /var/lib/postgresql/data -R -X stream
+     sudo docker run -d --name postgres --restart unless-stopped --network host --shm-size 256m \
+       -v /srv/pgdata:/var/lib/postgresql/data postgres:16-alpine \
+       -c shared_buffers=512MB -c effective_cache_size=1GB -c wal_keep_size=1GB -c max_wal_senders=5'
+   ```
+   새 primary에서 `select client_addr, state from pg_stat_replication`이 `172.16.3.10|streaming`이면 끝입니다.
+5. **재배포 설정 맞추기:** `manual.tfvars`에 `db_primary = "db-02"`를 넣고 다시 렌더링합니다. 그래야 VM을 다시 만들 때 앱이 db-02를 쓰고, db-01은 db-02의 대기 서버로 만들어집니다.
+
+> **2026-11-19 이후 현재 역할:** 위 훈련으로 **db-02(172.16.3.11)가 primary, db-01(172.16.3.10)이 standby**입니다.
+> 반대 방향 장애가 나면 같은 절차에서 두 IP와 노드 이름을 바꿔 적용합니다.
+
+### 4.4 VR 다운
+
+콘솔 → Network → 해당 네트워크 → **Restart network**(Clean up 체크 해제). VR이 다시 만들어지는 동안(수십 초~수 분) 그 네트워크는 끊깁니다. 방화벽·포트포워딩·egress 규칙은 CloudStack이 다시 적용합니다.
+
+## 5. 아직 없는 것
+
+- **DB 백업:** 루트 디스크에만 데이터가 있고 정기 `pg_dump`가 없습니다.
+- **인증서:** 자체 서명 인증서라 브라우저 경고가 뜹니다.
+- **비밀값 교체 절차:** DB·JWT·Grafana 비밀번호와 Slack Webhook을 바꾸는 자동화가 없습니다(userdata 재렌더링 + VM별 수동 반영).

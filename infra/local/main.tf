@@ -242,7 +242,7 @@ resource "docker_container" "db1" {
     executable = true
     content = templatefile("${path.module}/../pg-replication-init.sh.tftpl", {
       replication_password = random_password.replication.result
-      standby_ip           = local.vm.db2.db
+      replica_ips          = [local.vm.db1.db, local.vm.db2.db]
     })
   }
 }
