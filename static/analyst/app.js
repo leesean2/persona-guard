@@ -46,6 +46,7 @@
       const why = body && body.error && body.error.message;
       if (why && /SSO token/.test(why)) throw new Error("회사 SSO로 로그인한 토큰만 투표할 수 있습니다. (공유 시크릿으로 만든 토큰은 한 사람임을 증명하지 못합니다)");
       if (why && /reporter cannot vote/.test(why)) throw new Error("본인이 신고한 케이스에는 투표할 수 없습니다.");
+      if (why && /only analysts review/.test(why)) throw new Error("케이스 투표와 재검토는 분석가만 할 수 있습니다. 관리자 토큰으로는 투표하거나 다시 열 수 없습니다.");
       throw new Error("이 작업에 필요한 권한이 없는 토큰입니다.");
     }
     if (!res.ok) throw new Error((body && body.error && body.error.message) || ("요청 실패 (" + res.status + ")"));
@@ -58,7 +59,7 @@
   function voteStatusText(c) {
     const vt = c.votes || { round: 1, quorum: 1, majority: 1, cast: 0, remaining: 1, my_verdict: null };
     const closed = c.status === "CLOSED";
-    const myVerdictLabel = vt.my_verdict ? ((VERDICTS[vt.my_verdict] || [vt.my_verdict])[0]) : "미투표";
+    const myVerdictLabel = vt.can_review === false ? "관리자(투표 안 함)" : vt.my_verdict ? ((VERDICTS[vt.my_verdict] || [vt.my_verdict])[0]) : "미투표";
     if (closed) {
       // the tally is only sent once the case is closed (blind voting while it is open)
       const t = vt.tally;
@@ -211,6 +212,8 @@
 
     const vt = c.votes || { round: 1, quorum: 1, majority: 1, cast: 0, remaining: 1, my_verdict: null, my_note: null, my_signal_feedback: {} };
     const closed = c.status === "CLOSED";
+    // only analysts vote and reopen; an admin reads the case but does not judge it
+    const reviewer = vt.can_review !== false;
     const feedback = Object.assign({}, (!closed && vt.my_signal_feedback) || {});
     box.append(el("h3", { text: "탐지된 신호" + (a && a.signals.length ? " " + a.signals.length : "") }));
     if (a && a.signals.length === 0) box.append(el("p", { class: "none", text: "탐지된 신호가 없습니다" }));
@@ -222,7 +225,7 @@
         const initVal = feedback[s.rule] || "";
         const buttons = choices.map(([val, label]) => {
           const b = el("button", { type: "button", "aria-pressed": String(val === initVal), text: label });
-          b.disabled = closed;
+          b.disabled = closed || !reviewer;
           b.addEventListener("click", () => {
             if (val) feedback[s.rule] = val; else delete feedback[s.rule];
             for (const x of buttons) x.setAttribute("aria-pressed", String(x === b));
@@ -242,14 +245,14 @@
       box.append(el("h3", { text: "확인 절차" }), el("ul", { class: "actions-list" }, ...a.recommended_actions.map((t) => el("li", { text: typeof t === "string" ? t : (t.text || JSON.stringify(t)) }))));
     }
 
-    // ---- verdict (quorum voting; closed cases refuse further votes until an admin reopens them)
+    // ---- verdict (quorum voting; closed cases refuse further votes until an analyst reopens them; admins never vote or reopen)
     const panel = el("div", { class: "verdict" });
     panel.append(el("p", { class: "vote-status", text: voteStatusText(c) }));
 
     if (closed) {
       const finalLabel = (VERDICTS[c.verdict] || [c.verdict || "완료"])[0];
       const basisNote = c.verdict_basis === "NO_MAJORITY" ? " (세 판정이 갈려 과반 없음 → 판단 불가로 확정)" : "";
-      panel.append(el("p", { class: "closed-note", text: "확정된 판정: " + finalLabel + basisNote + ". 닫힌 케이스는 판정을 바꿀 수 없으며, 관리자가 재검토로 다시 열면 투표를 처음부터 다시 받고, 재확정 시 재검토 알림이 전송됩니다." }));
+      panel.append(el("p", { class: "closed-note", text: "확정된 판정: " + finalLabel + basisNote + ". 닫힌 케이스는 판정을 바꿀 수 없으며, 분석가가 사유를 남기고 재검토로 다시 열면 투표를 처음부터 다시 받고, 재확정 시 재검토 알림이 전송됩니다." }));
       if (c.ballots && c.ballots.length > 1) {
         // the analysts' votes and reasons next to each other; ids are shortened, names are not sent
         const list = el("ul", { class: "ballots" });
@@ -262,8 +265,13 @@
         });
         panel.append(el("p", { class: "muted", text: "분석가별 판정과 근거 비교" }), list);
       }
+      if (!reviewer) {
+        panel.append(el("p", { class: "muted", text: "재검토는 분석가만 열 수 있습니다. 관리자 토큰으로는 다시 열거나 투표할 수 없습니다." }));
+        box.append(el("h3", { text: "판정" }), panel);
+        return;
+      }
       const reason = el("textarea", { maxlength: "1000", placeholder: "재검토 사유 (필수, 5자 이상 — 예: 신고자가 추가 증거를 제출함)", "aria-label": "재검토 사유" });
-      const reopen = el("button", { type: "button", text: "재검토를 위해 다시 열기 (관리자)" });
+      const reopen = el("button", { type: "button", text: "재검토를 위해 다시 열기 (분석가)" });
       reopen.addEventListener("click", async () => {
         const why = reason.value.trim();
         if (why.length < 5) { say("재검토 사유를 5자 이상 입력하세요. 사유 없이는 닫힌 케이스를 다시 열 수 없습니다.", "err"); reason.focus(); return; }
@@ -275,6 +283,8 @@
         } catch (e) { say(e.message, "err"); reopen.disabled = false; }
       });
       panel.append(reason, el("div", { class: "save-row" }, reopen));
+    } else if (!reviewer) {
+      panel.append(el("p", { class: "closed-note", text: "관리자는 투표하지 않습니다. 판정은 분석가 " + vt.quorum + "명 중 같은 판정 " + vt.majority + "표가 모이면 확정됩니다." }));
     } else if (vt.my_verdict) {
       // one vote per analyst per round: nothing left to do here until the case closes
       panel.append(el("p", { class: "closed-note", text: "이미 투표했습니다 (내 판정: " + ((VERDICTS[vt.my_verdict] || [vt.my_verdict])[0]) + "). 투표는 변경할 수 없으며, 다른 분석가의 투표로 과반이 모이면 케이스가 닫힙니다." }));

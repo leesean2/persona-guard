@@ -84,6 +84,24 @@ text_enum!(
 );
 
 impl Role {
+    /// Case review (voting on a verdict and reopening a closed case for re-review) is the
+    /// analysts' job alone. An admin manages the system (rules, IOCs, jobs, audit logs) and
+    /// reads cases, but does not judge them: whoever can see the audit log and change the rules
+    /// should not also be a vote, and reopening is a reviewer's call, not a manager's.
+    pub fn require_reviewer(self) -> Result<(), AppError> {
+        if self == Role::Analyst {
+            Ok(())
+        } else {
+            Err(AppError::denied(
+                "only analysts review cases: admins can neither vote nor reopen a case",
+            ))
+        }
+    }
+
+    pub fn is_reviewer(self) -> bool {
+        self == Role::Analyst
+    }
+
     pub fn require(self, min: Role) -> Result<(), AppError> {
         if self >= min {
             Ok(())
@@ -538,5 +556,8 @@ mod tests {
     fn role_requirements() {
         assert!(Role::Analyst.require(Role::Member).is_ok());
         assert!(Role::Member.require(Role::Analyst).is_err());
+        assert!(Role::Analyst.require_reviewer().is_ok());
+        assert!(Role::Admin.require_reviewer().is_err());
+        assert!(Role::Member.require_reviewer().is_err());
     }
 }

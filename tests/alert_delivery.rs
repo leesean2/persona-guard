@@ -1135,7 +1135,7 @@ async fn full_detail_adds_the_note_but_names_no_analyst(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = "./migrations")]
-async fn a_closed_case_refuses_verdicts_until_an_admin_reopens_it(pool: PgPool) {
+async fn a_closed_case_refuses_verdicts_until_an_analyst_reopens_it(pool: PgPool) {
     let (url, _sink) = spawn_sink(&[]).await;
     let (st, app) = setup(pool, Some(url)).await;
     let report_id = file_report(&app, risky_report("@verdict_dup", "cccc000011112224")).await;
@@ -1159,13 +1159,14 @@ async fn a_closed_case_refuses_verdicts_until_an_admin_reopens_it(pool: PgPool) 
         "rejected attempts on a closed case send nothing"
     );
 
-    // An analyst cannot reopen a closed case; an admin can, which starts a new voting round.
+    // An admin cannot reopen a closed case; an analyst can (with a reason), which starts a new
+    // voting round.
     let (code, _) = call(
         &app,
         Method::PATCH,
         &format!("/cases/{case_id}"),
-        &bearer(Uuid::new_v4(), Role::Analyst),
-        Some(json!({ "status": "IN_REVIEW" })),
+        &bearer(Uuid::new_v4(), Role::Admin),
+        Some(json!({ "status": "IN_REVIEW", "reason": "신고자가 추가 증거를 제출함" })),
     )
     .await;
     assert_eq!(code, StatusCode::FORBIDDEN);
@@ -1173,7 +1174,7 @@ async fn a_closed_case_refuses_verdicts_until_an_admin_reopens_it(pool: PgPool) 
         &app,
         Method::PATCH,
         &format!("/cases/{case_id}"),
-        &bearer(Uuid::new_v4(), Role::Admin),
+        &bearer(Uuid::new_v4(), Role::Analyst),
         Some(json!({ "status": "IN_REVIEW", "reason": "신고자가 추가 증거를 제출함" })),
     )
     .await;
@@ -1304,7 +1305,7 @@ async fn quorum_voting_closes_on_a_majority_with_final_blind_votes(pool: PgPool)
         "nothing in an open case reveals another analyst's vote or note: {open_a2}"
     );
 
-    // Nor in the audit log: admins read it, and admins may vote.
+    // Nor in the audit log: admins read it while the case is open.
     let (code, logs) = call(&app, Method::GET, "/audit-logs?limit=50", &admin, None).await;
     assert_eq!(code, StatusCode::OK, "{logs}");
     let vote_logs: Vec<&Value> = logs["items"]
@@ -1453,27 +1454,27 @@ async fn quorum_voting_closes_on_a_majority_with_final_blind_votes(pool: PgPool)
         alerts3[2]
     );
 
-    // ---- 4. Reopening needs an admin and a reason
+    // ---- 4. Reopening needs an analyst and a reason (admins do not review cases)
     for body in [
         json!({ "status": "IN_REVIEW" }),
         json!({ "status": "IN_REVIEW", "reason": "   " }),
         json!({ "status": "IN_REVIEW", "reason": "x" }),
     ] {
-        let (code, b) = reopen(&admin, c3, body.clone()).await;
+        let (code, b) = reopen(&a2, c3, body.clone()).await;
         assert_eq!(code, StatusCode::BAD_REQUEST, "{body} -> {b}");
     }
     let why = "신고자가 추가 대화 내역을 제출함";
-    let (code, _) = reopen(&a1, c3, json!({ "status": "IN_REVIEW", "reason": why })).await;
+    let (code, b) = reopen(&admin, c3, json!({ "status": "IN_REVIEW", "reason": why })).await;
     assert_eq!(
         code,
         StatusCode::FORBIDDEN,
-        "a reason does not make an analyst an admin"
+        "an admin cannot reopen a case, even with a reason: {b}"
     );
     let (_, still) = call(&app, Method::GET, &format!("/cases/{c3}"), &a1, None).await;
     assert_eq!(still["status"], "CLOSED", "refused attempts change nothing");
     assert_eq!(still["votes"]["round"], 1);
 
-    let (code, b) = reopen(&admin, c3, json!({ "status": "IN_REVIEW", "reason": why })).await;
+    let (code, b) = reopen(&a2, c3, json!({ "status": "IN_REVIEW", "reason": why })).await;
     assert_eq!(code, StatusCode::OK, "{b}");
     let (_, detail) = call(&app, Method::GET, &format!("/cases/{c3}"), &a1, None).await;
     assert_eq!(detail["status"], "IN_REVIEW");
@@ -1483,6 +1484,17 @@ async fn quorum_voting_closes_on_a_majority_with_final_blind_votes(pool: PgPool)
     assert_eq!(detail["votes"]["cast"], 0);
     assert_eq!(detail["votes"]["remaining"], 3);
     assert!(detail["votes"]["my_verdict"].is_null());
+    assert_eq!(detail["votes"]["can_review"], true);
+    // An admin reads the case but does not vote: the refused vote is not counted.
+    let (_, as_admin) = call(&app, Method::GET, &format!("/cases/{c3}"), &admin, None).await;
+    assert_eq!(as_admin["votes"]["can_review"], false);
+    let (code, b) = vote(&admin, c3, json!({ "verdict": "TRUE_POSITIVE" })).await;
+    assert_eq!(code, StatusCode::FORBIDDEN, "an admin cannot vote: {b}");
+    let (_, after) = call(&app, Method::GET, &format!("/cases/{c3}"), &a1, None).await;
+    assert_eq!(
+        after["votes"]["cast"], 0,
+        "the admin's attempt left no vote"
+    );
     assert!(
         detail["events"]
             .as_array()

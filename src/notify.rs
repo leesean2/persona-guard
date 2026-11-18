@@ -409,7 +409,7 @@ pub struct VerdictAlert<'a> {
     /// Signals the analysts marked correct / wrong while judging (merged by majority).
     pub signals_correct: usize,
     pub signals_wrong: usize,
-    /// Review round: 1 for the first verdict, 2+ when an admin reopened the case for re-review.
+    /// Review round: 1 for the first verdict, 2+ when an analyst reopened the case for re-review.
     pub round: i32,
     /// The verdict the previous round ended with (re-reviews only), so the channel can tell that
     /// this alert replaces an earlier one and whether the conclusion changed.
