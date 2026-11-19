@@ -2153,3 +2153,32 @@ async fn messages_filed_with_the_report_reach_the_first_assessment(pool: PgPool)
         .unwrap();
     assert_eq!(reports, 1);
 }
+
+/// A report with a long pasted conversation fits under the report-specific body limit (2 MiB),
+/// while the rest of the API keeps the smaller default; past 2 MiB the answer is 413.
+#[sqlx::test(migrations = "./migrations")]
+async fn long_conversations_fit_the_report_body_limit(pool: PgPool) {
+    let (_st, app) = setup(pool).await;
+    let member = bearer(Uuid::new_v4(), Role::Member);
+    let messages = |n: usize, chars: usize| {
+        Value::Array(
+            (0..n)
+                .map(|i| json!({ "body": format!("{} {i}", "가".repeat(chars)) }))
+                .collect(),
+        )
+    };
+
+    // ~1 MiB of Korean text: over the 512 KiB default, under the report limit.
+    let mut body = report_body("@long-chat", "eeee4444eeee4444");
+    body["messages"] = messages(120, 3000);
+    assert!(body.to_string().len() > 1024 * 1024);
+    let (status, created) = call(&app, Method::POST, "/reports", &member, Some(body)).await;
+    assert_eq!(status, StatusCode::CREATED, "{created}");
+
+    // ~2.4 MiB: refused before it is read.
+    let mut body = report_body("@too-long", "ffff5555ffff5555");
+    body["messages"] = messages(200, 4000);
+    assert!(body.to_string().len() > persona_guard::api::MAX_REPORT_BODY_BYTES);
+    let (status, _) = call(&app, Method::POST, "/reports", &member, Some(body)).await;
+    assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE);
+}

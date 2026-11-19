@@ -11,6 +11,9 @@ use axum::{
 
 const MAX_API_BODY_BYTES: usize = 512 * 1024;
 const MAX_IOC_IMPORT_BYTES: usize = 4 * 1024 * 1024;
+/// A report may carry the conversation (up to 200 messages); the report form checks the same
+/// size before sending and says so in words instead of failing with a bare 413.
+pub const MAX_REPORT_BODY_BYTES: usize = 2 * 1024 * 1024;
 
 async fn security_headers(req: Request, next: Next) -> Response {
     let mut res = next.run(req).await;
@@ -56,7 +59,12 @@ async fn ready(State(st): State<AppState>) -> (StatusCode, &'static str) {
 
 pub fn router(state: AppState) -> Router {
     let v1 = Router::new()
-        .route("/reports", post(reports::create).get(reports::list))
+        .route(
+            "/reports",
+            post(reports::create)
+                .layer(DefaultBodyLimit::max(MAX_REPORT_BODY_BYTES))
+                .get(reports::list),
+        )
         .route("/reports/{id}", get(reports::get_one))
         .route("/reports/{id}/messages", post(reports::add_message))
         .route("/reports/{id}/reassess", post(reports::reassess))

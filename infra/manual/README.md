@@ -55,6 +55,18 @@ ssh -J ubuntu@<공인IP>,ubuntu@172.16.2.20 ubuntu@172.16.3.10 `
 
 각 VM의 부트스트랩 로그: `sudo tail /var/log/pg-bootstrap.log` (마지막 줄 `... bootstrap done`).
 
+## 5. 토큰 (재)발급
+
+화면(`/report`, `/analyst`)과 API는 HS256 토큰으로 로그인합니다. 토큰에는 만료가 있어서(기본 구성원·분석가 7일, 관리자 24시간) 만료되면 401이 납니다. `mint-tokens.ps1`이 이 폴더의 `terraform.tfstate`에서 실행 중인 VM과 같은 JWT 비밀을 읽어 새 토큰을 만듭니다. 사용자 ID는 고정이라 재발급해도 같은 사람으로 남습니다.
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\mint-tokens.ps1                     # 화면에 출력
+powershell -ExecutionPolicy Bypass -File .\mint-tokens.ps1 -Out C:\work\pg-ops\solid-cloud-access.txt   # 그 파일의 토큰 줄만 교체
+powershell -ExecutionPolicy Bypass -File .\mint-tokens.ps1 -Days 14 -AdminHours 4
+```
+
+JWT 비밀을 가진 사람은 어떤 역할의 토큰이든 만들 수 있으므로 `terraform.tfstate`와 토큰 파일은 개인 폴더에만 두세요. 운영에서는 회사 SSO(OIDC)가 이 토큰을 대신합니다.
+
 ## 장애 대응
 
 edge-01 재생성 후 포트포워딩 재연결, db-02 수동 승격 등은 [docs/availability.md](../../docs/availability.md)를 따릅니다.

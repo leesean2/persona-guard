@@ -82,7 +82,7 @@ cargo run --release
 ## API 요약 (`/api/v1`)
 | Method | Path | 권한 | 설명 |
 |---|---|---|---|
-| POST | `/reports` | MEMBER+ | 신고 접수 (`?wait_ms=N`, 최대 10000ms 대기 가능. 기본은 비동기 `PENDING`. 동시에 대기하는 요청이 16개를 넘으면 기다리지 않고 바로 `PENDING`. 사용자별 시간당 `REPORTS_PER_HOUR`건 초과 시 `429 TOO_MANY_REQUESTS`). 대화 원문을 `messages`(`[{"direction":"INBOUND"|"OUTBOUND","body":…,"sent_at"?:…}]`, 최대 200개)로 함께 보내면 첫 평가부터 대화 순서 규칙에 반영 |
+| POST | `/reports` | MEMBER+ | 신고 접수 (`?wait_ms=N`, 최대 10000ms 대기 가능. 기본은 비동기 `PENDING`. 동시에 대기하는 요청이 16개를 넘으면 기다리지 않고 바로 `PENDING`. 사용자별 시간당 `REPORTS_PER_HOUR`건 초과 시 `429 TOO_MANY_REQUESTS`). 대화 원문을 `messages`(`[{"direction":"INBOUND"|"OUTBOUND","body":…,"sent_at"?:…}]`, 최대 200개)로 함께 보내면 첫 평가부터 대화 순서 규칙에 반영. 요청 본문은 2MB까지(다른 API는 512KB) |
 | GET | `/reports`, `/reports/:id` | 본인 / ANALYST+ | 신고 상세, 첨부된 대화 원문(`messages`, 순서대로) 및 최신 평가·신호 조회 (비소유 일반 사용자는 404) |
 | POST | `/reports/:id/messages` | 신고 소유자만 | 대화 원문 메시지 추가 (신고와 동일한 보관기간 적용) |
 | POST | `/reports/:id/reassess` | ANALYST+ | 최신 메시지·규칙·IOC 기준으로 재평가 수행 |
