@@ -10,18 +10,19 @@ locals {
 
 
 module "bootstrap" {
-  source               = "./modules/bootstrap"
-  public_ip            = cloudstack_network.tier["dmz"].source_nat_ip_address
-  admin_cidr           = var.admin_cidr
-  ssh_public_key       = var.ssh_public_key
-  ghcr_user            = var.ghcr_user
-  ghcr_token           = var.ghcr_token
-  image                = local.image
-  relay_image          = local.relay_image
-  slack_webhook_url    = var.slack_webhook_url
-  alert_detail         = var.alert_detail
-  db_password          = random_password.db.result
-  replication_password = random_password.replication.result
-  jwt_secret           = random_password.jwt.result
-  grafana_password     = random_password.grafana.result
+  source                = "./modules/bootstrap"
+  public_ip             = cloudstack_network.tier["dmz"].source_nat_ip_address
+  admin_cidr            = var.admin_cidr
+  ssh_public_key        = var.ssh_public_key
+  ghcr_user             = var.ghcr_user
+  ghcr_token            = var.ghcr_token
+  image                 = local.image
+  relay_image           = local.relay_image
+  slack_webhook_url     = var.slack_webhook_url
+  ops_slack_webhook_url = var.ops_slack_webhook_url
+  alert_detail          = var.alert_detail
+  db_password           = random_password.db.result
+  replication_password  = random_password.replication.result
+  jwt_secret            = random_password.jwt.result
+  grafana_password      = random_password.grafana.result
 }

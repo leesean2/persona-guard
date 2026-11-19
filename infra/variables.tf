@@ -73,6 +73,12 @@ variable "slack_webhook_url" {
   default     = ""
   description = "Slack incoming webhook. Empty = alerts stay in the outbox (no delivery)."
 }
+variable "ops_slack_webhook_url" {
+  type        = string
+  sensitive   = true
+  default     = ""
+  description = "Slack incoming webhook of the operations channel (DB and VM alerts). Empty = no infrastructure alerts."
+}
 variable "alert_detail" {
   type    = string
   default = "reasons" # minimal | reasons. Do not use full: it would send report text to Slack.

@@ -16,6 +16,12 @@ variable "slack_webhook_url" {
   sensitive = true
 }
 variable "alert_detail" { type = string }
+variable "ops_slack_webhook_url" {
+  type        = string
+  sensitive   = true
+  default     = ""
+  description = "Slack incoming webhook of the operations channel (DB and VM alerts from Prometheus). Empty = no infrastructure alerts."
+}
 variable "db_password" {
   type      = string
   sensitive = true
