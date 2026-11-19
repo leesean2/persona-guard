@@ -127,6 +127,7 @@ edge의 방화벽은 8082를 앱 서버에만, 8083을 ops-01에만 엽니다. �
 | VmDown | VM 한 대가 1분 넘게 응답 없음 | 경고 | 해당 VM 확인·재부팅 |
 
 - DB 역할은 exporter가 알려 주는 값(`pg_replication_is_replica`)으로 판단하므로, 승격 뒤에도 규칙을 고칠 필요가 없습니다.
+- DB 개수는 수집 주소별로 한 번만 셉니다. 수집 이름표를 바꾸고 Prometheus를 재시작하면 옛 기록이 최대 5분간 함께 남아, 그냥 세면 같은 DB가 두 번 세어집니다(2026-11-19 반영 직후 `DbTwoPrimaries` 오탐 1회의 원인).
 - 복구되면 같은 채널에 **[해결]** 알림이 옵니다. 긴급 경보는 해결될 때까지 15분마다, 경고는 2시간마다 다시 알립니다.
 - 알림까지 걸리는 시간: 수집 간격 15초 + 조건 유지 시간 + 묶음 대기 10초. DbNoPrimary는 약 1분입니다.
 - 로컬 검증(2026-11-19, PostgreSQL 16 primary/standby + 실제 relay 이미지 + Slack 대역): standby 정지 → DbDown·DbReplicationMissing, 재시작 → 둘 다 [해결]; primary 정지 → DbNoPrimary(`@here`)·DbDown, 재시작 → [해결]; standby를 승격해 primary 두 대 → DbTwoPrimaries.

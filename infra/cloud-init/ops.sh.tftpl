@@ -35,19 +35,22 @@ EOF
 %{ if ops_alerts_enabled ~}
 # Alert rules. The DB role comes from the exporters (pg_replication_is_replica), so the rules hold
 # whichever node is the primary after a failover. Texts are what the operations channel shows.
+# Counts are taken per scrape address (count by instance): when the scrape labels change, Prometheus
+# keeps the old series "current" for up to 5 minutes after a restart, and a plain count would see
+# one DB twice (this raised a false DbTwoPrimaries once).
 cat > /etc/prometheus/alerts.yml <<'EOF'
 groups:
   - name: persona-guard-infra
     rules:
       - alert: DbNoPrimary
-        expr: (count(pg_up == 1 and pg_replication_is_replica == 0) or vector(0)) < 1
+        expr: (count(count by (instance) (pg_up == 1 and pg_replication_is_replica == 0)) or vector(0)) < 1
         for: 30s
         labels: { severity: critical }
         annotations:
           summary: "쓰기 가능한 DB(primary)가 없습니다. 서비스가 중단된 상태입니다."
           action: "콘솔에서 primary VM을 재부팅하고 1분 안에 돌아오지 않으면 docs/availability.md 4.3 수동 승격 절차를 시작하세요."
       - alert: DbTwoPrimaries
-        expr: count(pg_up == 1 and pg_replication_is_replica == 0) > 1
+        expr: count(count by (instance) (pg_up == 1 and pg_replication_is_replica == 0)) > 1
         for: 30s
         labels: { severity: critical }
         annotations:
@@ -61,7 +64,7 @@ groups:
           summary: "{{ $labels.vm }}의 DB가 응답하지 않습니다."
           action: "콘솔에서 {{ $labels.vm }} 상태를 확인하고 재부팅하세요. primary였다면 DbNoPrimary 경보를 따르세요."
       - alert: DbReplicationMissing
-        expr: ((count(pg_stat_replication_pg_wal_lsn_diff{state="streaming"}) or vector(0)) < 1) and on() (count(pg_up == 1 and pg_replication_is_replica == 0) == 1)
+        expr: ((count(count by (instance, client_addr) (pg_stat_replication_pg_wal_lsn_diff{state="streaming"})) or vector(0)) < 1) and on() (count(count by (instance) (pg_up == 1 and pg_replication_is_replica == 0)) == 1)
         for: 2m
         labels: { severity: warning }
         annotations:
