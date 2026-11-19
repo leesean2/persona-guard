@@ -32,4 +32,17 @@ docker run -d --name alert-relay --restart unless-stopped --network host -e PORT
   ${relay_image} python -u /relay/onprem-relay.py
 %{ endif ~}
 
+%{ if ops_alerts_enabled ~}
+# Infrastructure alerts from ops-01's Alertmanager to the operations channel (only ops-01 may
+# reach port 8083, see the nftables rules). Same relay program, another webhook.
+install -d -m 700 /etc/persona-guard
+cat > /etc/persona-guard/ops-alert-relay.env <<'EOF'
+SLACK_URL=${ops_slack_webhook_url}
+EOF
+chmod 600 /etc/persona-guard/ops-alert-relay.env
+docker run -d --name ops-alert-relay --restart unless-stopped --network host -e PORT=8083 \
+  --env-file /etc/persona-guard/ops-alert-relay.env \
+  ${relay_image} python -u /relay/onprem-relay.py
+%{ endif ~}
+
 echo "edge bootstrap done"

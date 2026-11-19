@@ -6,7 +6,8 @@ also sits on the `edge` network) forwards the same body to every configured targ
     MM_URL     the in-network Mattermost incoming webhook
     SLACK_URL  the public Slack incoming webhook (optional)
 
-It answers 200 only if every target accepted, so persona-guard's outbox retries otherwise. A retry
+It answers 200 ("ok", like Slack itself) only if every target accepted, so persona-guard's outbox
+and Alertmanager retry otherwise. A retry
 carries the same Idempotency-Key, and the relay remembers which targets already accepted that key,
 so only the failed ones are sent again: Slack does not get a second copy while Mattermost is down.
 The memory is in-process and bounded (MAX_KEYS); after a relay restart a retry may duplicate once.
@@ -74,8 +75,11 @@ class Handler(BaseHTTPRequestHandler):
 
     def _reply(self, code, payload):
         raw = json.dumps(payload).encode()
+        self._send(code, "application/json", raw)
+
+    def _send(self, code, content_type, raw):
         self.send_response(code)
-        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(raw)))
         self.end_headers()
         self.wfile.write(raw)
@@ -109,7 +113,12 @@ class Handler(BaseHTTPRequestHandler):
                         _delivered.popitem(last=False)
         ok = bool(results) and all(v == "already" or 200 <= v < 300 for v in results.values())
         print("forwarded", results, flush=True)
-        self._reply(200 if ok else 502, results)
+        if ok:
+            # Answer like a Slack incoming webhook (200, text/plain "ok"): Alertmanager's Slack
+            # notifier treats any other body as a failed delivery and sends the alert again.
+            self._send(200, "text/plain; charset=utf-8", b"ok")
+        else:
+            self._reply(502, results)
 
     def log_message(self, *args):
         pass

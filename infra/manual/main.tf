@@ -62,6 +62,12 @@ variable "slack_webhook_url" {
   sensitive = true
   default   = ""
 }
+variable "ops_slack_webhook_url" {
+  type        = string
+  sensitive   = true
+  default     = ""
+  description = "Webhook of the Slack operations channel (DB/VM alerts). Empty = no infrastructure alerts."
+}
 variable "db_primary" {
   type        = string
   default     = "db-01"
@@ -94,21 +100,22 @@ resource "random_password" "grafana" {
 }
 
 module "bootstrap" {
-  source               = "../modules/bootstrap"
-  public_ip            = var.public_ip
-  admin_cidr           = var.admin_cidr
-  ssh_public_key       = var.ssh_public_key
-  ghcr_user            = var.ghcr_user
-  ghcr_token           = var.ghcr_token
-  image                = "ghcr.io/${var.ghcr_owner}/persona-guard:${var.image_tag}"
-  relay_image          = "ghcr.io/${var.ghcr_owner}/persona-guard-relay:${var.image_tag}"
-  slack_webhook_url    = var.slack_webhook_url
-  alert_detail         = var.alert_detail
-  db_primary           = var.db_primary
-  db_password          = random_password.db.result
-  replication_password = random_password.replication.result
-  jwt_secret           = random_password.jwt.result
-  grafana_password     = random_password.grafana.result
+  source                = "../modules/bootstrap"
+  public_ip             = var.public_ip
+  admin_cidr            = var.admin_cidr
+  ssh_public_key        = var.ssh_public_key
+  ghcr_user             = var.ghcr_user
+  ghcr_token            = var.ghcr_token
+  image                 = "ghcr.io/${var.ghcr_owner}/persona-guard:${var.image_tag}"
+  relay_image           = "ghcr.io/${var.ghcr_owner}/persona-guard-relay:${var.image_tag}"
+  slack_webhook_url     = var.slack_webhook_url
+  ops_slack_webhook_url = var.ops_slack_webhook_url
+  alert_detail          = var.alert_detail
+  db_primary            = var.db_primary
+  db_password           = random_password.db.result
+  replication_password  = random_password.replication.result
+  jwt_secret            = random_password.jwt.result
+  grafana_password      = random_password.grafana.result
 }
 
 resource "local_sensitive_file" "user_data" {

@@ -1,4 +1,5 @@
-# Monitoring: Prometheus (15 days) + Grafana. Reach Grafana through the edge jump host:
+# Monitoring: Prometheus (15 days) + Grafana, and, with an operations webhook, Alertmanager
+# for DB and VM alerts. Reach Grafana through the edge jump host:
 #   ssh -J ubuntu@<public ip> -L 3000:${ops_app_ip}:3000 ubuntu@${ops_app_ip}
 install -d -m 755 /etc/prometheus /etc/grafana-provisioning/datasources
 install -d -m 755 -o 65534 -g 65534 /srv/prometheus
@@ -7,20 +8,110 @@ install -d -m 755 -o 472 -g 0 /srv/grafana
 cat > /etc/prometheus/prometheus.yml <<'EOF'
 global:
   scrape_interval: 15s
+  evaluation_interval: 15s
 scrape_configs:
   - job_name: node
     static_configs:
-      - targets:
-%{ for t in node_targets ~}
-          - ${t}:9100
+%{ for name, ip in node_targets ~}
+      - targets: ["${ip}:9100"]
+        labels: { vm: "${name}" }
 %{ endfor ~}
   - job_name: postgres
     static_configs:
-      - targets:
-%{ for t in pg_targets ~}
-          - ${t}:9187
+%{ for name, ip in pg_targets ~}
+      - targets: ["${ip}:9187"]
+        labels: { vm: "${name}" }
 %{ endfor ~}
+%{ if ops_alerts_enabled ~}
+rule_files:
+  - /etc/prometheus/alerts.yml
+alerting:
+  alertmanagers:
+    - static_configs:
+        - targets: ["127.0.0.1:9093"]
+%{ endif ~}
 EOF
+
+%{ if ops_alerts_enabled ~}
+# Alert rules. The DB role comes from the exporters (pg_replication_is_replica), so the rules hold
+# whichever node is the primary after a failover. Texts are what the operations channel shows.
+cat > /etc/prometheus/alerts.yml <<'EOF'
+groups:
+  - name: persona-guard-infra
+    rules:
+      - alert: DbNoPrimary
+        expr: (count(pg_up == 1 and pg_replication_is_replica == 0) or vector(0)) < 1
+        for: 30s
+        labels: { severity: critical }
+        annotations:
+          summary: "쓰기 가능한 DB(primary)가 없습니다. 서비스가 중단된 상태입니다."
+          action: "콘솔에서 primary VM을 재부팅하고 1분 안에 돌아오지 않으면 docs/availability.md 4.3 수동 승격 절차를 시작하세요."
+      - alert: DbTwoPrimaries
+        expr: count(pg_up == 1 and pg_replication_is_replica == 0) > 1
+        for: 30s
+        labels: { severity: critical }
+        annotations:
+          summary: "primary로 동작하는 DB가 두 대입니다 (데이터 분기 위험)."
+          action: "앱이 가리키는 DB만 남기고 다른 쪽 postgres 컨테이너를 즉시 멈춘 뒤 standby로 다시 구성하세요 (docs/availability.md 4.3)."
+      - alert: DbDown
+        expr: pg_up == 0 or up{job="postgres"} == 0
+        for: 1m
+        labels: { severity: warning }
+        annotations:
+          summary: "{{ $labels.vm }}의 DB가 응답하지 않습니다."
+          action: "콘솔에서 {{ $labels.vm }} 상태를 확인하고 재부팅하세요. primary였다면 DbNoPrimary 경보를 따르세요."
+      - alert: DbReplicationMissing
+        expr: ((count(pg_stat_replication_pg_wal_lsn_diff{state="streaming"}) or vector(0)) < 1) and on() (count(pg_up == 1 and pg_replication_is_replica == 0) == 1)
+        for: 2m
+        labels: { severity: warning }
+        annotations:
+          summary: "standby가 primary를 복제하고 있지 않습니다. 지금 primary가 멈추면 승격할 대상이 없습니다."
+          action: "standby VM과 postgres 컨테이너, primary의 pg_stat_replication을 확인하세요 (docs/availability.md 4.3 재구성)."
+      - alert: DbReplicationLag
+        expr: max(pg_stat_replication_pg_wal_lsn_diff) > 67108864
+        for: 5m
+        labels: { severity: warning }
+        annotations:
+          summary: "standby 복제 지연이 64MB를 넘었습니다 (현재 {{ $value | humanize1024 }}B)."
+          action: "standby의 디스크·네트워크 상태를 확인하세요. 이 상태로 승격하면 최근 쓰기가 빠질 수 있습니다."
+      - alert: VmDown
+        expr: up{job="node"} == 0
+        for: 1m
+        labels: { severity: warning }
+        annotations:
+          summary: "{{ $labels.vm }} VM이 응답하지 않습니다."
+          action: "콘솔에서 {{ $labels.vm }} 상태를 확인하고 재부팅하세요 (약 50초 자동 복구). edge-01이면 이 경보는 edge가 돌아온 뒤에 도착합니다."
+EOF
+
+# Alertmanager posts Slack-format messages to the ops relay on edge-01, which forwards them to the
+# operations channel. Critical alerts call @here; every alert also reports its recovery.
+install -d -m 755 /etc/alertmanager
+install -d -m 755 -o 65534 -g 65534 /srv/alertmanager
+cat > /etc/alertmanager/alertmanager.yml <<'EOF'
+route:
+  receiver: ops-slack
+  group_by: [alertname, vm]
+  group_wait: 10s
+  group_interval: 1m
+  repeat_interval: 2h
+  routes:
+    - matchers: [severity="critical"]
+      receiver: ops-slack
+      repeat_interval: 15m
+receivers:
+  - name: ops-slack
+    slack_configs:
+      - api_url: "${ops_relay_url}"
+        send_resolved: true
+        color: '{{ if eq .Status "firing" }}{{ if eq .CommonLabels.severity "critical" }}danger{{ else }}warning{{ end }}{{ else }}good{{ end }}'
+        title: '{{ if eq .Status "firing" }}[장애{{ if eq .CommonLabels.severity "critical" }} 긴급{{ end }}]{{ else }}[해결]{{ end }} persona-guard {{ .CommonLabels.alertname }}'
+        text: >-
+          {{ if and (eq .Status "firing") (eq .CommonLabels.severity "critical") }}<!here> {{ end }}{{ range .Alerts }}{{ if eq .Status "firing" }}• {{ .Annotations.summary }}
+          → {{ .Annotations.action }}
+          {{ else }}• 해결됨: {{ .Annotations.summary }}
+          {{ end }}{{ end }}
+EOF
+%{ endif ~}
 
 cat > /etc/grafana-provisioning/datasources/prometheus.yml <<'EOF'
 apiVersion: 1
@@ -52,5 +143,13 @@ docker run -d --name grafana --restart unless-stopped --network host \
   -v /srv/grafana:/var/lib/grafana \
   -v /etc/grafana-provisioning/datasources:/etc/grafana/provisioning/datasources:ro \
   grafana/grafana-oss:11.2.0
+
+%{ if ops_alerts_enabled ~}
+retry docker pull prom/alertmanager:v0.27.0
+docker run -d --name alertmanager --restart unless-stopped --network host \
+  -v /etc/alertmanager:/etc/alertmanager:ro -v /srv/alertmanager:/alertmanager \
+  prom/alertmanager:v0.27.0 --config.file=/etc/alertmanager/alertmanager.yml \
+  --storage.path=/alertmanager --web.listen-address=127.0.0.1:9093 --cluster.listen-address=
+%{ endif ~}
 
 echo "ops bootstrap done"

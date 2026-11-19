@@ -55,6 +55,16 @@ ssh -J ubuntu@<공인IP>,ubuntu@172.16.2.20 ubuntu@172.16.3.10 `
 
 각 VM의 부트스트랩 로그: `sudo tail /var/log/pg-bootstrap.log` (마지막 줄 `... bootstrap done`).
 
+## 4.5 장애 경보 채널 (선택)
+
+DB·VM 장애 경보를 탐지 알림과 다른 Slack 채널로 받으려면 그 채널의 Incoming Webhook을 `manual.tfvars`에 넣고 userdata를 다시 만듭니다.
+
+```hcl
+ops_slack_webhook_url = "https://hooks.slack.com/services/..."   # 운영 채널 (탐지 채널과 다른 Webhook)
+```
+
+edge-01에 운영 relay(8083)가, ops-01에 Alertmanager와 경보 규칙이 추가됩니다. 경보 목록과 한계는 [docs/availability.md 4.5](../../docs/availability.md)를 보세요.
+
 ## 5. 토큰 (재)발급
 
 화면(`/report`, `/analyst`)과 API는 HS256 토큰으로 로그인합니다. 토큰에는 만료가 있어서(기본 구성원·분석가 7일, 관리자 24시간) 만료되면 401이 납니다. `mint-tokens.ps1`이 이 폴더의 `terraform.tfstate`에서 실행 중인 VM과 같은 JWT 비밀을 읽어 새 토큰을 만듭니다. 사용자 ID는 고정이라 재발급해도 같은 사람으로 남습니다.

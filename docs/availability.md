@@ -106,6 +106,37 @@ ssh -J ubuntu@10.0.1.104 ubuntu@172.16.2.11 "sudo docker start persona-guard"   
 
 콘솔 → Network → 해당 네트워크 → **Restart network**(Clean up 체크 해제). VR이 다시 만들어지는 동안(수십 초~수 분) 그 네트워크는 끊깁니다. 방화벽·포트포워딩·egress 규칙은 CloudStack이 다시 적용합니다.
 
+### 4.5 장애 경보 (Slack 운영 채널)
+
+탐지 알림(신고·판정)과 섞이지 않도록 **운영 채널을 따로** 둡니다. `ops_slack_webhook_url`을 넣으면 켜집니다.
+
+```
+Prometheus(ops-01) ─ 규칙 평가 ─→ Alertmanager(ops-01) ─→ ops-alert-relay(edge-01:8083) ─→ 운영 채널
+앱(app-01/02) ─ 탐지 알림 ─→ alert-relay(edge-01:8082) ─→ 탐지 채널
+```
+
+edge의 방화벽은 8082를 앱 서버에만, 8083을 ops-01에만 엽니다. 그래서 두 종류의 알림이 서로의 채널로 갈 수 없고, 운영 채널 Webhook 주소는 edge에만 있습니다.
+
+| 경보 | 조건 | 등급 | 하는 일 |
+|---|---|---|---|
+| DbNoPrimary | 쓰기 가능한 DB(primary)가 30초 넘게 없음 | 긴급 (`@here`) | primary 재부팅, 1분 안에 안 돌아오면 4.3 승격 |
+| DbTwoPrimaries | primary가 두 대 (승격 뒤 옛 primary가 살아남) | 긴급 (`@here`) | 앱이 가리키지 않는 쪽 postgres 즉시 정지 후 standby로 재구성 |
+| DbDown | DB 한 대가 1분 넘게 응답 없음 | 경고 | 해당 VM 확인·재부팅 |
+| DbReplicationMissing | primary는 있는데 복제 중인 standby가 2분 넘게 없음 | 경고 | standby 복구 (이 상태에서 primary가 죽으면 승격 대상이 없음) |
+| DbReplicationLag | standby가 5분 넘게 64MB 이상 뒤처짐 | 경고 | standby 디스크·네트워크 확인 |
+| VmDown | VM 한 대가 1분 넘게 응답 없음 | 경고 | 해당 VM 확인·재부팅 |
+
+- DB 역할은 exporter가 알려 주는 값(`pg_replication_is_replica`)으로 판단하므로, 승격 뒤에도 규칙을 고칠 필요가 없습니다.
+- 복구되면 같은 채널에 **[해결]** 알림이 옵니다. 긴급 경보는 해결될 때까지 15분마다, 경고는 2시간마다 다시 알립니다.
+- 알림까지 걸리는 시간: 수집 간격 15초 + 조건 유지 시간 + 묶음 대기 10초. DbNoPrimary는 약 1분입니다.
+- 로컬 검증(2026-11-19, PostgreSQL 16 primary/standby + 실제 relay 이미지 + Slack 대역): standby 정지 → DbDown·DbReplicationMissing, 재시작 → 둘 다 [해결]; primary 정지 → DbNoPrimary(`@here`)·DbDown, 재시작 → [해결]; standby를 승격해 primary 두 대 → DbTwoPrimaries.
+
+**한계**
+
+- **edge-01이 죽으면 경보도 못 나갑니다.** 운영 relay가 edge에 있고 다른 VM은 밖으로 나갈 수 없기 때문입니다. Alertmanager가 재시도하므로 edge가 돌아오면 늦게 도착합니다. 이때는 사용자 접속도 끊겨 바로 드러납니다.
+- **ops-01이 죽으면 경보가 멈춥니다.** 감시하는 쪽이 한 대라서 생기는 단일 장애점입니다. 외부 heartbeat 서비스(일정 시간 신호가 없으면 알려 주는 서비스)를 붙이면 보완할 수 있지만 아직 없습니다.
+- 앱 자체의 오류율·응답 시간 경보는 없습니다(앱 지표를 수집하지 않음). 앱 한 대 장애는 무중단이라 VmDown으로 충분하다고 보았습니다.
+
 ## 5. 아직 없는 것
 
 - **DB 백업:** 루트 디스크에만 데이터가 있고 정기 `pg_dump`가 없습니다.

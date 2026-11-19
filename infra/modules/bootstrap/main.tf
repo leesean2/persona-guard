@@ -27,6 +27,10 @@ locals {
     ghcr_token     = var.ghcr_token
   }
   slack_enabled = var.slack_webhook_url != ""
+  # Infrastructure alerts (Prometheus -> Alertmanager on ops-01 -> ops-alert-relay on edge -> the
+  # operations channel). A relay of their own, so detection alerts and infrastructure alerts
+  # cannot end up in each other's channel.
+  ops_alerts_enabled = var.ops_slack_webhook_url != ""
 
   # The DB roles: which node the apps write to and which one replicates from it.
   db_primary_ip = var.db_primary == "db-01" ? local.ip.db1 : local.ip.db2
@@ -37,7 +41,7 @@ locals {
     edge = <<-EOT
       ip saddr ${var.admin_cidr} tcp dport { 22, 443 } accept
       ip saddr { ${join(", ", local.ip.app_app)} } tcp dport { 8081, 8082 } accept
-      ip saddr ${local.ip.ops_app} tcp dport 9100 accept
+      ip saddr ${local.ip.ops_app} tcp dport { 8083, 9100 } accept
     EOT
     app  = <<-EOT
       ip saddr ${local.ip.edge_app} tcp dport { 22, 8080 } accept
@@ -62,11 +66,13 @@ locals {
         nft_rules = local.nft.edge
       })),
       templatefile("${path.module}/../../cloud-init/edge.sh.tftpl", {
-        public_ip         = var.public_ip
-        haproxy_cfg       = trimsuffix(templatefile("${path.module}/../../haproxy.cfg.tftpl", { app_ips = local.ip.app_app }), "\n")
-        relay_image       = var.relay_image
-        slack_enabled     = local.slack_enabled
-        slack_webhook_url = var.slack_webhook_url
+        public_ip             = var.public_ip
+        haproxy_cfg           = trimsuffix(templatefile("${path.module}/../../haproxy.cfg.tftpl", { app_ips = local.ip.app_app }), "\n")
+        relay_image           = var.relay_image
+        slack_enabled         = local.slack_enabled
+        slack_webhook_url     = var.slack_webhook_url
+        ops_alerts_enabled    = local.ops_alerts_enabled
+        ops_slack_webhook_url = var.ops_slack_webhook_url
       }),
     ]))
     app = [for i in range(2) : (join("\n", [
@@ -110,10 +116,19 @@ locals {
         nft_rules = local.nft.ops
       })),
       templatefile("${path.module}/../../cloud-init/ops.sh.tftpl", {
-        ops_app_ip       = local.ip.ops_app
-        grafana_password = var.grafana_password
-        node_targets     = concat([local.ip.edge_app], local.ip.app_app, ["127.0.0.1", local.ip.db1, local.ip.db2])
-        pg_targets       = [local.ip.db1, local.ip.db2]
+        ops_app_ip         = local.ip.ops_app
+        grafana_password   = var.grafana_password
+        ops_alerts_enabled = local.ops_alerts_enabled
+        ops_relay_url      = "http://${local.ip.edge_app}:8083/hook"
+        node_targets = {
+          "edge-01" = local.ip.edge_app
+          "app-01"  = local.ip.app_app[0]
+          "app-02"  = local.ip.app_app[1]
+          "ops-01"  = "127.0.0.1"
+          "db-01"   = local.ip.db1
+          "db-02"   = local.ip.db2
+        }
+        pg_targets = { "db-01" = local.ip.db1, "db-02" = local.ip.db2 }
       }),
     ]))
   }

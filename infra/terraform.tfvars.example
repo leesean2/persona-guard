@@ -12,3 +12,4 @@ ghcr_token = ""
 
 # Slack incoming webhook. Empty = no alert delivery.
 slack_webhook_url = ""
+ops_slack_webhook_url = ""   # separate operations channel for DB/VM alerts
