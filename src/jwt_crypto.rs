@@ -287,12 +287,12 @@ mod tests {
         let token = encode(
             &Header::new(Algorithm::HS256),
             &sent,
-            &EncodingKey::from_secret(SECRET),
+            &EncodingKey::from_secret(SECRET).unwrap(),
         )
         .unwrap();
         let back = decode::<C>(
             &token,
-            &DecodingKey::from_secret(SECRET),
+            &DecodingKey::from_secret(SECRET).unwrap(),
             &Validation::new(Algorithm::HS256),
         )
         .unwrap();
@@ -314,7 +314,7 @@ mod tests {
         let token = encode(
             &Header::new(Algorithm::HS256),
             &claims(),
-            &EncodingKey::from_secret(SECRET),
+            &EncodingKey::from_secret(SECRET).unwrap(),
         )
         .unwrap();
         let v = Validation::new(Algorithm::HS256);
@@ -322,7 +322,7 @@ mod tests {
         // another secret
         assert!(decode::<C>(
             &token,
-            &DecodingKey::from_secret(b"another secret, 32 bytes long!!!"),
+            &DecodingKey::from_secret(b"another secret, 32 bytes long!!!").unwrap(),
             &v
         )
         .is_err());
@@ -335,7 +335,7 @@ mod tests {
             if first == 'A' { 'B' } else { 'A' },
             &sig[1..]
         );
-        assert!(decode::<C>(&bad, &DecodingKey::from_secret(SECRET), &v).is_err());
+        assert!(decode::<C>(&bad, &DecodingKey::from_secret(SECRET).unwrap(), &v).is_err());
         // payload swapped under the old signature
         let parts: Vec<&str> = token.split('.').collect();
         let other = encode(
@@ -344,7 +344,7 @@ mod tests {
                 sub: "admin".into(),
                 exp: claims().exp,
             },
-            &EncodingKey::from_secret(b"k"),
+            &EncodingKey::from_secret(b"k").unwrap(),
         )
         .unwrap();
         let forged = format!(
@@ -353,15 +353,23 @@ mod tests {
             other.split('.').nth(1).unwrap(),
             parts[2]
         );
-        assert!(decode::<C>(&forged, &DecodingKey::from_secret(SECRET), &v).is_err());
+        assert!(decode::<C>(&forged, &DecodingKey::from_secret(SECRET).unwrap(), &v).is_err());
 
         // the provider itself refuses anything but HS256, independent of Validation
-        assert!(signer(&Algorithm::HS384, &EncodingKey::from_secret(SECRET)).is_err());
-        assert!(verifier(&Algorithm::RS256, &DecodingKey::from_secret(SECRET)).is_err());
+        assert!(signer(
+            &Algorithm::HS384,
+            &EncodingKey::from_secret(SECRET).unwrap()
+        )
+        .is_err());
+        assert!(verifier(
+            &Algorithm::RS256,
+            &DecodingKey::from_secret(SECRET).unwrap()
+        )
+        .is_err());
         assert!(encode(
             &Header::new(Algorithm::HS512),
             &claims(),
-            &EncodingKey::from_secret(SECRET)
+            &EncodingKey::from_secret(SECRET).unwrap()
         )
         .is_err());
     }
@@ -375,7 +383,7 @@ mod tests {
         let mut point = vec![0x04];
         point.extend([7u8; 64]);
         let ec = DecodingKey::from_ec_der(&point);
-        let secret = DecodingKey::from_secret(SECRET);
+        let secret = DecodingKey::from_secret(SECRET).unwrap();
 
         assert!(
             verifier(&Algorithm::HS256, &rsa).is_err(),
