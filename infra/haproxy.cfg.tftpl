@@ -24,7 +24,7 @@ frontend https
 # Metrics for ops-01's Prometheus (backend/server states). Port 8405 is open to ops-01 only.
 frontend metrics
   bind :8405
-  no log
+  http-request set-log-level silent
   http-request use-service prometheus-exporter if { path /metrics }
   http-request deny
 
