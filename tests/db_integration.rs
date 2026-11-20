@@ -64,7 +64,7 @@ fn bearer(sub: Uuid, role: Role) -> String {
     let t = encode(
         &Header::default(),
         &claims,
-        &EncodingKey::from_secret(SECRET.as_bytes()),
+        &EncodingKey::from_secret(SECRET.as_bytes()).unwrap(),
     )
     .unwrap();
     format!("Bearer {t}")
@@ -1953,21 +1953,17 @@ async fn company_sso_tokens_authenticate_map_roles_and_keep_the_other_paths_clos
     // The real danger of an unset secret: HMAC accepts an empty key, so a token signed with ""
     // would verify against "". It must be refused because HS256 is switched off, not merely
     // because the signature happens to differ.
-    persona_guard::jwt_crypto::install();
+    // jsonwebtoken 12 refuses to build an empty HMAC key, so sign the forgery by hand: the same
+    // HS256 construction an attacker would use.
     let forged_with_empty_secret = format!(
         "Bearer {}",
-        encode(
-            &Header::default(),
-            &Claims {
-                sub: Uuid::new_v4(),
-                role: Role::Admin,
-                exp: (chrono::Utc::now().timestamp() + 3600) as usize,
-                email: None,
-                name: None,
-            },
-            &EncodingKey::from_secret(b""),
-        )
-        .unwrap()
+        hs256_with_empty_key(&Claims {
+            sub: Uuid::new_v4(),
+            role: Role::Admin,
+            exp: (chrono::Utc::now().timestamp() + 3600) as usize,
+            email: None,
+            name: None,
+        })
     );
     let (code, _) = call(
         &app_no_secret,
@@ -2181,4 +2177,29 @@ async fn long_conversations_fit_the_report_body_limit(pool: PgPool) {
     assert!(body.to_string().len() > persona_guard::api::MAX_REPORT_BODY_BYTES);
     let (status, _) = call(&app, Method::POST, "/reports", &member, Some(body)).await;
     assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE);
+}
+
+/// `header.claims.signature` signed with HMAC-SHA256 under an empty key (base64url, no padding).
+fn hs256_with_empty_key(claims: &Claims) -> String {
+    use hmac::{Hmac, KeyInit, Mac};
+    fn b64url(data: &[u8]) -> String {
+        const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+        let mut out = String::new();
+        for chunk in data.chunks(3) {
+            let n = chunk.iter().fold(0u32, |acc, b| (acc << 8) | u32::from(*b))
+                << (8 * (3 - chunk.len()));
+            for i in 0..=chunk.len() {
+                out.push(T[((n >> (18 - 6 * i)) & 63) as usize] as char);
+            }
+        }
+        out
+    }
+    let signing_input = format!(
+        "{}.{}",
+        b64url(br#"{"typ":"JWT","alg":"HS256"}"#),
+        b64url(&serde_json::to_vec(claims).unwrap())
+    );
+    let mut mac = Hmac::<sha2::Sha256>::new_from_slice(b"").unwrap();
+    mac.update(signing_input.as_bytes());
+    format!("{signing_input}.{}", b64url(&mac.finalize().into_bytes()))
 }

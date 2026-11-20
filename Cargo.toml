@@ -29,7 +29,7 @@ idna = "1"
 # fixed release; `cargo audit` would fail) and `aws_lc_rs` a C library, for algorithms we never
 # accept. We install our own HS256-only provider instead. `use_pem` is off: keys are shared
 # secrets, never PEM.
-jsonwebtoken = { version = "11", default-features = false }
+jsonwebtoken = { version = "12", default-features = false }
 sha2 = "0.11"
 # RS256/ES256 signature verification for OIDC tokens (src/jwt_crypto.rs). Already built: rustls
 # uses ring, so naming it here adds no crate (and keeps the `rsa` crate out of the build).

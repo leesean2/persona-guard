@@ -50,13 +50,11 @@ pub fn verify(token: &str, secret: &str) -> Result<Claims, AppError> {
     crate::jwt_crypto::install();
     let mut validation = Validation::new(Algorithm::HS256);
     validation.validate_nbf = true;
-    decode::<Claims>(
-        token,
-        &DecodingKey::from_secret(secret.as_bytes()),
-        &validation,
-    )
-    .map(|d| d.claims)
-    .map_err(|_| AppError::Unauthorized)
+    // jsonwebtoken 12 refuses an empty HMAC key; with no usable secret no token is valid.
+    let key = DecodingKey::from_secret(secret.as_bytes()).map_err(|_| AppError::Unauthorized)?;
+    decode::<Claims>(token, &key, &validation)
+        .map(|d| d.claims)
+        .map_err(|_| AppError::Unauthorized)
 }
 
 /// Extractor: rejects the request with 401 unless a valid bearer token is present.
@@ -138,7 +136,7 @@ mod tests {
                 email: None,
                 name: None,
             },
-            &EncodingKey::from_secret(secret.as_bytes()),
+            &EncodingKey::from_secret(secret.as_bytes()).unwrap(),
         )
         .unwrap()
     }
@@ -176,7 +174,7 @@ mod tests {
                 "nbf": far_future(),
                 "exp": far_future() + 3600,
             }),
-            &EncodingKey::from_secret(SECRET.as_bytes()),
+            &EncodingKey::from_secret(SECRET.as_bytes()).unwrap(),
         )
         .unwrap();
         assert!(verify(&future_nbf, SECRET).is_err());
