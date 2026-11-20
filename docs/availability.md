@@ -125,18 +125,32 @@ edge의 방화벽은 8082를 앱 서버에만, 8083을 ops-01에만 엽니다. �
 | DbReplicationMissing | primary는 있는데 복제 중인 standby가 2분 넘게 없음 | 경고 | standby 복구 (이 상태에서 primary가 죽으면 승격 대상이 없음) |
 | DbReplicationLag | standby가 5분 넘게 64MB 이상 뒤처짐 | 경고 | standby 디스크·네트워크 확인 |
 | VmDown | VM 한 대가 1분 넘게 응답 없음 | 경고 | 해당 VM 확인·재부팅 |
+| ServiceDown | HAProxy 뒤의 앱 서버가 30초 넘게 하나도 없음 (사용자 503) | 긴급 (`@here`) | app-01/02 컨테이너·`/ready` 확인 |
+| HaproxyDown | edge-01의 HAProxy가 1분 넘게 응답 없음 | 긴급 (`@here`) | `docker restart haproxy` |
+| AppNodeDown | 앱 한 대가 1분 넘게 HAProxy에서 빠짐 (서비스는 계속) | 경고 | 해당 노드 컨테이너·로그 확인 |
+| DiskSpaceLow / DiskSpaceCritical | 루트 디스크 남은 공간 15% 미만 10분 / 5% 미만 5분 | 경고 / 긴급 | 이미지·로그·WAL 정리 |
+| DbDiskFillingUp | DB 디스크가 지금 추세로 24시간 안에 가득 참 | 경고 | 증가 원인 확인 |
+| MemoryLow | 사용 가능 메모리 10% 미만 10분 | 경고 | `docker stats` 확인 |
+| AlertDeliveryStuck / AlertDeliveryFailed | 탐지 알림이 10분 넘게 못 나감 / 최근 1시간에 재시도를 다 쓰고 실패 | 경고 | alert-relay·탐지 Webhook 확인, 그동안 분석가 화면 직접 확인 |
+| EvaluationStuck / EvaluationFailed | 신고 평가가 10분 넘게 안 끝남 / 최근 1시간에 최종 실패 | 경고 | 앱 로그 확인, 실패 건 재평가 |
 
+- **대기열 경보는 "밀린 일"만 셉니다.** 탐지 알림·평가는 DB의 대기열(`alert_deliveries`, `evaluation_jobs`)에서 10분 넘게 처리되지 않았거나 최근 1시간에 최종 실패한 건만 셉니다. 신고가 없으면 대기열이 비어 있어 울리지 않으므로, 사용량이 적은 지금도 오탐이 없습니다. 반대로 신고가 하나도 없을 때 탐지 Webhook이 이미 망가져 있는지는 알 수 없습니다(첫 실패 때 알게 됨).
+- **억제 규칙(원인 하나 = 메시지 하나):** `DbNoPrimary`가 울리면 그 결과인 `DbDown`·`DbReplicationMissing`·`ServiceDown`·`AppNodeDown`·대기열 지연은 보내지 않습니다. `VmDown`은 같은 VM의 DB·앱·디스크·메모리 경보를, `ServiceDown`·`HaproxyDown`은 `AppNodeDown`과 대기열 지연을, `DiskSpaceCritical`은 같은 VM의 `DiskSpaceLow`를 숨깁니다. 원인이 해결되면 숨겨졌던 경보 중 아직 남은 것만 이어서 옵니다.
+- DB가 멈춘 동안에는 대기열 지표도 읽을 수 없어 대기열 경보가 [해결]로 바뀔 수 있습니다. DB가 돌아온 뒤에도 조건이 남아 있으면 다시 울립니다.
+- 계획 작업(재부팅, 장애 전환 훈련) 중에는 무음(silence)을 걸어 둡니다: ops-01에서 `docker exec alertmanager amtool --alertmanager.url=http://127.0.0.1:9093 silence add --duration=30m --comment="계획 작업" vm=db-01` (끝나면 `silence expire <id>`).
 - DB 역할은 exporter가 알려 주는 값(`pg_replication_is_replica`)으로 판단하므로, 승격 뒤에도 규칙을 고칠 필요가 없습니다.
 - DB 개수는 수집 주소별로 한 번만 셉니다. 수집 이름표를 바꾸고 Prometheus를 재시작하면 옛 기록이 최대 5분간 함께 남아, 그냥 세면 같은 DB가 두 번 세어집니다(2026-11-19 반영 직후 `DbTwoPrimaries` 오탐 1회의 원인).
 - 복구되면 같은 채널에 **[해결]** 알림이 옵니다. 긴급 경보는 해결될 때까지 15분마다, 경고는 2시간마다 다시 알립니다.
 - 알림까지 걸리는 시간: 수집 간격 15초 + 조건 유지 시간 + 묶음 대기 10초. DbNoPrimary는 약 1분입니다.
+- 로컬 검증(2026-11-20, 실제 앱 2대 + HAProxy 3.0 + 실제 relay + PostgreSQL 16): 앱 1대 정지 → AppNodeDown; 2대 정지 → ServiceDown(`@here`)만 전송되고 AppNodeDown은 억제; HAProxy 정지 → HaproxyDown; relay 정지 상태로 위험 신고 → 10분 경과 시 AlertDeliveryStuck, relay 복구 후 전송·[해결]; 최종 실패 알림·평가 → AlertDeliveryFailed·EvaluationFailed, 1시간 지나면 [해결]; 10분 밀린 평가 → EvaluationStuck; DB 정지 → DbNoPrimary 하나만 전송(나머지 억제); 실제 디스크 여유 8% → DiskSpaceLow; 메모리·디스크 위급·24시간 예측은 promtool 단위 시험으로 확인.
 - 로컬 검증(2026-11-19, PostgreSQL 16 primary/standby + 실제 relay 이미지 + Slack 대역): standby 정지 → DbDown·DbReplicationMissing, 재시작 → 둘 다 [해결]; primary 정지 → DbNoPrimary(`@here`)·DbDown, 재시작 → [해결]; standby를 승격해 primary 두 대 → DbTwoPrimaries.
 
 **한계**
 
 - **edge-01이 죽으면 경보도 못 나갑니다.** 운영 relay가 edge에 있고 다른 VM은 밖으로 나갈 수 없기 때문입니다. Alertmanager가 재시도하므로 edge가 돌아오면 늦게 도착합니다. 이때는 사용자 접속도 끊겨 바로 드러납니다.
 - **ops-01이 죽으면 경보가 멈춥니다.** 감시하는 쪽이 한 대라서 생기는 단일 장애점입니다. 외부 heartbeat 서비스(일정 시간 신호가 없으면 알려 주는 서비스)를 붙이면 보완할 수 있지만 아직 없습니다.
-- 앱 자체의 오류율·응답 시간 경보는 없습니다(앱 지표를 수집하지 않음). 앱 한 대 장애는 무중단이라 VmDown으로 충분하다고 보았습니다.
+- 앱 자체의 오류율·응답 시간 경보는 없습니다(앱 지표를 수집하지 않음). 서비스 가용성은 HAProxy가 보는 앱 상태(`ServiceDown`, `AppNodeDown`)로 판단합니다.
+- 대기열 지표는 postgres-exporter의 사용자 정의 쿼리(`--extend.query-path`)로 만듭니다. v0.15에서 "사용 중단 예정(deprecated)" 경고가 나오지만 동작합니다. exporter를 올릴 때 이 기능이 빠졌는지 확인하세요.
 
 ## 5. 아직 없는 것
 
