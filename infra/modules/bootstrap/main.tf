@@ -41,7 +41,7 @@ locals {
     edge = <<-EOT
       ip saddr ${var.admin_cidr} tcp dport { 22, 443 } accept
       ip saddr { ${join(", ", local.ip.app_app)} } tcp dport { 8081, 8082 } accept
-      ip saddr ${local.ip.ops_app} tcp dport { 8083, 9100 } accept
+      ip saddr ${local.ip.ops_app} tcp dport { 8083, 8405, 9100 } accept
     EOT
     app  = <<-EOT
       ip saddr ${local.ip.edge_app} tcp dport { 22, 8080 } accept
@@ -128,7 +128,8 @@ locals {
           "db-01"   = local.ip.db1
           "db-02"   = local.ip.db2
         }
-        pg_targets = { "db-01" = local.ip.db1, "db-02" = local.ip.db2 }
+        pg_targets     = { "db-01" = local.ip.db1, "db-02" = local.ip.db2 }
+        haproxy_target = "${local.ip.edge_app}:8405"
       }),
     ]))
   }

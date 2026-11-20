@@ -21,6 +21,13 @@ frontend https
   http-request set-header X-Forwarded-Proto https
   default_backend app
 
+# Metrics for ops-01's Prometheus (backend/server states). Port 8405 is open to ops-01 only.
+frontend metrics
+  bind :8405
+  no log
+  http-request use-service prometheus-exporter if { path /metrics }
+  http-request deny
+
 # /ready checks the database too; a node that fails twice (4 s) stops getting traffic.
 backend app
   option httpchk GET /ready
