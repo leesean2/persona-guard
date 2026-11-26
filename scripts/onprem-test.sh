@@ -489,18 +489,18 @@ wait_channel_has "위험 신고 접수.*케이스 $CASE5" 30 || fail "4: 접수 
 api "$ANALYST1" GET "/cases" | grep -q "$CASE5" || fail "4: 분석가 대기 목록에 이번 케이스가 없음"
 api "$ANALYST1" GET "/reports/$REPORT5" | grep -q '"signals"' || fail "4: 케이스 상세(신호)를 볼 수 없음"
 pass "4: 분석가 대기 목록과 케이스 상세(신호·근거)에 이번 케이스가 보임 ($CASE5)"
-# 3-way split on the non-alerted LOW case $C -> UNDETERMINED (NO_MAJORITY), then admin reopens it:
+# 3-way split on the non-alerted LOW case $C -> UNDETERMINED (NO_MAJORITY), then analyst reopens it:
 if [ -n "${C:-}" ]; then
   api "$ANALYST1" POST "/cases/$C/verdict" '{"verdict":"TRUE_POSITIVE"}' | grep -q '"status": *"IN_REVIEW"' || fail "4: 3방향 불일치 1표 실패"
   api "$ANALYST2" POST "/cases/$C/verdict" '{"verdict":"FALSE_POSITIVE"}' | grep -q '"status": *"IN_REVIEW"' || fail "4: 3방향 불일치 2표 실패"
   SPLIT=$(api "$ANALYST3" POST "/cases/$C/verdict" '{"verdict":"UNDETERMINED"}')
   echo "$SPLIT" | grep -q '"verdict": *"UNDETERMINED"' && echo "$SPLIT" | grep -q '"verdict_basis": *"NO_MAJORITY"' \
     || { echo "$SPLIT"; fail "4: 3방향 불일치가 UNDETERMINED(NO_MAJORITY)로 확정되지 않음"; }
-  api "$ANALYST1" PATCH "/cases/$C" '{"status":"IN_REVIEW","reason":"온프렘 테스트: 재검토"}' | grep -q '"FORBIDDEN"' || fail "4: 일반 분석가가 닫힌 케이스를 다시 열 수 있음"
-  api "$ADMIN" PATCH "/cases/$C" '{"status":"IN_REVIEW"}' | grep -q '"BAD_REQUEST"' || fail "4: 사유 없이 닫힌 케이스를 다시 열 수 있음"
-  api "$ADMIN" PATCH "/cases/$C" '{"status":"IN_REVIEW","reason":"온프렘 테스트: 3방향 불일치 재검토"}' | grep -q '"status": *"IN_REVIEW"' || fail "4: 관리자가 사유를 적어도 닫힌 케이스를 다시 열지 못함"
+  api "$ADMIN" PATCH "/cases/$C" '{"status":"IN_REVIEW","reason":"온프렘 테스트: 재검토"}' | grep -q '"FORBIDDEN"' || fail "4: 관리자가 닫힌 케이스를 다시 열 수 있음"
+  api "$ANALYST1" PATCH "/cases/$C" '{"status":"IN_REVIEW"}' | grep -q '"BAD_REQUEST"' || fail "4: 사유 없이 닫힌 케이스를 다시 열 수 있음"
+  api "$ANALYST1" PATCH "/cases/$C" '{"status":"IN_REVIEW","reason":"온프렘 테스트: 3방향 불일치 재검토"}' | grep -q '"status": *"IN_REVIEW"' || fail "4: 분석가가 사유를 적어도 닫힌 케이스를 다시 열지 못함"
   api "$ANALYST1" GET "/cases/$C" | grep -q '"round": *2' || fail "4: 다시 연 케이스의 투표 라운드가 2로 증가하지 않음"
-  pass "4: 3방향 불일치 → UNDETERMINED(NO_MAJORITY) 확정, 사유 없는 재오픈 거부, 관리자 재검토 오픈 시 라운드 2로 초기화 확인"
+  pass "4: 3방향 불일치 → UNDETERMINED(NO_MAJORITY) 확정, 관리자 재오픈 거부, 분석가 사유 재오픈 시 라운드 2로 초기화 확인"
 fi
 # 2 analysts agree on FALSE_POSITIVE for $CASE5: a majority of 3, so the 2nd vote closes the case.
 OUT1=$(api "$ANALYST1" POST "/cases/$CASE5/verdict" '{"verdict":"FALSE_POSITIVE","note":"화면 테스트 메모 — 채널에 나오면 안 됨","signal_feedback":{"REQ_FILE_INSTALL":"WRONG"}}')

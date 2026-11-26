@@ -356,7 +356,7 @@
           const ov = out.votes || vt;
           if (out.status === "CLOSED") {
             say("판정이 확정되었습니다: " + ((VERDICTS[out.verdict] || [out.verdict])[0]) + " (" + ov.cast + "/" + ov.quorum + "). " + (out.alert_queued
-              ? "최종 판정 알림을 보냈습니다. Slack 알림 채널에서 확인하세요."
+              ? "최종 판정 알림을 보냈습니다. 설정된 채널(Mattermost·Slack)에서 확인하세요."
               : "이 케이스는 최종 판정 알림 대상이 아닙니다 (접수 알림이 가지 않았거나, 알림이 꺼져 있음)."), "ok");
           } else {
             say("투표를 저장했습니다: 현재 " + ov.cast + "/" + ov.quorum + ", 남은 투표 최대 " + ov.remaining + "표 · 내 판정: " + ((VERDICTS[out.my_verdict] || [out.my_verdict])[0]) + ". 확정 전에는 알림이 가지 않습니다.", "ok");
