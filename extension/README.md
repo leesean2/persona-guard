@@ -1,5 +1,7 @@
 # persona-guard 신고 확장 (Chrome / Edge)
 
+**한국어** | [English](README.en.md)
+
 LinkedIn에서 받은 의심스러운 접촉(가짜 리크루터, 코딩 과제 위장 악성코드 등)을 **한 번의 클릭으로 persona-guard에 신고**하는 확장입니다. 서버의 `POST /api/v1/reports`를 그대로 쓰므로 서버 쪽 변경은 없습니다.
 
 ## 하는 일과 하지 않는 일

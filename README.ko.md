@@ -79,7 +79,7 @@ curl http://127.0.0.1:8080/ready                 # -> ready
 ```
 개발용 토큰은 `scripts/onprem-token.sh` 또는 아래 [인증](#인증-및-사내-sso-연동-jwt--oidc) 절의 형식으로 만들어 `/report`(신고), `/analyst`(분석가)에 붙여 넣습니다. 영어 문서: [README.md](README.md).
 
-> 아래부터는 운영·구성 상세 문서입니다. 분석가 안내(`docs/analyst-guide.md`), 확장 배포(`docs/extension-deployment.md`, `extension/README.md`)는 현재 한국어로만 제공됩니다.
+> 아래부터는 운영·구성 상세 문서입니다. 분석가 안내, 확장 배포 문서는 한국어와 영어(`*.en.md`)로 제공됩니다. 기여는 [CONTRIBUTING.md](CONTRIBUTING.md), 보안 신고는 [SECURITY.md](SECURITY.md), 라이선스는 [Apache-2.0](LICENSE)입니다.
 
 ---
 

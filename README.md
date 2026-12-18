@@ -148,7 +148,7 @@ Tokens are verified by their `alg`: HS256 with `JWT_SECRET` (`{"sub": <uuid>, "r
 - Signs in with company SSO (authorization code + PKCE through `chrome.identity`) or a pasted token; the token lives in browser memory only.
 - IT can push the server address and IdP settings and force-install it through browser policy (`storage.managed`).
 
-Install for development: open `chrome://extensions`, enable Developer mode, **Load unpacked**, pick `extension/`. Rollout guide: [`docs/extension-deployment.md`](docs/extension-deployment.md) (Korean). Notes: [`extension/README.md`](extension/README.md) (Korean).
+Install for development: open `chrome://extensions`, enable Developer mode, **Load unpacked**, pick `extension/`. Rollout guide: [`docs/extension-deployment.en.md`](docs/extension-deployment.en.md). Notes: [`extension/README.en.md`](extension/README.en.md).
 
 ## Optional LinkedIn profile enrichment
 Off by default. With `LINKEDIN_ENRICH=true` and an API key, the evaluation worker looks up the *reported* profile URL once through a third-party profile API (default: Monid's free `sft` provider), stores the answer with the report's retention period, and fills only the snapshot fields the reporter left empty (title, company, location, bio, followers); the reporter's input always wins. Only the canonical profile URL is sent, there is no search, lookups never block scoring, and a daily limit (`LINKEDIN_ENRICH_DAILY_LIMIT`, default 30) applies. The data comes from the provider's own sources rather than LinkedIn's official API, so review privacy and platform terms before enabling it.
@@ -163,7 +163,7 @@ Off by default. With `LINKEDIN_ENRICH=true` and an API key, the evaluation worke
 | Conversation flow and reuse | `SEQ_GROOMING_TO_PAYLOAD`, `SEQ_DIRECT_PAYLOAD`, `IMG_HASH_REUSE`, `TEXT_TEMPLATE_REUSE` |
 | Threat indicators | `IOC_DOMAIN_MATCH`, `IOC_HANDLE_MATCH`, `IOC_DOMAIN_LOOKALIKE` |
 
-Score = sum of fired weights (max 100): `LOW` < 30 ≤ `MEDIUM` < 55 ≤ `HIGH` < 80 ≤ `CRITICAL`; an IOC hit is always `CRITICAL`. What analysts check for each signal: [`docs/analyst-guide.md`](docs/analyst-guide.md) (Korean).
+Score = sum of fired weights (max 100): `LOW` < 30 ≤ `MEDIUM` < 55 ≤ `HIGH` < 80 ≤ `CRITICAL`; an IOC hit is always `CRITICAL`. What analysts check for each signal: [`docs/analyst-guide.en.md`](docs/analyst-guide.en.md).
 
 ## Repository layout
 ```text
@@ -187,7 +187,9 @@ node --test extension/test/lib.test.js extension/test/sso.test.js   # extension 
 ```
 
 ## Documentation
-The detailed operations manual — quorum rules, alert formats, analyst console, label statistics, on-prem simulation — is in [README.ko.md](README.ko.md). The analyst guide and extension rollout guide are currently Korean only; translations are welcome.
+The detailed operations manual — quorum rules, alert formats, analyst console, label statistics, on-prem simulation — is in [README.ko.md](README.ko.md). The analyst guide, extension rollout guide and extension notes are available in English (`*.en.md`) and Korean.
 
-## Contributing and security
-Issues and pull requests are welcome. Before sending a PR run `./scripts/dev.sh check`. Please do not file public issues for security problems or put real reports, tokens or keys in issues, tests or fixtures; contact the maintainers privately instead.
+## Contributing, security and license
+Issues and pull requests are welcome; see [CONTRIBUTING.md](CONTRIBUTING.md). Report security problems privately as described in [SECURITY.md](SECURITY.md), and never put real reports, tokens or keys in issues, tests or fixtures.
+
+Licensed under the [Apache License 2.0](LICENSE).

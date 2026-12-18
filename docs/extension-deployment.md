@@ -1,5 +1,7 @@
 # 신고 버튼 확장 사내 배포 가이드
 
+**한국어** | [English](extension-deployment.en.md)
+
 LinkedIn 신고 버튼 확장(`extension/`)을 회사 PC에 배포하고, 직원이 **회사 계정(SSO)으로 로그인**해 신고하게 만드는 순서입니다. 서버 코드는 바꾸지 않고, 서버에 이미 있는 OIDC 설정을 씁니다.
 
 ## 0. 준비물
