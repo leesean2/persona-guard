@@ -374,6 +374,7 @@ async fn the_analyst_screen_is_static_locked_down_and_carries_no_data() {
         ("/report", "text/html"),
         ("/report/app.js", "text/javascript"),
         ("/report/app.css", "text/css"),
+        ("/i18n.js", "text/javascript"),
     ] {
         let res = app().oneshot(get(path, None)).await.unwrap();
         assert_eq!(res.status(), StatusCode::OK, "{path}");
@@ -431,6 +432,49 @@ fn the_screens_never_build_markup_from_report_text() {
         assert!(
             !html.contains("style=") && !html.contains("<style"),
             "no inline style"
+        );
+    }
+}
+
+#[test]
+fn the_language_helper_stores_only_the_language_code() {
+    // The screens keep the token in memory only (no storage at all). The one thing kept across
+    // visits is the language choice, in a helper that never sees the token.
+    let js = include_str!("../static/i18n.js");
+    for bad in [
+        "innerHTML",
+        "outerHTML",
+        "insertAdjacentHTML",
+        "document.write",
+        "eval(",
+        "sessionStorage",
+        "document.cookie",
+        "token",
+    ] {
+        assert!(!js.contains(bad), "i18n.js uses {bad}");
+    }
+    for line in js
+        .lines()
+        .filter(|l| l.contains("localStorage") && !l.trim_start().starts_with("//"))
+    {
+        assert!(
+            line.contains("KEY"),
+            "i18n.js stores something else: {line}"
+        );
+    }
+    assert!(js.contains(r#"const KEY = "pg-lang";"#));
+}
+
+#[tokio::test]
+async fn the_pages_have_their_language_placeholder_filled() {
+    for path in ["/report", "/analyst"] {
+        let res = app().oneshot(get(path, None)).await.unwrap();
+        let bytes = res.into_body().collect().await.unwrap().to_bytes();
+        let body = String::from_utf8(bytes.to_vec()).unwrap();
+        assert!(!body.contains("__LANG__"), "{path}");
+        assert!(
+            body.contains("<html lang=\"ko\">") || body.contains("<html lang=\"en\">"),
+            "{path}"
         );
     }
 }
