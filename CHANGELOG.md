@@ -15,6 +15,7 @@ All notable changes. Versions follow [Semantic Versioning](https://semver.org/);
 
 - `GET /metrics` (Prometheus), enabled by `METRICS_TOKEN`; off by default.
 
+- Release image can include linux/arm64 (repository variable `RELEASE_ARM64=true`).
 - Browser UI tests (Playwright) in CI: report form, analyst console, language switch, hostile markup.
 
 ### Fixed

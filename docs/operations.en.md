@@ -13,7 +13,7 @@ docker compose pull app
 docker compose up -d --no-build
 ```
 
-Pin an exact version in production; `latest` moves. Put the variables in a `.env` file next to the compose file (keep it out of git, mode 600) or in your secret manager.
+The image is linux/amd64; the owner can add linux/arm64 by setting the repository variable `RELEASE_ARM64=true` before tagging (see `.github/workflows/release.yml`). Pin an exact version in production; `latest` moves. Put the variables in a `.env` file next to the compose file (keep it out of git, mode 600) or in your secret manager.
 
 ## 2. TLS and a reverse proxy
 

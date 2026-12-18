@@ -13,7 +13,7 @@ docker compose pull app
 docker compose up -d --no-build
 ```
 
-운영에서는 정확한 버전을 고정하세요(`latest`는 움직입니다). 변수는 compose 파일 옆 `.env`(git 제외, 권한 600)나 비밀 관리 도구에 두세요.
+이미지는 linux/amd64입니다. 태그를 만들기 전에 저장소 변수 `RELEASE_ARM64=true`를 지정하면 linux/arm64도 함께 올라갑니다(`.github/workflows/release.yml` 참고). 운영에서는 정확한 버전을 고정하세요(`latest`는 움직입니다). 변수는 compose 파일 옆 `.env`(git 제외, 권한 600)나 비밀 관리 도구에 두세요.
 
 ## 2. TLS와 리버스 프록시
 
