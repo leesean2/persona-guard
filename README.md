@@ -2,6 +2,8 @@
 
 **English** | [한국어](README.ko.md)
 
+[![CI](https://github.com/leesean2/persona-guard/actions/workflows/ci.yml/badge.svg)](https://github.com/leesean2/persona-guard/actions/workflows/ci.yml) [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
+
 An open, self-hostable triage service that helps organizations catch **fake-persona social engineering** — fake recruiters, "coding test" malware lures, spear-phishing, deepfake video-call tricks — *after one of their own people reports it*.
 
 Members report a suspicious outside contact. persona-guard scores the report with **25 explainable rules**, opens a case, and lets a **quorum of human analysts** make the final call, with real-time alerts to Slack or Mattermost. It is a defensive tool: it never looks up accounts nobody reported, and a person always decides.
