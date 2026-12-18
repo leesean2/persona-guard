@@ -12,9 +12,10 @@
 
 ## 디렉터리 구조
 ```text
-migrations/0001..0013.sql  스키마 (신고·케이스·쿼럼 투표·라운드 기록·평가 큐·알림 아웃박스·도메인 캐시·군집·보관기간)
+migrations/0001..0014.sql  스키마 (신고·케이스·쿼럼 투표·라운드 기록·평가 큐·알림 아웃박스·도메인 캐시·군집·보관기간)
 src/detection/             Rule trait + 탐지 규칙 25개 (metadata / sender / registration / request / ioc / brand / meeting / image / content / sequence), Engine
 src/domaincheck.rs         발신·회사·링크 도메인의 등록 여부·등록일을 RDAP로 조회하고 domain_checks에 캐시
+src/enrich.rs              (선택, 기본 꺼짐) 신고된 LinkedIn 프로필 URL의 공개 프로필을 외부 API로 조회해 snapshot 빈칸 보충
 src/scoring.rs             점수 합산·위험 등급(LOW/MEDIUM/HIGH/CRITICAL)·권장 조치
 src/quorum.rs              분석가 판정 쿼럼(홀수 3~9, 과반 일치 시 확정, 1인 1표) 과반 집계·3방향 불일치 처리·신호 피드백 과반 병합
 src/notify.rs              Slack/Mattermost 호환 웹훅 알림 구성(자동 판별 소견·공격 유형 요약·최종 판정 알림) 및 전송 워커
@@ -50,6 +51,7 @@ export USER_SYNC_TTL_SECS=60            # 역할·활성 상태 캐시 TTL (기�
 export DOMAIN_CHECKS=true               # 발신·회사·링크 도메인 RDAP 등록일 조회 (기본 true)
 export RDAP_BOOTSTRAP_URL=https://data.iana.org/rdap/dns.json   # 기본값 (https만 허용)
 # export RDAP_RELAY_URL=http://rdap-relay:8080   # 폐쇄망: RDAP 조회를 내부 중계로만 전달
+# export LINKEDIN_ENRICH=true                      # 신고된 LinkedIn 프로필 자동 조회 (기본 꺼짐, 아래 절 참고)
 cargo run --release
 ```
 시작 시 마이그레이션을 적용하고 `RULE_SPECS`의 기본 규칙 25개를 `detection_rules`에 시드합니다(이미 있으면 기존 설정을 보존).
@@ -76,6 +78,24 @@ cargo run --release
 | `OIDC_ADMIN_ROLES`, `OIDC_ANALYST_ROLES` | 쉼표로 구분한 그룹 이름. 일치하면 `ADMIN`/`ANALYST`(`ADMIN` 우선), 그 외는 `MEMBER` |
 | `OIDC_LEEWAY_SECS` | `exp`/`nbf` 시계 오차 허용 초 (기본 60, 최대 300) |
 | `OIDC_CA_FILE` | 사내 사설 CA 인증서 PEM 파일 경로 (공인 CA면 불필요) |
+
+---
+
+## LinkedIn 프로필 보충 조회 (`LINKEDIN_ENRICH`, 기본 꺼짐)
+신고에 LinkedIn 프로필 주소(`profile_url`, `linkedin.com/in/...`)가 있으면, 평가 워커가 외부 프로필 API(기본: Monid `/free/linkedin/enrich`)로 그 공개 프로필을 **한 번** 조회해 `profile_enrichments`에 저장하고, 신고자가 비워 둔 snapshot 항목만 채웁니다.
+- **채우는 항목**: `claimed_title`(현재 직함, 없으면 헤드라인), `claimed_company`, `claimed_location`, `bio_text`, `followers_count`. **신고자가 입력한 값이 항상 우선**합니다. 그래서 예컨대 생성 5일 된 계정이 프로필에 "CTO"를 내걸고 있으면 신고자가 직함을 적지 않았어도 `META_CLAIM_MISMATCH`가 동작합니다.
+- **보내는 것**: 정규화한 `https://www.linkedin.com/in/<slug>/` 하나뿐입니다. 신고 내용·신고자 정보는 보내지 않고, 회사 페이지·게시물·유사 도메인(`lіnkedin.com` 등)·다른 사이트 주소는 조회하지 않습니다. **검색 API는 쓰지 않습니다**(신고되지 않은 계정은 조회하지 않는다는 원칙 유지).
+- **재현성**: 재평가와 규칙 시뮬레이션은 저장된 답만 읽고 다시 호출하지 않습니다. 조회 실패(네트워크·한도·응답 형식)는 경고 로그만 남기고 평가는 그대로 진행하며, 저장된 답이 없으므로 다음 재평가 때 다시 시도합니다.
+- **보관**: 신고의 `retention_until`을 따르며 snapshot과 함께 파기됩니다. 분석가는 `GET /reports/:id`의 `enrichment`에서 출처·조회 시각·원래 값을 봅니다(신고자에게는 보이지 않음).
+- **주의**: 데이터는 LinkedIn 공식 API가 아니라 API 사업자의 제3자 공급자에게서 옵니다. 신고된 프로필 주소가 외부(미국) 사업자에게 전송되고 호출 기록이 남으므로, 켜기 전에 사내 개인정보·법무 검토를 거치세요. 기동 시 켜져 있으면 경고 로그를 남깁니다.
+
+| 환경 변수 | 설명 |
+|---|---|
+| `LINKEDIN_ENRICH` | `true`일 때만 동작 (기본 `false`). 꺼져 있는데 아래 변수가 있으면 기동 거부 |
+| `LINKEDIN_ENRICH_API_KEY` | API 키 (**필수**). `Authorization: Bearer`로 설정한 호스트에만 전송, 리다이렉트는 따르지 않음 |
+| `LINKEDIN_ENRICH_API_URL` | 기본 `https://api.monid.ai`. 폐쇄망에서는 내부 중계 주소(http 허용) |
+| `LINKEDIN_ENRICH_PROVIDER`, `LINKEDIN_ENRICH_ENDPOINT` | 기본 `monid`, `/free/linkedin/enrich`. 실제 값은 `monid inspect`로 확인 |
+| `LINKEDIN_ENRICH_DAILY_LIMIT` | UTC 하루 조회 상한 (기본 30 = Monid 무료 한도, 0 = 제한 없음). 넘으면 조회 없이 평가 |
 
 ---
 

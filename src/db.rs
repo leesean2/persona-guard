@@ -305,6 +305,8 @@ pub struct StoredReport {
     pub snapshot_id: Option<Uuid>,
     /// When the reporter says the account first contacted them (account age is measured here).
     pub first_contact_at: Option<DateTime<Utc>>,
+    /// Profile url the reporter gave for the account (see `enrich`).
+    pub profile_url: Option<String>,
 }
 
 pub async fn load_stored_report(
@@ -313,7 +315,7 @@ pub async fn load_stored_report(
 ) -> Result<Option<StoredReport>, sqlx::Error> {
     let row = sqlx::query(
         "SELECT r.account_id, a.handle, r.summary, r.request_types::text[] AS request_types,
-                r.attachments_received, r.urls, r.first_contact_at,
+                r.attachments_received, r.urls, r.first_contact_at, a.profile_url,
                 -- reports filed before migration 0003 have no snapshot_id of their own
                 COALESCE(r.snapshot_id,
                          (SELECT x.snapshot_id FROM assessments x
@@ -335,6 +337,7 @@ pub async fn load_stored_report(
         urls: r.try_get("urls")?,
         snapshot_id: r.try_get("snapshot_id")?,
         first_contact_at: r.try_get("first_contact_at")?,
+        profile_url: r.try_get("profile_url")?,
     }))
 }
 
