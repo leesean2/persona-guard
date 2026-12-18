@@ -322,6 +322,28 @@ async fn new_endpoints_validate_input_before_touching_the_database() {
 }
 
 #[tokio::test]
+async fn a_malformed_body_is_answered_in_the_json_error_envelope() {
+    // Unknown enum value, a missing field and invalid JSON all used to come back as plain text.
+    for body in [
+        r#"{"platform":"FOO","handle":"h","channel":"LINKEDIN","summary":"x"}"#,
+        r#"{"platform":"LINKEDIN"}"#,
+        r#"{"platform":"#,
+    ] {
+        let (status, json) = call(post_json(
+            "/api/v1/reports",
+            Some(bearer(Role::Member)),
+            body,
+        ))
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+        assert_eq!(json["error"]["code"], "BAD_REQUEST", "{body}");
+        assert!(json["error"]["message"]
+            .as_str()
+            .is_some_and(|m| !m.is_empty()));
+    }
+}
+
+#[tokio::test]
 async fn report_input_is_validated_before_touching_the_database() {
     let body = r#"{"platform":"LINKEDIN","handle":"  ","channel":"LINKEDIN","summary":"x"}"#;
     let (status, body) = call(post_json(

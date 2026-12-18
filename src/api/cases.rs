@@ -15,7 +15,7 @@ use crate::{
     auth::{Auth, TokenSource},
     db,
     domain::{check_text_bounds, CaseVerdict, RiskLevel, Role},
-    error::AppError,
+    error::{ApiJson, AppError},
     notify::{self, VerdictAlerts},
     quorum::{self, Outcome as QuorumOutcome, Tally},
     AppState,
@@ -339,7 +339,7 @@ pub async fn patch(
     State(st): State<AppState>,
     Auth(claims): Auth,
     Path(id): Path<Uuid>,
-    Json(body): Json<PatchBody>,
+    ApiJson(body): ApiJson<PatchBody>,
 ) -> Result<Json<Value>, AppError> {
     claims.role.require(Role::Analyst)?;
     let new_status = match body.status.as_deref() {
@@ -500,7 +500,7 @@ pub async fn comment(
     State(st): State<AppState>,
     Auth(claims): Auth,
     Path(id): Path<Uuid>,
-    Json(body): Json<CommentBody>,
+    ApiJson(body): ApiJson<CommentBody>,
 ) -> Result<(StatusCode, Json<Value>), AppError> {
     claims.role.require(Role::Analyst)?;
     let text = body.body.trim();
@@ -583,7 +583,7 @@ pub async fn verdict(
     Auth(claims): Auth,
     source: TokenSource,
     Path(id): Path<Uuid>,
-    Json(body): Json<VerdictBody>,
+    ApiJson(body): ApiJson<VerdictBody>,
 ) -> Result<Json<Value>, AppError> {
     claims.role.require_reviewer()?;
     if st.oidc.is_some() && source != TokenSource::Sso {
@@ -1013,7 +1013,7 @@ pub struct SampleBody {
 pub async fn review_sample(
     State(st): State<AppState>,
     Auth(claims): Auth,
-    Json(body): Json<SampleBody>,
+    ApiJson(body): ApiJson<SampleBody>,
 ) -> Result<Json<Value>, AppError> {
     claims.role.require(Role::Analyst)?;
     if !["LOW", "MEDIUM"].contains(&body.level.as_str()) {
