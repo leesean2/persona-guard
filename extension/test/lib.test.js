@@ -1,0 +1,103 @@
+"use strict";
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const L = require("../lib.js");
+const { readLinkedInPage } = require("../page-reader.js");
+
+test("only member profile links count, in canonical form", () => {
+  assert.deepEqual(L.linkedinProfile("https://kr.linkedin.com/in/jane-doe-123/?trk=x#a"),
+    { slug: "jane-doe-123", url: "https://www.linkedin.com/in/jane-doe-123/" });
+  assert.equal(L.linkedinProfile("https://www.linkedin.com/in/%EA%B9%80%EC%B2%A0%EC%88%98").slug, "김철수");
+  for (const bad of [
+    "https://www.linkedin.com/company/acme", "https://www.linkedin.com/in/", "https://www.linkedin.com/in/ab",
+    "https://linkedin.com.evil.example/in/jane", "https://evil-linkedin.com/in/jane",
+    "https://lіnkedin.com/in/jane", "https://u:p@www.linkedin.com/in/jane", "ftp://www.linkedin.com/in/jane",
+    "https://www.linkedin.com/in/a%2Fb%2Fc", "javascript:alert(1)", "", null,
+  ]) assert.equal(L.linkedinProfile(bad), null, String(bad));
+});
+
+test("the server must be https, or http on this computer", () => {
+  assert.equal(L.serverOrigin(" https://pg.example.com/some/path "), "https://pg.example.com");
+  assert.equal(L.serverOrigin("http://localhost:8080"), "http://localhost:8080");
+  for (const bad of ["http://pg.example.com", "https://u:p@pg.example.com", "pg.example.com", "ftp://x.example", ""])
+    assert.equal(L.serverOrigin(bad), null, bad);
+});
+
+test("messages: one per line, '나:' marks the reporter's own", () => {
+  assert.deepEqual(L.parseMessages("안녕하세요\n\n 나: 네 \nme: ok\n   "), [
+    { direction: "INBOUND", body: "안녕하세요" },
+    { direction: "OUTBOUND", body: "네" },
+    { direction: "OUTBOUND", body: "ok" },
+  ]);
+});
+
+test("buildReport makes the POST /reports body and refuses what the server would", () => {
+  const body = L.buildReport({
+    handle: " jane-doe ", profileUrl: "https://www.linkedin.com/in/jane-doe/", claimedTitle: "CTO at Acme",
+    requestTypes: ["CODING_TEST", "NOPE"], attachments: true, channel: "TELEGRAM", messages: "git clone x\n나: 알겠습니다",
+    summary: "  과제라며 저장소 실행을 요구  ", urls: "https://a.example/x", actionTaken: "",
+  });
+  assert.equal(body.platform, "LINKEDIN");
+  assert.equal(body.handle, "jane-doe");
+  assert.equal(body.channel, "TELEGRAM");
+  assert.deepEqual(body.request_types, ["CODING_TEST"]);
+  assert.equal(body.summary, "과제라며 저장소 실행을 요구");
+  assert.equal(body.action_taken, null);
+  assert.deepEqual(body.snapshot, { claimed_title: "CTO at Acme", claimed_company: null });
+  assert.equal(body.messages.length, 2);
+  const need = (f, re) => assert.throws(() => L.buildReport({ handle: "h", summary: "s", ...f }), re);
+  need({ handle: " " }, /상대 계정/);
+  need({ summary: "" }, /어떤 일/);
+  need({ profileUrl: "javascript:alert(1)" }, /http/);
+  need({ urls: "ftp://x" }, /링크/);
+  need({ urls: Array.from({ length: 21 }, (_, i) => "https://a.example/" + i).join(" ") }, /20개/);
+  need({ messages: Array.from({ length: 201 }, (_, i) => "m" + i).join("\n") }, /200개/);
+  need({ messages: "x".repeat(10001) }, /1만 자/);
+  need({ messages: Array.from({ length: 150 }, () => "가".repeat(9000)).join("\n") }, /2MB/);
+});
+
+test("server errors are explained in Korean", () => {
+  assert.match(L.explain(401, null), /토큰/);
+  assert.match(L.explain(429, null), /1시간/);
+  assert.match(L.explain(400, { error: { message: "handle must be 1-300 characters" } }), /상대 계정/);
+  assert.match(L.explain(500, null), /500/);
+});
+
+// ---- page reader, with a fake page ---------------------------------------------------------
+const fakeDoc = ({ h1, headline, link, selection } = {}) => {
+  const node = (t, extra = {}) => ({ textContent: t, ...extra });
+  const main = {
+    querySelector(sel) {
+      if (sel === "h1") return h1 ? node(h1) : null;
+      if (sel.startsWith("div.text-body-medium")) return headline ? node(headline) : null;
+      if (sel.startsWith("a[href")) return link ? node(link.text, { href: link.href }) : null;
+      return null;
+    },
+  };
+  return { querySelector: (s) => (s === "main" ? main : null), getSelection: () => selection || "" };
+};
+const loc = (href) => { const u = new URL(href); return { href, hostname: u.hostname, pathname: u.pathname }; };
+
+test("page reader: profile page", () => {
+  const r = readLinkedInPage(fakeDoc({ h1: "  Jane   Doe ", headline: "Senior Recruiter at Acme", selection: "hello" }),
+    loc("https://www.linkedin.com/in/jane-doe/"));
+  assert.deepEqual(r, { onLinkedIn: true, url: "https://www.linkedin.com/in/jane-doe/", profileHref: "", name: "Jane Doe", headline: "Senior Recruiter at Acme", selection: "hello" });
+  const form = L.prefill(r);
+  assert.equal(form.handle, "jane-doe");
+  assert.equal(form.profileUrl, "https://www.linkedin.com/in/jane-doe/");
+});
+
+test("page reader: conversation takes the other person's link from the thread header", () => {
+  const r = readLinkedInPage(fakeDoc({ link: { text: "Jane Doe", href: "https://www.linkedin.com/in/jane-doe/" }, selection: "Jane Doe\n10:01\nhi" }),
+    loc("https://www.linkedin.com/messaging/thread/2-abc/"));
+  assert.equal(r.profileHref, "https://www.linkedin.com/in/jane-doe/");
+  assert.equal(L.prefill(r).handle, "jane-doe");
+  assert.equal(L.prefill(r).selection, "Jane Doe\n10:01\nhi");
+});
+
+test("page reader: other sites are not read", () => {
+  const r = readLinkedInPage(fakeDoc({ h1: "secret" }), loc("https://bank.example.com/in/jane"));
+  assert.deepEqual(r, { onLinkedIn: false, url: "https://bank.example.com/in/jane" });
+  assert.equal(L.prefill(r).handle, "");
+  assert.equal(L.prefill(null).onLinkedIn, false);
+});
