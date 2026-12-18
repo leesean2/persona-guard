@@ -19,7 +19,14 @@ pub async fn purge_expired(pool: &PgPool) -> Result<(u64, u64), sqlx::Error> {
     .execute(pool)
     .await?
     .rows_affected();
-    Ok((messages, snapshots))
+    // LinkedIn profile lookups are profile facts too, kept exactly as long as the snapshot.
+    let enrichments = sqlx::query(
+        "DELETE FROM profile_enrichments WHERE retention_until IS NOT NULL AND retention_until < now()",
+    )
+    .execute(pool)
+    .await?
+    .rows_affected();
+    Ok((messages, snapshots + enrichments))
 }
 
 /// Delivered alerts are only bookkeeping once the receiver has them.

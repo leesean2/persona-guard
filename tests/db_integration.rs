@@ -41,6 +41,7 @@ fn state(pool: PgPool) -> AppState {
         provisioning: persona_guard::provision::Provisioning::new(true, Duration::ZERO),
         // No network in tests; `registry_facts_*` installs a checker against a local fake registry.
         domain_checker: None,
+        enricher: None,
     }
 }
 
@@ -2202,4 +2203,280 @@ fn hs256_with_empty_key(claims: &Claims) -> String {
     let mut mac = Hmac::<sha2::Sha256>::new_from_slice(b"").unwrap();
     mac.update(signing_input.as_bytes());
     format!("{signing_input}.{}", b64url(&mac.finalize().into_bytes()))
+}
+
+/// A local stand-in for the profile API (`POST /v1/run`, `GET /v1/runs/:id`). `jane-recruiter`
+/// answers synchronously, `async-person` through a polled run, anything else is "not found".
+/// Returns the base url and the urls it was asked about.
+async fn fake_profile_api() -> (String, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
+    use axum::{
+        extract::Path,
+        http::HeaderMap,
+        response::IntoResponse,
+        routing::{get, post},
+        Json,
+    };
+    use std::sync::{Arc, Mutex};
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let asked = Arc::new(Mutex::new(Vec::new()));
+    let log = asked.clone();
+    let app = Router::new()
+        .route(
+            "/v1/run",
+            post(move |headers: HeaderMap, Json(body): Json<Value>| {
+                let log = log.clone();
+                async move {
+                    if headers
+                        .get(header::AUTHORIZATION)
+                        .and_then(|v| v.to_str().ok())
+                        != Some("Bearer test-key")
+                    {
+                        return (
+                            StatusCode::UNAUTHORIZED,
+                            Json(json!({"code": 401, "message": "bad key"})),
+                        )
+                            .into_response();
+                    }
+                    assert_eq!(body["provider"], "monid");
+                    assert_eq!(body["endpoint"], "/free/linkedin/enrich");
+                    let url = body["input"]["url"].as_str().unwrap().to_string();
+                    log.lock().unwrap().push(url.clone());
+                    match url.as_str() {
+                        "https://www.linkedin.com/in/jane-recruiter/" => Json(json!({
+                            "runId": "run_sync", "status": "COMPLETED",
+                            "providerResponse": {"httpStatus": 200},
+                            "output": {
+                                "headline": "Chief Technology Officer at BigCorp",
+                                "location": "Seoul", "followers": "12 followers",
+                                "experience": [{"title": "Chief Technology Officer",
+                                                "company": {"name": "BigCorp"}}]
+                            }
+                        }))
+                        .into_response(),
+                        "https://www.linkedin.com/in/async-person/" => (
+                            StatusCode::ACCEPTED,
+                            Json(json!({"runId": "run_async-1", "status": "READY"})),
+                        )
+                            .into_response(),
+                        _ => (
+                            StatusCode::NOT_FOUND,
+                            Json(json!({
+                                "runId": "run_404", "status": "COMPLETED",
+                                "providerResponse": {"httpStatus": 404, "error": "no profile"},
+                                "output": null
+                            })),
+                        )
+                            .into_response(),
+                    }
+                }
+            }),
+        )
+        .route(
+            "/v1/runs/{id}",
+            get(|Path(id): Path<String>| async move {
+                assert_eq!(id, "run_async-1");
+                Json(json!({
+                    "runId": id, "status": "COMPLETED", "providerResponse": {"httpStatus": 200},
+                    "output": [{"occupation": "Founder", "companyName": "Async Ltd"}]
+                }))
+            }),
+        );
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    (base, asked)
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn reported_linkedin_profiles_fill_snapshot_gaps_once_and_follow_retention(pool: PgPool) {
+    use persona_guard::enrich::{EnrichConfig, Enricher};
+    use std::sync::Arc;
+
+    let (base, asked) = fake_profile_api().await;
+    db::seed_rules(&pool).await.unwrap();
+    let enricher = |daily_limit| {
+        Some(Arc::new(
+            Enricher::new(EnrichConfig {
+                api_url: base.clone(),
+                api_key: "test-key".into(),
+                provider: "monid".into(),
+                endpoint: "/free/linkedin/enrich".into(),
+                daily_limit,
+            })
+            .unwrap(),
+        ))
+    };
+    let mut st = state(pool);
+    st.enricher = enricher(0);
+    let app = api::router(st.clone());
+    let reporter = Uuid::new_v4();
+    let analyst = bearer(Uuid::new_v4(), Role::Analyst);
+
+    // A five-day-old account; the reporter did not note its title.
+    let report = |handle: &str, url: &str, title: Option<&str>| {
+        let created = (chrono::Utc::now() - chrono::Duration::days(5)).to_rfc3339();
+        let mut b = json!({
+            "platform": "LINKEDIN", "handle": handle, "channel": "LINKEDIN",
+            "profile_url": url, "summary": "recruiter reached out",
+            "request_types": ["JOB_OFFER"],
+            "snapshot": { "account_created_at": created },
+        });
+        if let Some(t) = title {
+            b["snapshot"]["claimed_title"] = json!(t);
+        }
+        b
+    };
+    let signals = |id: Uuid| {
+        let app = app.clone();
+        let analyst = analyst.clone();
+        async move {
+            let (code, r) =
+                call(&app, Method::GET, &format!("/reports/{id}"), &analyst, None).await;
+            assert_eq!(code, StatusCode::OK, "{r}");
+            let rules = r["assessment"]["signals"]
+                .as_array()
+                .expect("assessed")
+                .iter()
+                .map(|s| s["rule"].as_str().unwrap().to_string())
+                .collect::<Vec<_>>();
+            (rules, r)
+        }
+    };
+
+    let (filled, _) = create_report_with(
+        &app,
+        &st,
+        reporter,
+        report(
+            "jane",
+            "https://kr.linkedin.com/in/jane-recruiter?trk=x",
+            None,
+        ),
+    )
+    .await;
+    let (kept, _) = create_report_with(
+        &app,
+        &st,
+        reporter,
+        report(
+            "jane2",
+            "https://linkedin.com/in/jane-recruiter",
+            Some("Recruiter"),
+        ),
+    )
+    .await;
+    let (polled, _) = create_report_with(
+        &app,
+        &st,
+        reporter,
+        report("async", "https://www.linkedin.com/in/async-person/", None),
+    )
+    .await;
+    let (missing, _) = create_report_with(
+        &app,
+        &st,
+        reporter,
+        report("ghost", "https://www.linkedin.com/in/nobody-here", None),
+    )
+    .await;
+    let (elsewhere, _) = create_report_with(
+        &app,
+        &st,
+        reporter,
+        report("gh", "https://github.com/jane-recruiter", None),
+    )
+    .await;
+    while queue::run_one(&st).await.unwrap() {}
+
+    // Only canonical LinkedIn profile urls were sent, nothing for the GitHub link.
+    let mut sent = asked.lock().unwrap().clone();
+    sent.sort();
+    assert_eq!(
+        sent,
+        [
+            "https://www.linkedin.com/in/async-person/",
+            "https://www.linkedin.com/in/jane-recruiter/",
+            "https://www.linkedin.com/in/jane-recruiter/",
+            "https://www.linkedin.com/in/nobody-here/",
+        ]
+    );
+
+    // The looked-up senior title on a five-day-old account fires the claim rule ...
+    let (rules, detail) = signals(filled).await;
+    assert!(
+        rules.contains(&"META_CLAIM_MISMATCH".to_string()),
+        "{rules:?}"
+    );
+    assert_eq!(detail["enrichment"]["status"], "FOUND");
+    assert_eq!(
+        detail["enrichment"]["profile"]["current_company"],
+        "BigCorp"
+    );
+    assert_eq!(detail["enrichment"]["profile"]["followers_count"], 12);
+    // ... but never overrides what the reporter wrote.
+    let (rules, _) = signals(kept).await;
+    assert!(
+        !rules.contains(&"META_CLAIM_MISMATCH".to_string()),
+        "{rules:?}"
+    );
+    let (_, detail) = signals(polled).await;
+    assert_eq!(
+        detail["enrichment"]["profile"]["current_company"],
+        "Async Ltd"
+    );
+    let (_, detail) = signals(missing).await;
+    assert_eq!(detail["enrichment"]["status"], "NOT_FOUND");
+    let (_, detail) = signals(elsewhere).await;
+    assert!(detail["enrichment"].is_null());
+
+    // Reporters do not see the lookup.
+    let (_, own) = call(
+        &app,
+        Method::GET,
+        &format!("/reports/{filled}"),
+        &bearer(reporter, Role::Member),
+        None,
+    )
+    .await;
+    assert!(own["enrichment"].is_null(), "{own}");
+
+    // Re-assessment uses the stored answer: no second call.
+    let (code, r) = call(
+        &app,
+        Method::POST,
+        &format!("/reports/{filled}/reassess"),
+        &analyst,
+        None,
+    )
+    .await;
+    assert_eq!(code, StatusCode::OK, "{r}");
+    assert_eq!(asked.lock().unwrap().len(), 4);
+
+    // The daily budget counts stored answers (4 so far).
+    st.enricher = enricher(4);
+    let app2 = api::router(st.clone());
+    let (over, _) = create_report_with(
+        &app2,
+        &st,
+        reporter,
+        report("over", "https://www.linkedin.com/in/jane-recruiter", None),
+    )
+    .await;
+    while queue::run_one(&st).await.unwrap() {}
+    assert_eq!(asked.lock().unwrap().len(), 4, "limit reached: not sent");
+    let (_, detail) = signals(over).await;
+    assert!(detail["enrichment"].is_null());
+    assert_eq!(detail["assessment_status"], "DONE", "scored without it");
+
+    // Lookups are personal data and leave with the snapshot.
+    sqlx::query("UPDATE profile_enrichments SET retention_until = now() - interval '1 day'")
+        .execute(&st.pool)
+        .await
+        .unwrap();
+    retention::purge_expired(&st.pool).await.unwrap();
+    let left: i64 = sqlx::query_scalar("SELECT count(*) FROM profile_enrichments")
+        .fetch_one(&st.pool)
+        .await
+        .unwrap();
+    assert_eq!(left, 0);
 }

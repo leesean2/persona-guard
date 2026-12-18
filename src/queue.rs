@@ -155,6 +155,9 @@ async fn process(st: &AppState, job: &Claimed) -> anyhow::Result<()> {
     let mut inputs = replay::load_inputs(&st.pool, job.report_id)
         .await?
         .ok_or_else(|| anyhow!("report no longer exists"))?;
+    // Off by default; when on, fills snapshot gaps from the reported LinkedIn profile.
+    replay::refresh_enrichment(&st.pool, st.enricher.as_deref(), job.report_id, &mut inputs)
+        .await?;
     replay::refresh_domain_checks(&st.pool, st.domain_checker.as_deref(), &mut inputs).await?;
     let rules = db::load_rules(&st.pool).await?;
     let iocs = db::load_iocs(&st.pool).await?;
