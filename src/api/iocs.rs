@@ -14,7 +14,7 @@ use crate::{
     db,
     detection::{host_of, is_ip_host},
     domain::{check_text_bounds, normalize_handle, Role},
-    error::AppError,
+    error::{ApiJson, AppError},
     AppState,
 };
 
@@ -166,7 +166,7 @@ pub async fn list(
 pub async fn create(
     State(st): State<AppState>,
     Auth(claims): Auth,
-    Json(body): Json<IocInput>,
+    ApiJson(body): ApiJson<IocInput>,
 ) -> Result<(StatusCode, Json<Value>), AppError> {
     claims.role.require(Role::Analyst)?;
     let value = validate(&body)?;
@@ -196,7 +196,7 @@ pub struct ImportBody {
 pub async fn import(
     State(st): State<AppState>,
     Auth(claims): Auth,
-    Json(body): Json<ImportBody>,
+    ApiJson(body): ApiJson<ImportBody>,
 ) -> Result<Json<Value>, AppError> {
     claims.role.require(Role::Admin)?;
     if body.items.is_empty() || body.items.len() > MAX_IMPORT {

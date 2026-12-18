@@ -14,7 +14,7 @@ use crate::{
     db,
     detection::{spec_for, validate_params, Engine},
     domain::Role,
-    error::AppError,
+    error::{ApiJson, AppError},
     replay, AppState,
 };
 
@@ -67,7 +67,7 @@ const MAX_CHANGED_LISTED: usize = 50;
 pub async fn simulate(
     State(st): State<AppState>,
     Auth(claims): Auth,
-    Json(body): Json<SimulateBody>,
+    ApiJson(body): ApiJson<SimulateBody>,
 ) -> Result<Json<Value>, AppError> {
     claims.role.require(Role::Analyst)?;
     if body.overrides.is_empty() || body.overrides.len() > 20 {
@@ -216,7 +216,7 @@ pub async fn update(
     State(st): State<AppState>,
     Auth(claims): Auth,
     Path(code): Path<String>,
-    Json(body): Json<UpdateRule>,
+    ApiJson(body): ApiJson<UpdateRule>,
 ) -> Result<Json<Value>, AppError> {
     claims.role.require(Role::Admin)?;
     if let Some(w) = body.weight {

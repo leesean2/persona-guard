@@ -29,7 +29,9 @@ pub fn combine(signals: &[Signal]) -> (f64, RiskLevel) {
         .iter()
         .map(|s| s.contribution)
         .sum::<f64>()
-        .clamp(0.0, 100.0);
+        .clamp(0.0, 100.0)
+        // An empty sum is `-0.0`, which would reach the API as `"score": -0.0`; `+ 0.0` makes it `0.0`.
+        + 0.0;
     let level = if signals.iter().any(|s| s.critical) {
         RiskLevel::Critical
     } else {
@@ -130,6 +132,17 @@ mod tests {
         assert_eq!(level_for_score(30.0), RiskLevel::Medium);
         assert_eq!(level_for_score(55.0), RiskLevel::High);
         assert_eq!(level_for_score(80.0), RiskLevel::Critical);
+    }
+
+    #[test]
+    fn no_signals_score_is_positive_zero() {
+        let (score, level) = combine(&[]);
+        assert!(
+            score.is_sign_positive(),
+            "an empty sum must not serialize as -0.0"
+        );
+        assert_eq!(score, 0.0);
+        assert_eq!(level, RiskLevel::Low);
     }
 
     #[test]

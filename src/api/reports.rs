@@ -19,7 +19,7 @@ use crate::{
         MAX_MESSAGES_PER_REPORT,
     },
     domaincheck,
-    error::AppError,
+    error::{ApiJson, AppError},
     queue, replay,
     scoring::{recommended_actions, Signal},
     text, AppState,
@@ -194,7 +194,7 @@ pub async fn create(
     State(st): State<AppState>,
     Auth(claims): Auth,
     Query(params): Query<CreateParams>,
-    Json(mut body): Json<CreateReport>,
+    ApiJson(mut body): ApiJson<CreateReport>,
 ) -> Result<(StatusCode, Json<Value>), AppError> {
     body.normalize()?;
     let handle = normalize_handle(&body.handle);
@@ -306,7 +306,7 @@ pub async fn create(
 pub async fn preview(
     State(st): State<AppState>,
     Auth(claims): Auth,
-    Json(mut body): Json<CreateReport>,
+    ApiJson(mut body): ApiJson<CreateReport>,
 ) -> Result<Json<AssessmentOut>, AppError> {
     claims.role.require(Role::Analyst)?;
     body.normalize()?;
@@ -372,7 +372,7 @@ pub async fn add_message(
     State(st): State<AppState>,
     Auth(claims): Auth,
     Path(id): Path<Uuid>,
-    Json(mut body): Json<NewMessage>,
+    ApiJson(mut body): ApiJson<NewMessage>,
 ) -> Result<(StatusCode, Json<Value>), AppError> {
     body.normalize()?;
 

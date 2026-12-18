@@ -1,8 +1,10 @@
 use axum::{
+    extract::{rejection::JsonRejection, FromRequest, Request},
     http::StatusCode,
     response::{IntoResponse, Response},
     Json,
 };
+use serde::de::DeserializeOwned;
 use serde_json::json;
 
 #[derive(Debug)]
@@ -84,4 +86,45 @@ impl IntoResponse for AppError {
         )
             .into_response()
     }
+}
+
+/// `axum::Json` for request bodies, but a malformed body is answered in the same
+/// `{"error": {"code", "message"}}` envelope as every other error (axum's own rejection is plain
+/// text, which clients such as the browser extension cannot show). The status code is kept: 400
+/// for a malformed or mistyped body, 413 for a body over the limit, 415 for a wrong content type.
+pub struct ApiJson<T>(pub T);
+
+impl<S, T> FromRequest<S> for ApiJson<T>
+where
+    T: DeserializeOwned,
+    S: Send + Sync,
+{
+    type Rejection = Response;
+
+    async fn from_request(req: Request, state: &S) -> Result<Self, Self::Rejection> {
+        match Json::<T>::from_request(req, state).await {
+            Ok(Json(value)) => Ok(Self(value)),
+            Err(rejection) => Err(json_rejection_response(&rejection)),
+        }
+    }
+}
+
+fn json_rejection_response(rejection: &JsonRejection) -> Response {
+    let status = rejection.status();
+    let code = match status {
+        StatusCode::PAYLOAD_TOO_LARGE => "PAYLOAD_TOO_LARGE",
+        StatusCode::UNSUPPORTED_MEDIA_TYPE => "UNSUPPORTED_MEDIA_TYPE",
+        _ => "BAD_REQUEST",
+    };
+    // 422 (valid JSON, wrong shape) is a client mistake like any other bad body: report it as 400.
+    let status = if status == StatusCode::UNPROCESSABLE_ENTITY {
+        StatusCode::BAD_REQUEST
+    } else {
+        status
+    };
+    (
+        status,
+        Json(json!({ "error": { "code": code, "message": rejection.body_text() } })),
+    )
+        .into_response()
 }
