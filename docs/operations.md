@@ -1,0 +1,91 @@
+# 운영 가이드
+
+persona-guard를 실제로 운영할 때 필요한 설치, TLS, 백업, 업그레이드, 키 교체, 모니터링을 정리했습니다. 영어판: [operations.en.md](operations.en.md). 설정 항목은 [README](../README.ko.md)에 있습니다.
+
+## 1. 릴리스 이미지로 설치
+
+릴리스마다 `ghcr.io/leesean2/persona-guard:<버전>`(과 `latest`)이 올라갑니다. 저장소의 `docker-compose.yml`로 실행합니다.
+
+```bash
+export POSTGRES_PASSWORD='<긴 무작위 값>'          # JWT_SECRET(32자 이상) 또는 OIDC_ISSUER/OIDC_AUDIENCE도 필요
+export PERSONA_GUARD_IMAGE=ghcr.io/leesean2/persona-guard:0.1.0
+docker compose pull app
+docker compose up -d --no-build
+```
+
+운영에서는 정확한 버전을 고정하세요(`latest`는 움직입니다). 변수는 compose 파일 옆 `.env`(git 제외, 권한 600)나 비밀 관리 도구에 두세요.
+
+## 2. TLS와 리버스 프록시
+
+앱은 평문 HTTP이고 compose에서 `127.0.0.1:8080`에만 열립니다. 앞에 TLS를 끝내는 프록시를 두고 그것만 외부에 노출하세요. Caddy(인증서 자동):
+
+```
+persona-guard.example.com {
+    reverse_proxy 127.0.0.1:8080
+}
+```
+
+nginx:
+
+```nginx
+server {
+  listen 443 ssl http2;
+  server_name persona-guard.example.com;
+  ssl_certificate     /etc/ssl/persona-guard.pem;
+  ssl_certificate_key /etc/ssl/persona-guard.key;
+  client_max_body_size 3m;               # 신고 본문은 2 MiB까지
+  location / {
+    proxy_pass http://127.0.0.1:8080;
+    proxy_set_header Host $host;
+    proxy_read_timeout 15s;              # 신고는 평가를 최대 10초 기다립니다
+  }
+}
+```
+
+확장과 화면은 https가 필요합니다(localhost 제외). 호출 제한은 사용자별이라 클라이언트 IP 헤더는 필요 없습니다.
+
+## 3. 백업과 복원
+
+모든 상태는 PostgreSQL에 있습니다. 매일 백업하고, 복원을 한 번은 시험하세요.
+
+```bash
+# 백업(압축된 custom 형식)
+docker compose exec -T db pg_dump -U persona -Fc persona_guard > persona-guard-$(date +%F).dump
+
+# 새 데이터베이스로 복원
+docker compose exec -T db createdb -U persona persona_guard_restore
+docker compose exec -T db pg_restore -U persona -d persona_guard_restore --no-owner < persona-guard-2026-01-01.dump
+```
+
+실제 복원은 `app`을 멈추고 `persona_guard`를 지웠다 다시 만든 뒤 `pg_restore`하고 `app`을 시작합니다. 덤프에는 신고 대화와 사용자 ID가 들어 있으니 암호화하고 보존 정책(`RETENTION_DAYS`, 기본 90일, 오래된 데이터는 자동 삭제)에 맞게 보관하세요. 백업은 그 시점의 내용을 그대로 유지합니다.
+
+## 4. 업그레이드
+
+1. [CHANGELOG.md](../CHANGELOG.md)를 읽고 백업합니다.
+2. 새 `PERSONA_GUARD_IMAGE` 태그를 지정하고 `docker compose pull app && docker compose up -d --no-build`.
+3. 앱이 시작할 때 데이터베이스 마이그레이션을 직접 적용하고, SIGTERM에는 진행 중인 작업을 마무리합니다(최대 25초, compose는 30초 대기).
+4. `/ready`와 시험 신고 한 건으로 확인합니다.
+
+되돌리기: 이전 태그로 바꿉니다. 마이그레이션은 자동으로 되돌려지지 않으므로, 스키마가 바뀐 릴리스에서 돌아가야 하면 백업을 복원하세요.
+
+## 5. 비밀 값 교체
+
+- **`JWT_SECRET`**(HS256 신고자·분석가 토큰): 바꾸고 재시작합니다. 옛 비밀로 서명한 토큰은 즉시 무효가 되므로 토큰을 다시 발급하세요(SSO로 옮기면 토큰은 IdP가 발급하고 이 값은 비워도 됩니다).
+- **SSO**: 서버가 IdP의 서명 키를 가져오므로 IdP 키 교체는 여기서 할 일이 없습니다. `OIDC_AUDIENCE`나 클라이언트 ID를 바꾸면 서버와 확장 정책을 함께 바꿔야 합니다.
+- **`LINKEDIN_ENRICH_API_KEY`**: 제공처에서 새 키를 만들고, 변수를 바꾸고, 재시작한 뒤, 옛 키를 폐기합니다. 키를 저장소·티켓·채팅에 쓰지 마세요.
+- **`POSTGRES_PASSWORD`**: PostgreSQL(`ALTER USER`)과 변수를 함께 바꾸고 둘 다 재시작합니다.
+
+## 6. 모니터링
+
+- `GET /ready`는 데이터베이스가 응답할 때만 200입니다. 준비 상태와 가동 확인에 쓰세요. `GET /health`는 프로세스가 떠 있다는 뜻만 담습니다(생존 확인).
+- 로그는 표준 출력(`RUST_LOG=info`)입니다. `docker compose logs -f app`.
+- 알림을 걸 대상: `/ready` 실패, 알림 웹훅 실패(로그에 남고 outbox에서 재시도), 평가 없이 쌓이는 신고(밀리면 `EVAL_WORKERS`를 늘리세요).
+- 디스크: PostgreSQL 볼륨 `pgdata`. 보존 기간이 크기를 제한합니다.
+
+## 7. 점검표
+
+- 프록시만 외부에 노출하고 데이터베이스 포트는 열지 않습니다.
+- `POSTGRES_PASSWORD`와 `JWT_SECRET`은 강하고 서로 다르게, 사람은 SSO로 로그인합니다.
+- 가능하면 분석가 콘솔 접근을 네트워크에서 제한합니다.
+- 백업하고, 복원을 한 번 시험합니다.
+- 이미지를 최신으로 유지합니다. 릴리스를 구독하고 [SECURITY.md](../SECURITY.md)를 읽어 두세요.

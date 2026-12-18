@@ -20,6 +20,9 @@ services:
 
   app:
     build: .
+    # Use a published release instead of building: PERSONA_GUARD_IMAGE=ghcr.io/leesean2/persona-guard:0.1.0
+    # docker compose pull app && docker compose up -d --no-build   (see docs/operations.en.md)
+    image: ${PERSONA_GUARD_IMAGE:-persona-guard:local}
     depends_on:
       db:
         condition: service_healthy

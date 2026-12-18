@@ -1,0 +1,36 @@
+name: Bug report / 버그 제보
+description: Something does not work as documented / 문서와 다르게 동작합니다
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Do not paste real reports, personal data, tokens or keys. 실제 신고 내용·개인정보·토큰·키는 붙여 넣지 마세요.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened / 무슨 일이 있었나요
+      description: What you expected and what you saw instead. 기대한 동작과 실제 동작.
+    validations: { required: true }
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce / 재현 방법
+    validations: { required: true }
+  - type: input
+    id: version
+    attributes:
+      label: Version / 버전
+      description: Image tag or commit. 이미지 태그나 커밋.
+  - type: dropdown
+    id: where
+    attributes:
+      label: Where / 어디에서
+      options: [Server API, Report form, Analyst console, Browser extension, Alerts / webhook, Docs, Other]
+    validations: { required: true }
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs / 로그
+      description: Remove anything sensitive first. 민감한 내용은 지우고 붙여 주세요.
+      render: text
