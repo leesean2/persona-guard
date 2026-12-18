@@ -2,7 +2,7 @@
 //! default).
 //!
 //! When a report names a LinkedIn profile url, the evaluation worker can ask a profile API
-//! (Monid's `/free/linkedin/enrich` by default) for the public profile behind that url and store
+//! (Monid's `sft` provider, `/free/linkedin/enrich`, by default) for the public profile behind that url and store
 //! the answer in `profile_enrichments`. Evaluation then fills snapshot fields the reporter left
 //! empty (title, company, location, bio, followers); what the reporter wrote always wins.
 //!
@@ -28,7 +28,7 @@ use uuid::Uuid;
 use crate::domain::SnapshotInput;
 
 pub const DEFAULT_API_URL: &str = "https://api.monid.ai";
-pub const DEFAULT_PROVIDER: &str = "monid";
+pub const DEFAULT_PROVIDER: &str = "sft";
 pub const DEFAULT_ENDPOINT: &str = "/free/linkedin/enrich";
 /// Monid's free tier: 30 profile reads per workspace per UTC day. Past it calls are billed.
 pub const DEFAULT_DAILY_LIMIT: u32 = 30;
@@ -310,7 +310,13 @@ pub fn parse_profile(output: &Value) -> Option<Profile> {
         headline: pick(o, &["headline", "occupation", "subtitle"]).and_then(|s| clip(s, MAX_SHORT)),
         current_title: pick(
             o,
-            &["current_title", "currentTitle", "job_title", "jobTitle"],
+            &[
+                "title",
+                "current_title",
+                "currentTitle",
+                "job_title",
+                "jobTitle",
+            ],
         )
         .or_else(|| current.and_then(|r| pick(r, &["title", "position", "role", "job_title"])))
         .and_then(|s| clip(s, MAX_SHORT)),
@@ -468,7 +474,8 @@ impl Enricher {
                     .json(&json!({
                         "provider": self.cfg.provider,
                         "endpoint": self.cfg.endpoint,
-                        "input": { "url": profile_url },
+                        // Monid wraps the endpoint's request body in `input.body`.
+                        "input": { "body": { "url": profile_url } },
                     })),
             )
             .await?;
@@ -805,7 +812,7 @@ mod tests {
         .unwrap()
         .unwrap();
         assert_eq!(c.api_url, DEFAULT_API_URL);
-        assert_eq!(c.source(), "monid:/free/linkedin/enrich");
+        assert_eq!(c.source(), "sft:/free/linkedin/enrich");
         assert_eq!(c.daily_limit, 30);
         for (k, v) in [
             ("LINKEDIN_ENRICH_API_URL", "https://user:pw@api.example"),
@@ -830,5 +837,61 @@ mod tests {
         assert!(run_id_ok("run_01HXYZ-abc"));
         assert!(!run_id_ok("../admin"));
         assert!(!run_id_ok(""));
+    }
+
+    /// A real answer of `sft:/free/linkedin/enrich` (public figure, trimmed), as observed live.
+    #[test]
+    fn parses_the_real_monid_answer() {
+        let output = json!({
+            "name": "Satya Nadella", "headline": "Chairman and CEO at Microsoft",
+            "title": "Chairman and CEO", "company": "Microsoft",
+            "location": "Redmond, Washington, United States",
+            "linkedinUrl": "https://www.linkedin.com/in/satyanadella",
+            "bio": "As chairman and CEO of Microsoft, I define my mission.",
+            "followers": 12411724, "avatarUrl": "https://media.licdn.com/x",
+            "experience": [
+                {"title": "Chairman and CEO", "company": "Microsoft", "startDate": "2014-02", "endDate": null},
+                {"title": "Board Member", "company": "Starbucks", "startDate": "2017", "endDate": "2024"}
+            ],
+            "education": [{"school": "UChicago", "degree": null}], "skills": []
+        });
+        assert_eq!(
+            parse_profile(&output),
+            Some(Profile {
+                headline: Some("Chairman and CEO at Microsoft".into()),
+                current_title: Some("Chairman and CEO".into()),
+                current_company: Some("Microsoft".into()),
+                location: Some("Redmond, Washington, United States".into()),
+                about: Some("As chairman and CEO of Microsoft, I define my mission.".into()),
+                followers_count: Some(12_411_724),
+            })
+        );
+    }
+
+    /// Calls the real API. `LINKEDIN_ENRICH_API_KEY=... cargo test live_ -- --ignored`
+    #[tokio::test]
+    #[ignore = "needs a Monid key and network access"]
+    async fn live_enrich_answers_found_and_not_found() {
+        let key = std::env::var("LINKEDIN_ENRICH_API_KEY").expect("LINKEDIN_ENRICH_API_KEY");
+        let cfg = EnrichConfig::from(|k| match k {
+            "LINKEDIN_ENRICH" => Some("true".into()),
+            "LINKEDIN_ENRICH_API_KEY" => Some(key.clone()),
+            _ => None,
+        })
+        .unwrap()
+        .unwrap();
+        let e = Enricher::new(cfg).unwrap();
+        match e.fetch("https://www.linkedin.com/in/satyanadella/").await {
+            Ok(Lookup::Found(p)) => {
+                assert_eq!(p.current_company.as_deref(), Some("Microsoft"));
+                assert!(p.followers_count.is_some_and(|n| n > 1000), "{p:?}");
+            }
+            other => panic!("expected a profile, got {other:?}"),
+        }
+        assert_eq!(
+            e.fetch("https://www.linkedin.com/in/zz-no-such-person-qx81743/")
+                .await,
+            Ok(Lookup::NotFound)
+        );
     }
 }
