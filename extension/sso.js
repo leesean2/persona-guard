@@ -5,6 +5,8 @@
 // (`aud` = the client id, i.e. the server's `OIDC_AUDIENCE`). No `chrome.*` here: the popup passes
 // the browser pieces in, and `node --test` runs this file against a fake IdP.
 (function (root) {
+  const I = typeof module === "object" && module.exports ? require("./i18n.js") : root.PGI18N;
+  const t = I.t;
   const b64url = (bytes) =>
     btoa(String.fromCharCode(...new Uint8Array(bytes))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
   const random = (n) => { const b = new Uint8Array(n); crypto.getRandomValues(b); return b64url(b); };
@@ -30,9 +32,9 @@
   // The two endpoints out of a discovery document, after checking it is about this issuer.
   function checkDiscovery(doc, issuer) {
     const trim = (s) => String(s || "").replace(/\/+$/, "");
-    if (!doc || trim(doc.issuer) !== trim(issuer)) throw new Error("로그인 서버(IdP) 설정이 올바르지 않습니다.");
+    if (!doc || trim(doc.issuer) !== trim(issuer)) throw new Error(t("idp_bad_config"));
     const authorization = endpointOk(doc.authorization_endpoint), token = endpointOk(doc.token_endpoint);
-    if (!authorization || !token) throw new Error("로그인 서버(IdP)가 안전한 주소(https)를 알려 주지 않았습니다.");
+    if (!authorization || !token) throw new Error(t("idp_no_https"));
     return { authorization, token };
   }
 
@@ -53,10 +55,10 @@
   function parseRedirect(redirectUrl, expectedState) {
     const u = new URL(redirectUrl);
     const q = u.searchParams;
-    if (q.get("error")) throw new Error("로그인이 취소되었거나 거부되었습니다 (" + q.get("error") + ").");
-    if (!q.get("state") || q.get("state") !== expectedState) throw new Error("로그인 응답을 확인할 수 없습니다. 다시 시도하세요.");
+    if (q.get("error")) throw new Error(t("login_denied", q.get("error")));
+    if (!q.get("state") || q.get("state") !== expectedState) throw new Error(t("login_bad_state"));
     const code = q.get("code");
-    if (!code) throw new Error("로그인 응답에 코드가 없습니다.");
+    if (!code) throw new Error(t("login_no_code"));
     return code;
   }
 
@@ -79,13 +81,13 @@
       res = await (p.fetchImpl || fetch)(p.tokenEndpoint, {
         method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded", Accept: "application/json" }, body,
       });
-    } catch (_) { throw new Error("로그인 서버(IdP)에 연결하지 못했습니다."); }
+    } catch (_) { throw new Error(t("idp_unreachable")); }
     let json = null; try { json = await res.json(); } catch (_) { /* no body */ }
-    if (!res.ok || !json || !json.id_token) throw new Error("로그인 서버가 토큰을 주지 않았습니다" + (json && json.error ? " (" + json.error + ")" : "") + ".");
+    if (!res.ok || !json || !json.id_token) throw new Error(t("idp_no_token", json && json.error ? " (" + json.error + ")" : ""));
     const claims = jwtPayload(json.id_token);
-    if (!claims || !claims.exp) throw new Error("로그인 서버가 올바른 토큰을 주지 않았습니다.");
-    if (p.nonce && claims.nonce !== p.nonce) throw new Error("로그인 응답을 확인할 수 없습니다. 다시 시도하세요.");
-    if (claims.exp * 1000 <= Date.now()) throw new Error("로그인 토큰이 이미 만료되었습니다. 기기 시계를 확인하세요.");
+    if (!claims || !claims.exp) throw new Error(t("idp_bad_token"));
+    if (p.nonce && claims.nonce !== p.nonce) throw new Error(t("login_bad_state"));
+    if (claims.exp * 1000 <= Date.now()) throw new Error(t("token_expired"));
     return { idToken: json.id_token, exp: claims.exp };
   }
 

@@ -3,7 +3,7 @@
 // profile text and the messages). The page is read once, when the popup opens; nothing is sent to
 // the server before "신고하기".
 (function () {
-  const L = window.PGLib;
+  const L = window.PGLib, I = window.PGI18N, t = I.t;
   const $ = (id) => document.getElementById(id);
   const WAIT_MS = 8000; // the server waits at most 10 s for the evaluation
   let server = "", token = "", page = null, msgTimer = null;
@@ -30,7 +30,7 @@
     try {
       res = await fetch(server + "/api/v1" + path, Object.assign(
         { headers: { Authorization: "Bearer " + token, "Content-Type": "application/json" } }, opts));
-    } catch (_) { throw new Error("서버에 연결하지 못했습니다. 주소와 네트워크(VPN)를 확인하세요."); }
+    } catch (_) { throw new Error(t("no_server")); }
     let body = null; try { body = await res.json(); } catch (_) { /* no body */ }
     if (!res.ok) { const e = new Error(L.explain(res.status, body)); e.status = res.status; throw e; }
     return body;
@@ -47,10 +47,9 @@
     const box = $("manual-box");
     box.hidden = !cfg.manualToken;
     box.open = !cfg.sso; box.classList.toggle("only", !cfg.sso);
-    $("login-intro").textContent = cfg.sso
-      ? "회사 계정으로 로그인하면 됩니다. 로그인 정보는 브라우저를 닫으면 사라집니다."
-      : "처음 한 번만 연결하면 됩니다. 토큰은 브라우저를 닫으면 사라집니다.";
+    loginIntro();
   }
+  function loginIntro() { $("login-intro").textContent = t(cfg.sso ? "intro_sso" : "intro_token"); }
   async function finish(newServer, newToken, exp) {
     server = newServer; token = newToken;
     await api("/reports?limit=1"); // the server accepts this token
@@ -64,12 +63,12 @@
     ev.preventDefault();
     const origin = L.serverOrigin($("server").value);
     const t = $("token").value.trim();
-    if (!origin) { say("서버 주소는 https://로 시작해야 합니다.", "err"); return; }
-    if (!t) { say("토큰을 입력하세요.", "err"); return; }
+    if (!origin) { say(t("need_https"), "err"); return; }
+    if (!t) { say(t("need_token"), "err"); return; }
     $("connect").disabled = true;
     try {
       // Must be the first await: the permission prompt needs the click that submitted the form.
-      if (!(await chrome.permissions.request({ origins: [origin + "/*"] }))) { say("서버에 접속할 권한이 허용되지 않았습니다.", "err"); return; }
+      if (!(await chrome.permissions.request({ origins: [origin + "/*"] }))) { say(t("no_permission"), "err"); return; }
       await finish(origin, t, 0);
     } catch (e) { token = ""; say(e.message, "err"); } finally { $("connect").disabled = false; }
   }
@@ -79,21 +78,21 @@
   async function ssoLogin(interactive) {
     const S = window.PGSso;
     const origin = L.serverOrigin(cfg.server), issuer = L.serverOrigin(cfg.issuer);
-    if (!origin) throw new Error("서버 주소는 https://로 시작해야 합니다.");
-    if (!issuer) throw new Error("회사 로그인 서버(IdP) 주소가 올바르지 않습니다. 관리자에게 문의하세요.");
+    if (!origin) throw new Error(t("need_https"));
+    if (!issuer) throw new Error(t("bad_idp"));
     const origins = [...new Set([origin, issuer])].map((o) => o + "/*");
     // First await on a click: the permission prompt needs the user gesture.
     const granted = interactive ? await chrome.permissions.request({ origins }) : await chrome.permissions.contains({ origins });
-    if (!granted) throw new Error("서버와 로그인 서버에 접속할 권한이 허용되지 않았습니다.");
+    if (!granted) throw new Error(t("no_permission_sso"));
     let doc;
-    try { doc = await (await fetch(S.discoveryUrl(cfg.issuer))).json(); } catch (_) { throw new Error("로그인 서버(IdP)에 연결하지 못했습니다."); }
+    try { doc = await (await fetch(S.discoveryUrl(cfg.issuer))).json(); } catch (_) { throw new Error(t("idp_unreachable")); }
     const eps = S.checkDiscovery(doc, cfg.issuer);
     const { verifier, challenge } = await S.pkcePair();
     const state = S.random(16), nonce = S.random(16), redirectUri = chrome.identity.getRedirectURL();
     const url = S.buildAuthUrl({ endpoint: eps.authorization, clientId: cfg.clientId, redirectUri, scope: cfg.scope, state, nonce, challenge });
     let back;
-    try { back = await chrome.identity.launchWebAuthFlow({ url, interactive }); } catch (_) { throw new Error("로그인을 완료하지 못했습니다."); }
-    if (!back) throw new Error("로그인을 완료하지 못했습니다.");
+    try { back = await chrome.identity.launchWebAuthFlow({ url, interactive }); } catch (_) { throw new Error(t("login_failed")); }
+    if (!back) throw new Error(t("login_failed"));
     const code = S.parseRedirect(back, state);
     const t = await S.exchange({ tokenEndpoint: eps.token, clientId: cfg.clientId, redirectUri, code, verifier, nonce });
     await finish(origin, t.idToken, t.exp);
@@ -110,11 +109,14 @@
 
   // ---- form ---------------------------------------------------------------------------------
   function fillTypes() {
-    for (const [v, t] of L.REQUEST_TYPES) {
-      $("types").append(el("label", { class: "check" }, el("input", { type: "checkbox", value: v }), " " + t));
+    const keep = new Set([...$("types").querySelectorAll("input:checked")].map((c) => c.value));
+    $("types").textContent = "";
+    for (const [v, label] of L.requestTypes()) {
+      const box = el("input", { type: "checkbox", value: v }); box.checked = keep.has(v);
+      $("types").append(el("label", { class: "check" }, box, " " + label));
     }
   }
-  function countMessages() { $("msg-count").textContent = "메시지 " + L.parseMessages($("messages").value).length + "개 (최대 " + L.MAX_MESSAGES + "개)"; }
+  function countMessages() { $("msg-count").textContent = t("msg_count", L.parseMessages($("messages").value).length, L.MAX_MESSAGES); }
   function values() {
     return {
       handle: $("handle").value, profileUrl: $("profile_url").value, claimedTitle: $("claimed_title").value,
@@ -149,9 +151,7 @@
     page = L.prefill(raw);
     const hint = $("hint"), who = $("who");
     hint.hidden = page.onLinkedIn && !!page.selection;
-    hint.textContent = !page.onLinkedIn
-      ? "LinkedIn 탭에서 이 아이콘을 누르면 프로필 정보가 채워집니다. 직접 적어도 됩니다."
-      : "대화에서 신고할 부분을 드래그해 선택한 뒤 아이콘을 누르면 '받은 메시지'에 들어갑니다.";
+    hint.textContent = t(page.onLinkedIn ? "hint_on" : "hint_off");
     who.hidden = !page.name; who.textContent = page.name ? page.name + (page.headline ? " · " + page.headline : "") : "";
     const { draft } = await chrome.storage.session.get("draft");
     const same = draft && draft.at === page.profileUrl;
@@ -168,7 +168,7 @@
     ev.preventDefault();
     let body;
     try { body = L.buildReport(values()); } catch (e) { say(e.message, "err"); return; }
-    const btn = $("submit"); btn.disabled = true; btn.textContent = "접수 중…";
+    const btn = $("submit"); btn.disabled = true; btn.textContent = t("sending");
     try {
       const r = await api("/reports?wait_ms=" + WAIT_MS, { method: "POST", body: JSON.stringify(body) });
       await chrome.storage.session.remove("draft");
@@ -176,7 +176,7 @@
     } catch (e) {
       say(e.message, "err");
       if (e.status === 401) await disconnect();
-    } finally { btn.disabled = false; btn.textContent = "신고하기"; }
+    } finally { btn.disabled = false; btn.textContent = t("submit"); }
   }
 
   function renderDone(r) {
@@ -184,7 +184,7 @@
     const a = r.assessment;
     $("result").hidden = !a; $("pending").hidden = !!a;
     if (a) {
-      $("level").textContent = L.LEVELS[a.level] || a.level;
+      $("level").dataset.level = a.level; $("level").textContent = L.levelLabel(a.level);
       const sig = $("signals"); sig.textContent = "";
       for (const s of a.signals || []) sig.append(el("li", { text: s.label || s.rule }));
       const act = $("actions"); act.textContent = "";
@@ -193,7 +193,32 @@
     show("done");
   }
 
+  // ---- language -------------------------------------------------------------------------------
+  // Saved choice (language code only) > managed policy `language` > the browser's language.
+  async function pickLang() {
+    let managed = {}; try { managed = await chrome.storage.managed.get("language"); } catch (_) { /* no policy */ }
+    const saved = (await chrome.storage.local.get("lang")).lang;
+    I.setLang(I.norm(saved) || I.norm(managed.language) || I.norm(chrome.i18n.getUILanguage()) || "ko");
+  }
+  function applyLang() {
+    document.documentElement.lang = I.lang();
+    document.title = t("title");
+    for (const n of document.querySelectorAll("[data-i18n]")) n.textContent = t(n.dataset.i18n);
+    for (const n of document.querySelectorAll("[data-i18n-placeholder]")) n.setAttribute("placeholder", t(n.dataset.i18nPlaceholder));
+    $("lang").textContent = t("switch_to");
+    $("submit").textContent = t("submit");
+    loginIntro(); fillTypes(); countMessages();
+    if (page) { const h = $("hint"); h.textContent = t(page.onLinkedIn ? "hint_on" : "hint_off"); }
+    const lv = $("level"); if (lv.dataset.level) lv.textContent = L.levelLabel(lv.dataset.level);
+  }
+  async function switchLang() {
+    const next = I.lang() === "ko" ? "en" : "ko";
+    I.setLang(next); await chrome.storage.local.set({ lang: next }); applyLang();
+  }
+
   async function init() {
+    await pickLang();
+    $("lang").addEventListener("click", switchLang);
     fillTypes(); countMessages();
     $("login").addEventListener("submit", connect);
     $("sso-btn").addEventListener("click", ssoClick);
@@ -202,7 +227,7 @@
     $("report").addEventListener("input", () => { countMessages(); saveDraft(); });
     $("disconnect").addEventListener("click", disconnect);
     $("again").addEventListener("click", openForm);
-    await loadConfig();
+    await loadConfig(); applyLang();
     const { token: t, tokenExp } = await chrome.storage.session.get(["token", "tokenExp"]);
     const expired = tokenExp && tokenExp * 1000 < Date.now() + 30000;
     if (cfg.server && t && !expired) { server = L.serverOrigin(cfg.server) || ""; token = t; await openForm(); return; }

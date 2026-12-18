@@ -3,85 +3,87 @@
 <head>
 <meta charset="utf-8">
 <meta name="color-scheme" content="dark light">
-<title>persona-guard 신고</title>
+<title data-i18n="title">persona-guard 신고</title>
 <link rel="stylesheet" href="popup.css">
 </head>
 <body>
 <header class="bar">
-  <span class="brand">persona-guard<span class="muted"> 신고</span></span>
-  <button id="disconnect" type="button" class="quiet" hidden>연결 해제</button>
+  <span class="brand">persona-guard<span class="muted" data-i18n="brand_suffix"> 신고</span></span>
+  <span class="tools"><button id="lang" type="button" class="quiet"></button>
+  <button id="disconnect" type="button" class="quiet" data-i18n="disconnect" hidden>연결 해제</button></span>
 </header>
 <p id="msg" class="msg" hidden role="status"></p>
 
 <form id="login" autocomplete="off" hidden>
-  <p class="muted" id="login-intro">처음 한 번만 연결하면 됩니다. 로그인 정보는 브라우저를 닫으면 사라집니다.</p>
-  <label id="server-row">서버 주소
+  <p class="muted" id="login-intro" data-i18n="login_intro">처음 한 번만 연결하면 됩니다. 로그인 정보는 브라우저를 닫으면 사라집니다.</p>
+  <label id="server-row"><span data-i18n="server_addr">서버 주소</span>
     <input id="server" type="url" placeholder="https://persona-guard.example.com" spellcheck="false"></label>
-  <button type="button" class="primary" id="sso-btn" hidden>회사 계정(SSO)으로 로그인</button>
+  <button type="button" class="primary" id="sso-btn" data-i18n="sso_btn" hidden>회사 계정(SSO)으로 로그인</button>
   <details id="manual-box">
-    <summary id="manual-title">토큰으로 연결</summary>
-    <label>토큰
-      <input id="token" type="password" autocomplete="off" spellcheck="false" placeholder="신고자 Bearer 토큰"></label>
-    <button type="submit" class="primary" id="connect">연결</button>
+    <summary id="manual-title" data-i18n="manual_title">토큰으로 연결</summary>
+    <label><span data-i18n="token">토큰</span>
+      <input id="token" type="password" autocomplete="off" spellcheck="false" data-i18n-placeholder="token_ph" placeholder="신고자 Bearer 토큰"></label>
+    <button type="submit" class="primary" id="connect" data-i18n="connect">연결</button>
   </details>
-  <p class="muted small">서버 주소는 https만 쓸 수 있습니다(이 컴퓨터의 localhost는 http 가능). 연결할 때 브라우저가 이 서버로 접속해도 되는지 한 번 묻습니다.</p>
+  <p class="muted small" data-i18n="https_note">서버 주소는 https만 쓸 수 있습니다(이 컴퓨터의 localhost는 http 가능). 연결할 때 브라우저가 이 서버로 접속해도 되는지 한 번 묻습니다.</p>
 </form>
 
 <form id="report" novalidate hidden>
   <p id="hint" class="hint" hidden></p>
   <p id="who" class="who" hidden></p>
 
-  <label><span>상대 계정 <span class="req">*</span></span>
+  <label><span><span data-i18n="handle">상대 계정</span> <span class="req">*</span></span>
     <input id="handle" maxlength="300" required></label>
-  <label>상대 프로필 주소
+  <label><span data-i18n="profile_url">상대 프로필 주소</span>
     <input id="profile_url" type="url" maxlength="2048" placeholder="https://www.linkedin.com/in/..."></label>
-  <label>프로필에 적힌 직함·소개
+  <label><span data-i18n="claimed_title">프로필에 적힌 직함·소개</span>
     <input id="claimed_title" maxlength="300"></label>
 
   <fieldset>
-    <legend>무엇을 요청했나요</legend>
+    <legend data-i18n="asked">무엇을 요청했나요</legend>
     <div id="types" class="checks"></div>
-    <label class="check"><input id="attachments" type="checkbox"> 파일을 받았어요</label>
+    <label class="check"><input id="attachments" type="checkbox"> <span data-i18n="attachments">파일을 받았어요</span></label>
   </fieldset>
 
-  <label>대화를 옮겨 간 곳
+  <label><span data-i18n="channel">대화를 옮겨 간 곳</span>
     <select id="channel">
-      <option value="LINKEDIN">옮기지 않음 (LinkedIn)</option>
-      <option value="TELEGRAM">텔레그램</option>
-      <option value="KAKAO">카카오톡</option>
-      <option value="DISCORD">디스코드</option>
-      <option value="EMAIL">이메일</option>
-      <option value="OTHER">기타</option>
+      <option value="LINKEDIN" data-i18n="ch_LINKEDIN">옮기지 않음 (LinkedIn)</option>
+      <option value="TELEGRAM" data-i18n="ch_TELEGRAM">텔레그램</option>
+      <option value="KAKAO" data-i18n="ch_KAKAO">카카오톡</option>
+      <option value="DISCORD" data-i18n="ch_DISCORD">디스코드</option>
+      <option value="EMAIL" data-i18n="ch_EMAIL">이메일</option>
+      <option value="OTHER" data-i18n="ch_OTHER">기타</option>
     </select></label>
-  <label>받은 메시지
-    <textarea id="messages" rows="5" placeholder="받은 순서대로 한 줄에 하나씩. 내가 보낸 메시지는 앞에 '나:'를 붙이세요."></textarea></label>
-  <p class="muted small" id="msg-count">메시지 0개</p>
-  <label><span>어떤 일이 있었나요 <span class="req">*</span></span>
-    <textarea id="summary" rows="3" maxlength="5000" required placeholder="예: 리크루터가 텔레그램으로 옮기자고 한 뒤 저장소를 받아 실행하라고 했습니다."></textarea></label>
-  <label>이미 한 조치
-    <input id="action_taken" maxlength="2000" placeholder="예: 링크는 열지 않았습니다"></label>
+  <label><span data-i18n="messages">받은 메시지</span>
+    <textarea id="messages" rows="5" data-i18n-placeholder="messages_ph" placeholder="받은 순서대로 한 줄에 하나씩. 내가 보낸 메시지는 앞에 '나:'를 붙이세요."></textarea></label>
+  <p class="muted small" id="msg-count"></p>
+  <label><span><span data-i18n="summary">어떤 일이 있었나요</span> <span class="req">*</span></span>
+    <textarea id="summary" rows="3" maxlength="5000" required data-i18n-placeholder="summary_ph" placeholder="예: 리크루터가 텔레그램으로 옮기자고 한 뒤 저장소를 받아 실행하라고 했습니다."></textarea></label>
+  <label><span data-i18n="action_taken">이미 한 조치</span>
+    <input id="action_taken" maxlength="2000" data-i18n-placeholder="action_ph" placeholder="예: 링크는 열지 않았습니다"></label>
 
   <div class="actions">
-    <button type="submit" class="primary" id="submit">신고하기</button>
-    <button type="reset" class="quiet">지우기</button>
+    <button type="submit" class="primary" id="submit" data-i18n="submit">신고하기</button>
+    <button type="reset" class="quiet" data-i18n="clear">지우기</button>
   </div>
-  <p class="muted small">이 확장은 아이콘을 누른 순간의 화면만 읽고, 신고하기를 눌러야 서버로 보냅니다.</p>
+  <p class="muted small" data-i18n="privacy">이 확장은 아이콘을 누른 순간의 화면만 읽고, 신고하기를 눌러야 서버로 보냅니다.</p>
 </form>
 
 <section id="done" hidden aria-live="polite">
-  <h2>신고가 접수되었습니다</h2>
-  <p>접수 번호 <span class="mono" id="done-id"></span></p>
+  <h2 data-i18n="done_h">신고가 접수되었습니다</h2>
+  <p><span data-i18n="done_id">접수 번호</span> <span class="mono" id="done-id"></span></p>
   <div id="result" hidden>
-    <p>자동 평가 위험도 <strong id="level"></strong></p>
+    <p><span data-i18n="level">자동 평가 위험도</span> <strong id="level"></strong></p>
     <ul id="signals"></ul>
-    <p class="muted small">참고용입니다. 최종 판단은 보안 분석가가 합니다.</p>
+    <p class="muted small" data-i18n="ref_only">참고용입니다. 최종 판단은 보안 분석가가 합니다.</p>
     <ul id="actions" class="steps"></ul>
   </div>
-  <p id="pending" class="muted" hidden>평가가 끝나면 분석가에게 전달됩니다.</p>
-  <p class="muted">받은 링크나 파일은 열지 말고, 상대에게 개인 정보나 회사 자료를 보내지 마세요.</p>
-  <button type="button" id="again">다른 건 신고하기</button>
+  <p id="pending" class="muted" data-i18n="pending" hidden>평가가 끝나면 분석가에게 전달됩니다.</p>
+  <p class="muted" data-i18n="dont_open">받은 링크나 파일은 열지 말고, 상대에게 개인 정보나 회사 자료를 보내지 마세요.</p>
+  <button type="button" id="again" data-i18n="again">다른 건 신고하기</button>
 </section>
 
+<script src="i18n.js"></script>
 <script src="lib.js"></script>
 <script src="sso.js"></script>
 <script src="page-reader.js"></script>

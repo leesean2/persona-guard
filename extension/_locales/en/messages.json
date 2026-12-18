@@ -1,0 +1,8 @@
+{
+  "name": {
+    "message": "persona-guard report"
+  },
+  "description": {
+    "message": "Report a suspicious contact received on LinkedIn to persona-guard. Reads the current page only when you click the icon."
+  }
+}

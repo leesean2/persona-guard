@@ -45,3 +45,4 @@ details[open] { padding: 10px 12px; border: 1px solid var(--line); border-radius
 summary { cursor: pointer; color: var(--fg2); }
 details.only > summary { display: none; }
 details.only { padding: 0; border: 0; }
+.tools { display: flex; align-items: center; gap: 2px; }
