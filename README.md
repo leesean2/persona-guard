@@ -26,6 +26,7 @@ src/provision.rs           SSO 사용자 자동 생성 및 역할 동기화
 src/retention.rs           보관기간 만료 원문·스냅샷·전송 완료 알림 자동 파기(1시간 주기)
 src/api/                   REST API (reports · cases · rules · iocs · clusters · jobs · alerts · stats · labels · audit · ui)
 static/report/             구성원 신고 양식 (/report)
+extension/                 LinkedIn 신고 버튼 브라우저 확장 (Chrome/Edge, 아이콘을 누를 때만 화면을 읽어 신고 양식을 채움 — extension/README.md)
 static/analyst/            분석가 웹 화면 (/analyst — 실시간 자동 갱신, 쿼럼 투표, 신호별 정오 피드백)
 scripts/                   온프레미스 시뮬레이션(onprem-test.sh, RDAP·알림 중계, Mattermost 브리지) 및 개발 스크립트(dev.sh)
 tests/                     단위·스모크(api_smoke)·시퀀스 말뭉치(sequence_corpus)·DB 통합(db_integration, alert_delivery, oidc_flow)
