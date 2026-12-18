@@ -11,7 +11,7 @@ python3 - "$out" <<'PY'
 import os, sys, zipfile
 out = sys.argv[1]
 skip_dirs = {"test"}
-skip_files = {"README.md"}
+skip_files = {"README.md", "README.en.md"}
 with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
     for root, dirs, files in os.walk("extension"):
         dirs[:] = sorted(d for d in dirs if d not in skip_dirs)

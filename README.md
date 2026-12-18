@@ -166,6 +166,8 @@ Off by default. With `LINKEDIN_ENRICH=true` and an API key, the evaluation worke
 
 Score = sum of fired weights (max 100): `LOW` < 30 ≤ `MEDIUM` < 55 ≤ `HIGH` < 80 ≤ `CRITICAL`; an IOC hit is always `CRITICAL`. What analysts check for each signal: [`docs/analyst-guide.en.md`](docs/analyst-guide.en.md).
 
+Running it in production (TLS proxy, backups, upgrades, key rotation, monitoring): [`docs/operations.en.md`](docs/operations.en.md). Release images: `ghcr.io/leesean2/persona-guard:<version>`; changes: [`CHANGELOG.md`](CHANGELOG.md).
+
 ## Repository layout
 ```text
 src/detection/    rule trait, the 25 rules, engine        src/quorum.rs     majority and no-majority logic

@@ -107,7 +107,7 @@ src/api/                   REST API (reports · cases · rules · iocs · cluste
 static/report/             구성원 신고 양식 (/report)
 extension/                 LinkedIn 신고 버튼 브라우저 확장 (Chrome/Edge, 아이콘을 누를 때만 화면을 읽어 신고 양식을 채움, 회사 SSO 로그인 지원 — extension/README.md, 사내 배포는 docs/extension-deployment.md)
 static/analyst/            분석가 웹 화면 (/analyst — 실시간 자동 갱신, 쿼럼 투표, 신호별 정오 피드백)
-docs/                      분석가 확인 절차(analyst-guide.md), 확장 사내 배포 가이드(extension-deployment.md)
+docs/                      분석가 확인 절차(analyst-guide.md), 확장 사내 배포 가이드(extension-deployment.md), 운영 가이드(operations.md)
 scripts/                   온프레미스 시뮬레이션(onprem-test.sh, RDAP·알림 중계, Mattermost 브리지), 개발 스크립트(dev.sh), 확장 패키징(pack-extension.sh)
 tests/                     단위·스모크(api_smoke)·시퀀스 말뭉치(sequence_corpus)·DB 통합(db_integration, alert_delivery, oidc_flow)
 extension/test/            확장 단위 테스트 (Node 내장 테스트 러너, 의존성 없음)
@@ -294,6 +294,8 @@ LinkedIn에서 받은 의심스러운 접촉(가짜 리크루터, 코딩 과제�
 ## 탐지 규칙 (25개) 핵심 요약
 
 상세한 규칙별 가중치와 분석가 확인 기준은 [분석가 확인 절차 (`docs/analyst-guide.md`)](docs/analyst-guide.md)를 참고하세요.
+
+운영(TLS 프록시, 백업, 업그레이드, 키 교체, 모니터링)은 [운영 가이드 (`docs/operations.md`)](docs/operations.md)를, 릴리스 이미지는 `ghcr.io/leesean2/persona-guard:<버전>`, 변경 내역은 [`CHANGELOG.md`](CHANGELOG.md)를 참고하세요.
 
 1. **계정 메타데이터 (`META_*`)**
    - `META_NEW_ACCOUNT`, `META_CLAIM_MISMATCH`(신생 계정의 임원·고위직 주장), `META_LOW_ACTIVITY_HIGH_CLAIM`, `META_FOLLOW_IMBALANCE`(팔로잉 편중). 계정 나이는 평가 시점이 아닌 **최초 접촉 시점(`first_contact_at`)** 기준으로 계산합니다.

@@ -1,0 +1,23 @@
+name: Feature or rule request / 기능·탐지 규칙 제안
+description: Suggest an improvement or a new detection rule / 개선이나 새 탐지 규칙을 제안합니다
+labels: [enhancement]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        persona-guard keeps four principles: report-driven only, explainable signals, humans decide, minimal data. 신고 기반만, 설명 가능, 사람이 결정, 최소 수집 원칙을 지킵니다.
+  - type: textarea
+    id: problem
+    attributes:
+      label: The problem / 해결하려는 문제
+    validations: { required: true }
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposal / 제안
+      description: For a new rule, describe the pattern and a reason a reporter can read. Use made-up examples, not real conversations. 새 규칙이면 패턴과 읽을 수 있는 근거를 적어 주세요. 실제 대화 대신 가상의 예시를 쓰세요.
+    validations: { required: true }
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered / 검토한 다른 방법
