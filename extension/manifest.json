@@ -1,15 +1,35 @@
 {
   "manifest_version": 3,
   "name": "persona-guard 신고",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "LinkedIn에서 받은 의심스러운 접촉을 persona-guard에 신고합니다. 아이콘을 누를 때만 현재 화면을 읽습니다.",
   "minimum_chrome_version": "110",
   "action": {
     "default_title": "persona-guard 신고",
     "default_popup": "popup.html",
-    "default_icon": { "16": "icons/16.png", "48": "icons/48.png", "128": "icons/128.png" }
+    "default_icon": {
+      "16": "icons/16.png",
+      "48": "icons/48.png",
+      "128": "icons/128.png"
+    }
   },
-  "icons": { "16": "icons/16.png", "48": "icons/48.png", "128": "icons/128.png" },
-  "permissions": ["activeTab", "scripting", "storage"],
-  "optional_host_permissions": ["https://*/*", "http://localhost/*", "http://127.0.0.1/*"]
+  "icons": {
+    "16": "icons/16.png",
+    "48": "icons/48.png",
+    "128": "icons/128.png"
+  },
+  "permissions": [
+    "activeTab",
+    "scripting",
+    "storage",
+    "identity"
+  ],
+  "optional_host_permissions": [
+    "https://*/*",
+    "http://localhost/*",
+    "http://127.0.0.1/*"
+  ],
+  "storage": {
+    "managed_schema": "managed_schema.json"
+  }
 }

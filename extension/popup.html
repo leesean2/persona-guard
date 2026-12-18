@@ -14,12 +14,16 @@
 <p id="msg" class="msg" hidden role="status"></p>
 
 <form id="login" autocomplete="off" hidden>
-  <p class="muted">처음 한 번만 연결하면 됩니다. 토큰은 브라우저를 닫으면 사라집니다.</p>
-  <label>서버 주소
-    <input id="server" type="url" placeholder="https://persona-guard.example.com" spellcheck="false" required></label>
-  <label>토큰
-    <input id="token" type="password" autocomplete="off" spellcheck="false" placeholder="신고자 Bearer 토큰" required></label>
-  <button type="submit" class="primary" id="connect">연결</button>
+  <p class="muted" id="login-intro">처음 한 번만 연결하면 됩니다. 로그인 정보는 브라우저를 닫으면 사라집니다.</p>
+  <label id="server-row">서버 주소
+    <input id="server" type="url" placeholder="https://persona-guard.example.com" spellcheck="false"></label>
+  <button type="button" class="primary" id="sso-btn" hidden>회사 계정(SSO)으로 로그인</button>
+  <details id="manual-box">
+    <summary id="manual-title">토큰으로 연결</summary>
+    <label>토큰
+      <input id="token" type="password" autocomplete="off" spellcheck="false" placeholder="신고자 Bearer 토큰"></label>
+    <button type="submit" class="primary" id="connect">연결</button>
+  </details>
   <p class="muted small">서버 주소는 https만 쓸 수 있습니다(이 컴퓨터의 localhost는 http 가능). 연결할 때 브라우저가 이 서버로 접속해도 되는지 한 번 묻습니다.</p>
 </form>
 
@@ -79,6 +83,7 @@
 </section>
 
 <script src="lib.js"></script>
+<script src="sso.js"></script>
 <script src="page-reader.js"></script>
 <script src="popup.js"></script>
 </body>

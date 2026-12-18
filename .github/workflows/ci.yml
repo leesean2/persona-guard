@@ -41,7 +41,7 @@ jobs:
       - name: Tests (unit, HTTP smoke, PostgreSQL integration)
         run: cargo test --features db-tests
       - name: Browser extension tests
-        run: node --test extension/test/lib.test.js
+        run: node --test extension/test/lib.test.js extension/test/sso.test.js
 
   docker:
     runs-on: ubuntu-latest
