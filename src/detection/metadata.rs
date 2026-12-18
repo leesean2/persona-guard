@@ -131,7 +131,10 @@ impl Rule for NewAccount {
         let limit = cfg.param_i64("days", 90);
         let days = age_days(ctx)?;
         (0..limit).contains(&days).then(|| Hit {
-            explanation: format!("계정 생성 후 {days}일 경과 (기준 {limit}일 미만)"),
+            explanation: crate::trf!(
+                "계정 생성 후 {days}일 경과 (기준 {limit}일 미만)",
+                "Account created {days} days ago (threshold: under {limit} days)"
+            ),
             evidence: json!({ "account_age_days": days, "limit_days": limit, "age_basis": age_basis(ctx) }),
         })
     }
@@ -153,7 +156,10 @@ impl Rule for ClaimMismatch {
         let title = non_empty(&ctx.snapshot.claimed_title)?;
         let marker = seniority_claim(title)?;
         Some(Hit {
-            explanation: format!("생성 {days}일 된 계정이 고위 직함('{title}')을 주장"),
+            explanation: crate::trf!(
+                "생성 {days}일 된 계정이 고위 직함('{title}')을 주장",
+                "A {days}-day-old account claims a senior title ('{title}')"
+            ),
             evidence: json!({
                 "account_age_days": days, "claimed_title": title, "marker": marker,
                 "age_basis": age_basis(ctx),
@@ -177,7 +183,10 @@ impl Rule for LowActivityHighClaim {
         let makes_claims = non_empty(&ctx.snapshot.claimed_title).is_some()
             || non_empty(&ctx.snapshot.claimed_company).is_some();
         (makes_claims && posts <= max_posts && followers <= max_followers).then(|| Hit {
-            explanation: format!("게시물 {posts}개·팔로워 {followers}명뿐인데 경력 정보를 내세움"),
+            explanation: crate::trf!(
+                "게시물 {posts}개·팔로워 {followers}명뿐인데 경력 정보를 내세움",
+                "Only {posts} posts and {followers} followers, yet presents a career history"
+            ),
             evidence: json!({ "posts": posts, "followers": followers }),
         })
     }
@@ -206,8 +215,9 @@ impl Rule for FollowImbalance {
         // multiplication avoids overflow panics or wrap-around on extreme rule parameters.
         (following >= min_following && following >= followers.max(1).saturating_mul(ratio)).then(
             || Hit {
-                explanation: format!(
-                    "{following}명을 팔로우하지만 팔로워는 {followers}명뿐 (대량 팔로우 패턴)"
+                explanation: crate::trf!(
+                    "{following}명을 팔로우하지만 팔로워는 {followers}명뿐 (대량 팔로우 패턴)",
+                    "Follows {following} accounts but has only {followers} followers (mass-follow pattern)"
                 ),
                 evidence: json!({ "following": following, "followers": followers, "ratio": ratio }),
             },

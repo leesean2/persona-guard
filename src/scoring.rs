@@ -48,62 +48,87 @@ pub fn recommended_actions<'a>(
 ) -> Vec<String> {
     let codes: Vec<&str> = rule_codes.into_iter().collect();
     let has = |c: &str| codes.contains(&c);
-    let mut out = Vec::new();
+    let mut out: Vec<String> = Vec::new();
+    fn say(out: &mut Vec<String>, ko: &str, en: &str) {
+        out.push(crate::tr!(ko, en).to_string());
+    }
 
     if has("REQ_FILE_INSTALL") || has("REQ_CODING_TEST_EXTERNAL") {
-        out.push("받은 파일·저장소를 업무 기기에서 실행하거나 설치하지 마세요.".to_string());
+        say(
+            &mut out,
+            "받은 파일·저장소를 업무 기기에서 실행하거나 설치하지 마세요.",
+            "Do not run or install the files or repositories you received on a work device.",
+        );
     }
     if has("IOC_DOMAIN_MATCH") || has("IOC_HANDLE_MATCH") {
-        out.push(
-            "알려진 위협 지표와 일치합니다. 링크를 열지 말고 즉시 보안팀에 알리세요.".to_string(),
+        say(
+            &mut out,
+            "알려진 위협 지표와 일치합니다. 링크를 열지 말고 즉시 보안팀에 알리세요.",
+            "This matches a known threat indicator. Do not open the link and tell the security team at once.",
         );
     }
     // Calls: a real Zoom/Teams meeting can carry an AI-generated face, so nothing asked on a call
     // is approved on that call. The face check is offered as friction, not as proof.
     if has("REQ_ACTION_DURING_CALL") || has("REQ_UNSCHEDULED_CALL") {
-        out.push(
-            "통화에서 받은 설치·원격 제어·링크 요구는 통화 안에서 승인하지 마세요. 통화를 끝낸 뒤 회사 공식 사이트에 나온 연락처로 따로 확인하세요."
-                .to_string(),
+        say(
+            &mut out,
+            "통화에서 받은 설치·원격 제어·링크 요구는 통화 안에서 승인하지 마세요. 통화를 끝낸 뒤 회사 공식 사이트에 나온 연락처로 따로 확인하세요.",
+            "Do not approve an install, remote-control or link request made on a call while on that call. End the call, then verify through the contact listed on the company's official site.",
         );
     }
     if has("REQ_ACTION_DURING_CALL") {
-        out.push(
-            "상대 얼굴이 의심되면 손으로 얼굴을 가리거나 옆얼굴을 보여 달라고 요청해 볼 수 있습니다. 다만 화면이 자연스러워도 진짜라는 증거가 아닙니다."
-                .to_string(),
+        say(
+            &mut out,
+            "상대 얼굴이 의심되면 손으로 얼굴을 가리거나 옆얼굴을 보여 달라고 요청해 볼 수 있습니다. 다만 화면이 자연스러워도 진짜라는 증거가 아닙니다.",
+            "If the other face looks suspicious, you can ask them to cover it with a hand or show their profile. A natural-looking picture is still no proof that it is real.",
         );
     }
     if has("REQ_REMOTE_CONTROL") {
-        out.push(
-            "원격 제어·원격 접속을 이미 허용했다면 즉시 연결을 끊고 기기를 네트워크에서 분리한 뒤 보안팀에 알리세요."
-                .to_string(),
+        say(
+            &mut out,
+            "원격 제어·원격 접속을 이미 허용했다면 즉시 연결을 끊고 기기를 네트워크에서 분리한 뒤 보안팀에 알리세요.",
+            "If you already allowed remote control or remote access, disconnect at once, take the device off the network and tell the security team.",
         );
     }
     if has("NET_MEETING_LOOKALIKE") {
-        out.push(
-            "회의 링크가 진짜 플랫폼 주소가 아닙니다. 그 페이지에서 설치·붙여넣기를 하지 말고, 회의는 공식 앱에서 회의 ID로 직접 들어가세요."
-                .to_string(),
+        say(
+            &mut out,
+            "회의 링크가 진짜 플랫폼 주소가 아닙니다. 그 페이지에서 설치·붙여넣기를 하지 말고, 회의는 공식 앱에서 회의 ID로 직접 들어가세요.",
+            "The meeting link is not the real platform's address. Do not install or paste anything on that page; join the meeting from the official app with the meeting ID.",
         );
     }
     if has("NET_LINK_DOMAIN_NEW") {
-        out.push(
-            "링크가 최근에 만들어진 사이트로 연결됩니다. 그 페이지에서 로그인·설치·다운로드를 하지 마세요."
-                .to_string(),
+        say(
+            &mut out,
+            "링크가 최근에 만들어진 사이트로 연결됩니다. 그 페이지에서 로그인·설치·다운로드를 하지 마세요.",
+            "The link leads to a recently created site. Do not log in, install or download anything from that page.",
         );
     }
     if has("REQ_CHANNEL_MOVE") || has("REQ_VIDEO_AVOID") {
-        out.push(
-            "처음 대화한 채널이 아닌 별도 경로(공식 회사 메일·전화)로 상대 신원을 재확인하세요."
-                .to_string(),
+        say(
+            &mut out,
+            "처음 대화한 채널이 아닌 별도 경로(공식 회사 메일·전화)로 상대 신원을 재확인하세요.",
+            "Re-verify the person through a separate route (official company e-mail or phone), not the channel you first talked on.",
         );
     }
     if level >= RiskLevel::High {
-        out.push("대화 기록과 링크를 보존한 채 보안팀 검토를 기다리세요.".to_string());
+        say(
+            &mut out,
+            "대화 기록과 링크를 보존한 채 보안팀 검토를 기다리세요.",
+            "Keep the conversation and links as they are and wait for the security team's review.",
+        );
     } else if level == RiskLevel::Medium {
-        out.push("파일·링크 요청이 있으면 응하기 전에 보안팀에 문의하세요.".to_string());
+        say(
+            &mut out,
+            "파일·링크 요청이 있으면 응하기 전에 보안팀에 문의하세요.",
+            "If you are asked for a file or link, ask the security team before complying.",
+        );
     }
     if out.is_empty() {
-        out.push(
-            "현재 뚜렷한 위험 신호는 없습니다. 이상한 요청이 이어지면 다시 신고하세요.".to_string(),
+        say(
+            &mut out,
+            "현재 뚜렷한 위험 신호는 없습니다. 이상한 요청이 이어지면 다시 신고하세요.",
+            "There are no clear risk signals right now. Report again if odd requests continue.",
         );
     }
     out

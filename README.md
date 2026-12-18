@@ -107,6 +107,7 @@ Everything is an environment variable; the full list with defaults is in [README
 |---|---|
 | `DATABASE_URL` | PostgreSQL connection string (required) |
 | `JWT_SECRET` / `OIDC_ISSUER` + `OIDC_AUDIENCE` | Authentication: shared secret (dev) or company SSO (one of them is required) |
+| `APP_LANG` | Language of text the server writes (signal explanations, recommended actions, alerts): `ko` (default) or `en` |
 | `RETENTION_DAYS` | How long raw messages and snapshots are kept (default 90) |
 | `VERDICT_QUORUM` | Analysts per case, odd 3–9 (default 3) |
 | `ALERT_WEBHOOK_URL`, `ALERT_MIN_LEVEL`, `ALERT_DETAIL`, `ALERT_VERDICT` | Slack/Mattermost alerts |

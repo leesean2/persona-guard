@@ -72,8 +72,9 @@ impl Rule for DomainMatch {
         matched.dedup();
         let sources: Vec<HostSource> = found.iter().map(|(_, s)| *s).collect();
         (!matched.is_empty()).then(|| Hit {
-            explanation: format!(
+            explanation: crate::tr!(
                 "{} {}이(가) 위협 지표와 일치",
+                "{} {} matches a threat indicator",
                 HostSource::label(sources.iter().copied()),
                 matched.join(", ")
             ),
@@ -125,8 +126,9 @@ impl Rule for DomainLookalike {
         }
         let (host, ioc, kind, src) = found.first()?;
         Some(Hit {
-            explanation: format!(
+            explanation: crate::tr!(
                 "{} {host}이(가) 위협 지표 {ioc}와 유사 ({})",
+                "{} {host} resembles the threat indicator {ioc} ({})",
                 HostSource::label([*src]),
                 kind.describe()
             ),
@@ -152,7 +154,11 @@ impl Rule for HandleMatch {
 
     fn evaluate(&self, ctx: &RuleContext<'_>, _cfg: &RuleConfig) -> Option<Hit> {
         ctx.iocs.handles.contains(ctx.handle).then(|| Hit {
-            explanation: format!("계정 핸들 '{}'이(가) 위협 지표와 일치", ctx.handle),
+            explanation: crate::tr!(
+                "계정 핸들 '{}'이(가) 위협 지표와 일치",
+                "Account handle '{}' matches a threat indicator",
+                ctx.handle
+            ),
             evidence: json!({ "handle": ctx.handle }),
         })
     }

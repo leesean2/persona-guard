@@ -37,6 +37,8 @@ services:
       OIDC_ANALYST_ROLES: ${OIDC_ANALYST_ROLES:-}
       OIDC_LEEWAY_SECS: ${OIDC_LEEWAY_SECS:-}
       OIDC_CA_FILE: ${OIDC_CA_FILE:-}
+      # Language of server-written text (explanations, recommended actions, alerts): ko | en.
+      APP_LANG: ${APP_LANG:-ko}
       RETENTION_DAYS: ${RETENTION_DAYS:-90}
       EVAL_WORKERS: ${EVAL_WORKERS:-2}
       AUTO_PROVISION_USERS: ${AUTO_PROVISION_USERS:-true}

@@ -82,40 +82,104 @@ const MAX_REASONS: usize = 5;
 /// (a unit test fails when a rule has no label).
 pub fn rule_label(code: &str) -> &'static str {
     match code {
-        "META_NEW_ACCOUNT" => "최근에 만든 신생 계정",
-        "META_CLAIM_MISMATCH" => "신생 계정이 고위 직함을 주장",
-        "META_SENDER_DOMAIN_LOOKALIKE" => "발신 이메일 도메인이 회사 도메인을 흉내 냄",
-        "META_SENDER_DOMAIN_MISMATCH" => "발신 이메일 도메인이 주장하는 회사와 다름",
-        "META_LOW_ACTIVITY_HIGH_CLAIM" => "활동이 거의 없는데 경력을 내세움",
-        "META_FOLLOW_IMBALANCE" => "팔로잉이 팔로워보다 비정상적으로 많음",
-        "REQ_FILE_INSTALL" => "설치/실행 파일 요청 또는 첨부 파일 수신",
-        "REQ_CODING_TEST_EXTERNAL" => "외부 저장소를 받아 실행하는 코딩 테스트 요청",
-        "REQ_CHANNEL_MOVE" => "비공식 메신저로 대화 이동 유도",
-        "REQ_VIDEO_AVOID" => "영상 통화 회피",
-        "IOC_DOMAIN_MATCH" => "알려진 위협 도메인과 일치",
-        "IOC_DOMAIN_LOOKALIKE" => "알려진 위협 도메인을 흉내 낸 도메인",
-        "IOC_HANDLE_MATCH" => "알려진 위협 계정과 일치",
-        "NET_BRAND_LOOKALIKE" => "보호 대상 회사 도메인을 흉내 낸 링크",
-        "NET_MEETING_LOOKALIKE" => "회의 플랫폼(Zoom·Teams·Meet 등)을 흉내 낸 링크",
-        "REQ_REMOTE_CONTROL" => "원격 제어·원격 접속 도구 요청",
-        "REQ_ACTION_DURING_CALL" => "화상 통화 중 설치·원격 제어·링크 요구",
-        "REQ_UNSCHEDULED_CALL" => "예고 없는·급한 통화 요구",
-        "NET_DOMAIN_UNREGISTERED" => "등록되지 않은 도메인",
-        "NET_DOMAIN_NEW" => "등록된 지 얼마 안 된 도메인",
-        "NET_LINK_DOMAIN_NEW" => "등록된 지 얼마 안 된 도메인으로 연결되는 링크",
-        "IMG_HASH_REUSE" => "다른 신고와 같은 프로필 사진 재사용",
-        "TEXT_TEMPLATE_REUSE" => "다른 신고와 같은 메시지 템플릿 재사용",
-        "SEQ_GROOMING_TO_PAYLOAD" => "친밀감 형성 후 파일/링크 실행을 요구하는 대화 흐름",
-        "SEQ_DIRECT_PAYLOAD" => "채널 이동 없이 채용 맥락에서 바로 실행·설치 요구",
-        _ => "기타 탐지 규칙",
+        "META_NEW_ACCOUNT" => crate::tr!("최근에 만든 신생 계정", "Recently created account"),
+        "META_CLAIM_MISMATCH" => crate::tr!(
+            "신생 계정이 고위 직함을 주장",
+            "New account claims a senior title"
+        ),
+        "META_SENDER_DOMAIN_LOOKALIKE" => crate::tr!(
+            "발신 이메일 도메인이 회사 도메인을 흉내 냄",
+            "Sender e-mail domain imitates the company's domain"
+        ),
+        "META_SENDER_DOMAIN_MISMATCH" => crate::tr!(
+            "발신 이메일 도메인이 주장하는 회사와 다름",
+            "Sender e-mail domain does not match the claimed company"
+        ),
+        "META_LOW_ACTIVITY_HIGH_CLAIM" => crate::tr!(
+            "활동이 거의 없는데 경력을 내세움",
+            "Little activity but presents a career history"
+        ),
+        "META_FOLLOW_IMBALANCE" => crate::tr!(
+            "팔로잉이 팔로워보다 비정상적으로 많음",
+            "Follows far more accounts than follow it"
+        ),
+        "REQ_FILE_INSTALL" => crate::tr!(
+            "설치/실행 파일 요청 또는 첨부 파일 수신",
+            "File install/run request, or an attachment was received"
+        ),
+        "REQ_CODING_TEST_EXTERNAL" => crate::tr!(
+            "외부 저장소를 받아 실행하는 코딩 테스트 요청",
+            "Coding test that requires fetching and running an external repository"
+        ),
+        "REQ_CHANNEL_MOVE" => crate::tr!(
+            "비공식 메신저로 대화 이동 유도",
+            "Pushes the conversation to an unofficial messenger"
+        ),
+        "REQ_VIDEO_AVOID" => crate::tr!("영상 통화 회피", "Avoids video calls"),
+        "IOC_DOMAIN_MATCH" => {
+            crate::tr!("알려진 위협 도메인과 일치", "Matches a known threat domain")
+        }
+        "IOC_DOMAIN_LOOKALIKE" => crate::tr!(
+            "알려진 위협 도메인을 흉내 낸 도메인",
+            "Imitates a known threat domain"
+        ),
+        "IOC_HANDLE_MATCH" => {
+            crate::tr!("알려진 위협 계정과 일치", "Matches a known threat account")
+        }
+        "NET_BRAND_LOOKALIKE" => crate::tr!(
+            "보호 대상 회사 도메인을 흉내 낸 링크",
+            "Link imitating a protected company domain"
+        ),
+        "NET_MEETING_LOOKALIKE" => crate::tr!(
+            "회의 플랫폼(Zoom·Teams·Meet 등)을 흉내 낸 링크",
+            "Link imitating a meeting platform (Zoom, Teams, Meet, ...)"
+        ),
+        "REQ_REMOTE_CONTROL" => crate::tr!(
+            "원격 제어·원격 접속 도구 요청",
+            "Asks for remote control or a remote-access tool"
+        ),
+        "REQ_ACTION_DURING_CALL" => crate::tr!(
+            "화상 통화 중 설치·원격 제어·링크 요구",
+            "Install, remote-control or link demand during a video call"
+        ),
+        "REQ_UNSCHEDULED_CALL" => crate::tr!(
+            "예고 없는·급한 통화 요구",
+            "Demands a call without notice or in a hurry"
+        ),
+        "NET_DOMAIN_UNREGISTERED" => crate::tr!("등록되지 않은 도메인", "Unregistered domain"),
+        "NET_DOMAIN_NEW" => crate::tr!("등록된 지 얼마 안 된 도메인", "Recently registered domain"),
+        "NET_LINK_DOMAIN_NEW" => crate::tr!(
+            "등록된 지 얼마 안 된 도메인으로 연결되는 링크",
+            "Link to a recently registered domain"
+        ),
+        "IMG_HASH_REUSE" => crate::tr!(
+            "다른 신고와 같은 프로필 사진 재사용",
+            "Profile photo reused from another report"
+        ),
+        "TEXT_TEMPLATE_REUSE" => crate::tr!(
+            "다른 신고와 같은 메시지 템플릿 재사용",
+            "Message template reused from another report"
+        ),
+        "SEQ_GROOMING_TO_PAYLOAD" => crate::tr!(
+            "친밀감 형성 후 파일/링크 실행을 요구하는 대화 흐름",
+            "Conversation flow: build rapport, then ask to run a file/link"
+        ),
+        "SEQ_DIRECT_PAYLOAD" => crate::tr!(
+            "채널 이동 없이 채용 맥락에서 바로 실행·설치 요구",
+            "Asks to run/install directly in a hiring context without moving channels"
+        ),
+        _ => crate::tr!("기타 탐지 규칙", "Other detection rule"),
     }
 }
 
 /// The kinds of attack the fired rules point to, in a fixed order, without repeats.
 pub fn attack_types(rules: &[&str]) -> Vec<&'static str> {
-    const GROUPS: &[(&str, &[&str])] = &[
+    const GROUPS: &[((&str, &str), &[&str])] = &[
         (
-            "악성 코드 설치·실행 유도",
+            (
+                "악성 코드 설치·실행 유도",
+                "Lure to install or run malicious code",
+            ),
             &[
                 "REQ_FILE_INSTALL",
                 "REQ_CODING_TEST_EXTERNAL",
@@ -124,7 +188,7 @@ pub fn attack_types(rules: &[&str]) -> Vec<&'static str> {
             ],
         ),
         (
-            "신원·회사 사칭",
+            ("신원·회사 사칭", "Impersonation of a person or company"),
             &[
                 "META_CLAIM_MISMATCH",
                 "META_SENDER_DOMAIN_LOOKALIKE",
@@ -135,7 +199,10 @@ pub fn attack_types(rules: &[&str]) -> Vec<&'static str> {
             ],
         ),
         (
-            "알려진 위협 지표와 일치",
+            (
+                "알려진 위협 지표와 일치",
+                "Matches a known threat indicator",
+            ),
             &[
                 "IOC_DOMAIN_MATCH",
                 "IOC_DOMAIN_LOOKALIKE",
@@ -143,7 +210,10 @@ pub fn attack_types(rules: &[&str]) -> Vec<&'static str> {
             ],
         ),
         (
-            "원격 제어·통화 중 요구",
+            (
+                "원격 제어·통화 중 요구",
+                "Remote control or demands during a call",
+            ),
             &[
                 "REQ_REMOTE_CONTROL",
                 "REQ_ACTION_DURING_CALL",
@@ -151,18 +221,21 @@ pub fn attack_types(rules: &[&str]) -> Vec<&'static str> {
             ],
         ),
         (
-            "비공식 채널로 유인",
+            ("비공식 채널로 유인", "Lure to an unofficial channel"),
             &["REQ_CHANNEL_MOVE", "REQ_VIDEO_AVOID"],
         ),
         (
-            "다른 신고와 같은 수법 재사용",
+            (
+                "다른 신고와 같은 수법 재사용",
+                "Technique reused from other reports",
+            ),
             &["IMG_HASH_REUSE", "TEXT_TEMPLATE_REUSE"],
         ),
     ];
     GROUPS
         .iter()
         .filter(|(_, codes)| rules.iter().any(|r| codes.contains(r)))
-        .map(|(name, _)| *name)
+        .map(|((ko, en), _)| crate::tr!(ko, en))
         .collect()
 }
 
@@ -174,27 +247,34 @@ pub fn analyst_checks(rules: &[&str]) -> Vec<&'static str> {
     let mut out = Vec::new();
     if has("REQ_ACTION_DURING_CALL") || has("REQ_UNSCHEDULED_CALL") || has("NET_MEETING_LOOKALIKE")
     {
-        out.push(
+        out.push(crate::tr!(
             "통화 상대의 신원은 영상으로 판단하지 말고, 회사 공식 사이트에 나온 연락처로 따로 확인",
-        );
+            "Do not judge the caller's identity by video; verify it separately through the contact on the company's official site"
+        ));
     }
     if has("REQ_REMOTE_CONTROL") {
-        out.push(
+        out.push(crate::tr!(
             "신고자가 원격 제어·접속을 이미 허용했는지 확인하고, 허용했다면 기기 격리 절차 진행",
-        );
+            "Check whether the reporter already allowed remote control or access; if so, start the device-isolation procedure"
+        ));
     }
     if has("NET_MEETING_LOOKALIKE") {
-        out.push("신고자가 가짜 회의 페이지에서 무엇을 설치하거나 붙여넣었는지 확인");
+        out.push(crate::tr!(
+            "신고자가 가짜 회의 페이지에서 무엇을 설치하거나 붙여넣었는지 확인",
+            "Check what the reporter installed or pasted on the fake meeting page"
+        ));
     }
     out
 }
 
 fn verdict(level: RiskLevel) -> &'static str {
     match level {
-        RiskLevel::Critical => "실제 공격 가능성이 매우 높음",
-        RiskLevel::High => "실제 공격 가능성이 높음",
-        RiskLevel::Medium => "주의 필요",
-        RiskLevel::Low => "위험 신호 낮음",
+        RiskLevel::Critical => {
+            crate::tr!("실제 공격 가능성이 매우 높음", "Very likely a real attack")
+        }
+        RiskLevel::High => crate::tr!("실제 공격 가능성이 높음", "Likely a real attack"),
+        RiskLevel::Medium => crate::tr!("주의 필요", "Needs attention"),
+        RiskLevel::Low => crate::tr!("위험 신호 낮음", "Low risk signals"),
     }
 }
 
@@ -237,8 +317,9 @@ pub fn payload(
     detail: AlertDetail,
 ) -> Value {
     let rules: Vec<&str> = signals.iter().map(|s| s.rule.as_str()).collect();
-    let headline = format!(
+    let headline = crate::tr!(
         "[persona-guard] {} 위험 신고 접수 (점수 {:.0}) — 케이스 {}",
+        "[persona-guard] {} risk report received (score {:.0}) — case {}",
         level.as_str(),
         score,
         case_id
@@ -263,13 +344,28 @@ pub fn payload(
     });
     let shown = &ranked[..ranked.len().min(MAX_REASONS)];
     let types = attack_types(&rules);
-    let judgement = format!("{} (자동 판별, 분석가 최종 판정 대기)", verdict(level));
+    let judgement = crate::tr!(
+        "{} (자동 판별, 분석가 최종 판정 대기)",
+        "{} (automatic assessment, awaiting the analysts' final verdict)",
+        verdict(level)
+    );
 
-    let mut text = format!("{headline}\n• 자동 판별 소견: {judgement}");
+    let mut text = crate::trf!(
+        "{headline}\n• 자동 판별 소견: {judgement}",
+        "{headline}\n• Automatic assessment: {judgement}"
+    );
     if !types.is_empty() {
-        text.push_str(&format!("\n• 의심 공격 유형: {}", types.join(" + ")));
+        text.push_str(&crate::tr!(
+            "\n• 의심 공격 유형: {}",
+            "\n• Suspected attack type: {}",
+            types.join(" + ")
+        ));
     }
-    text.push_str(&format!("\n• 탐지된 신호 ({}건):", ranked.len()));
+    text.push_str(&crate::tr!(
+        "\n• 탐지된 신호 ({}건):",
+        "\n• Detected signals ({}):",
+        ranked.len()
+    ));
     let mut reasons = Vec::new();
     for s in shown {
         let label = rule_label(&s.rule);
@@ -286,11 +382,15 @@ pub fn payload(
         reasons.push(r);
     }
     if ranked.len() > shown.len() {
-        text.push_str(&format!("\n  - 외 {}건", ranked.len() - shown.len()));
+        text.push_str(&crate::tr!(
+            "\n  - 외 {}건",
+            "\n  - and {} more",
+            ranked.len() - shown.len()
+        ));
     }
     let checks = analyst_checks(&rules);
     if !checks.is_empty() {
-        text.push_str("\n• 확인 절차:");
+        text.push_str(crate::tr!("\n• 확인 절차:", "\n• Verification steps:"));
         for c in &checks {
             text.push_str(&format!("\n  - {c}"));
         }
@@ -384,18 +484,23 @@ pub fn should_alert_verdict(mode: VerdictAlerts, changed: bool, alerted: bool) -
 /// Fixed channel wording for a verdict. Never taken from the report or the analyst.
 pub fn verdict_phrase(v: CaseVerdict) -> &'static str {
     match v {
-        CaseVerdict::TruePositive => "🔴 실제 공격 — 정탐으로 확정",
-        CaseVerdict::FalsePositive => "🟢 정상 접촉·오탐 — 안심해도 됨",
-        CaseVerdict::Undetermined => "⚪ 판단 불가",
+        CaseVerdict::TruePositive => {
+            crate::tr!("🔴 실제 공격 — 정탐으로 확정", "🔴 Real attack — confirmed")
+        }
+        CaseVerdict::FalsePositive => crate::tr!(
+            "🟢 정상 접촉·오탐 — 안심해도 됨",
+            "🟢 Genuine contact, false alarm — no action needed"
+        ),
+        CaseVerdict::Undetermined => crate::tr!("⚪ 판단 불가", "⚪ Undetermined"),
     }
 }
 
 /// Short verdict name for vote counts and "previous verdict" lines.
 pub fn verdict_short(v: CaseVerdict) -> &'static str {
     match v {
-        CaseVerdict::TruePositive => "정탐",
-        CaseVerdict::FalsePositive => "오탐",
-        CaseVerdict::Undetermined => "판단 불가",
+        CaseVerdict::TruePositive => crate::tr!("정탐", "true positive"),
+        CaseVerdict::FalsePositive => crate::tr!("오탐", "false positive"),
+        CaseVerdict::Undetermined => crate::tr!("판단 불가", "undetermined"),
     }
 }
 
@@ -429,12 +534,18 @@ pub fn verdict_payload(a: &VerdictAlert<'_>, detail: AlertDetail) -> Value {
     let phrase = verdict_phrase(a.verdict);
     // A re-review says so in the headline: the same case already announced a verdict once.
     let headline = if a.round > 1 {
-        format!(
+        crate::tr!(
             "[persona-guard] 재검토({}차) 최종 판정: {phrase} — 케이스 {}",
-            a.round, a.case_id
+            "[persona-guard] Re-review (round {}) final verdict: {phrase} — case {}",
+            a.round,
+            a.case_id
         )
     } else {
-        format!("[persona-guard] 최종 판정: {phrase} — 케이스 {}", a.case_id)
+        crate::tr!(
+            "[persona-guard] 최종 판정: {phrase} — 케이스 {}",
+            "[persona-guard] Final verdict: {phrase} — case {}",
+            a.case_id
+        )
     };
     let mut body = json!({
         "text": headline,
@@ -460,42 +571,54 @@ pub fn verdict_payload(a: &VerdictAlert<'_>, detail: AlertDetail) -> Value {
 
     let mut text = headline;
     if let Some(prev) = a.previous {
-        text.push_str(&format!(
+        text.push_str(&crate::tr!(
             "\n• 재검토 결과: 이전 판정 {} → 이번 판정 {}{}",
+            "\n• Re-review result: previous verdict {} → new verdict {}{}",
             verdict_short(prev),
             verdict_short(a.verdict),
             if prev == a.verdict {
-                " (유지)"
+                crate::tr!(" (유지)", " (unchanged)")
             } else {
-                " (변경)"
+                crate::tr!(" (변경)", " (changed)")
             }
         ));
     }
-    text.push_str(&format!(
+    text.push_str(&crate::tr!(
         "\n• 분석가 투표 {}명: 정탐 {} · 오탐 {} · 판단 불가 {}",
+        "\n• {} analyst votes: true positive {} · false positive {} · undetermined {}",
         a.tally.cast(),
         a.tally.true_positive,
         a.tally.false_positive,
         a.tally.undetermined
     ));
     if a.basis == Basis::NoMajority {
-        text.push_str("\n• 과반 없음 — 분석가 판정이 갈려 판단 불가로 확정");
+        text.push_str(crate::tr!(
+            "\n• 과반 없음 — 분석가 판정이 갈려 판단 불가로 확정",
+            "\n• No majority — the analysts split, so the case is closed as undetermined"
+        ));
     }
     if let Some((level, score)) = a.initial {
-        text.push_str(&format!(
+        text.push_str(&crate::tr!(
             "\n• 초기 자동 평가: {} (점수 {score:.0})",
+            "\n• Initial automatic assessment: {} (score {score:.0})",
             level.as_str()
         ));
     }
     if a.signals_correct + a.signals_wrong > 0 {
-        text.push_str(&format!(
+        text.push_str(&crate::tr!(
             "\n• 신호 피드백: 정탐 {}건 / 오탐 {}건",
-            a.signals_correct, a.signals_wrong
+            "\n• Signal feedback: {} correct / {} wrong",
+            a.signals_correct,
+            a.signals_wrong
         ));
     }
     if detail == AlertDetail::Full {
         if let Some(note) = a.note.filter(|n| !n.trim().is_empty()) {
-            text.push_str(&format!("\n• 분석가 메모: {}", chat_escape(note)));
+            text.push_str(&crate::tr!(
+                "\n• 분석가 메모: {}",
+                "\n• Analyst note: {}",
+                chat_escape(note)
+            ));
             body["note"] = json!(note);
         }
     }
@@ -882,6 +1005,47 @@ mod tests {
             8,
             "rules stay complete"
         );
+    }
+
+    #[test]
+    fn english_mode_has_english_labels_phrases_and_checks() {
+        use crate::i18n::{with, Lang};
+        let hangul = |t: &str| t.chars().any(|c| ('\u{AC00}'..='\u{D7A3}').contains(&c));
+        with(Lang::En, || {
+            let all: Vec<&str> = crate::detection::RULE_SPECS
+                .iter()
+                .map(|s| s.code)
+                .collect();
+            for code in &all {
+                let label = rule_label(code);
+                assert!(
+                    !hangul(label) && !label.contains("Other detection"),
+                    "{code}: {label}"
+                );
+            }
+            for t in attack_types(&all).into_iter().chain(analyst_checks(&all)) {
+                assert!(!hangul(t), "{t}");
+            }
+            for level in [
+                RiskLevel::Low,
+                RiskLevel::Medium,
+                RiskLevel::High,
+                RiskLevel::Critical,
+            ] {
+                assert!(!hangul(verdict(level)));
+            }
+            for v in [
+                CaseVerdict::TruePositive,
+                CaseVerdict::FalsePositive,
+                CaseVerdict::Undetermined,
+            ] {
+                assert!(!hangul(verdict_phrase(v)) && !hangul(verdict_short(v)));
+            }
+        });
+        // and the default stays Korean
+        assert!(rule_label("REQ_VIDEO_AVOID")
+            .chars()
+            .any(|c| ('\u{AC00}'..='\u{D7A3}').contains(&c)));
     }
 
     #[test]

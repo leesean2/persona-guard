@@ -19,7 +19,11 @@ impl Rule for FileInstall {
     fn evaluate(&self, ctx: &RuleContext<'_>, _cfg: &RuleConfig) -> Option<Hit> {
         let asked_to_install = asked(ctx, RequestType::FileInstall);
         (asked_to_install || ctx.attachments_received).then(|| Hit {
-            explanation: "설치/실행 파일 요청 또는 첨부 파일 수신".to_string(),
+            explanation: crate::tr!(
+                "설치/실행 파일 요청 또는 첨부 파일 수신",
+                "File install/run request, or an attachment was received"
+            )
+            .to_string(),
             evidence: json!({
                 "asked_to_install": asked_to_install,
                 "attachments_received": ctx.attachments_received,
@@ -51,7 +55,11 @@ impl Rule for CodingTestExternal {
             })
             .collect();
         Some(Hit {
-            explanation: "외부 저장소를 받아 실행하는 코딩 테스트 요청 포함".to_string(),
+            explanation: crate::tr!(
+                "외부 저장소를 받아 실행하는 코딩 테스트 요청 포함",
+                "Includes a coding test that requires fetching and running an external repository"
+            )
+            .to_string(),
             evidence: json!({ "code_host_urls": repos }),
         })
     }
@@ -66,7 +74,11 @@ impl Rule for ChannelMove {
 
     fn evaluate(&self, ctx: &RuleContext<'_>, _cfg: &RuleConfig) -> Option<Hit> {
         asked(ctx, RequestType::ChannelMove).then(|| Hit {
-            explanation: "비공식 메신저로 대화 이동을 유도".to_string(),
+            explanation: crate::tr!(
+                "비공식 메신저로 대화 이동을 유도",
+                "Pushes the conversation to an unofficial messenger"
+            )
+            .to_string(),
             evidence: json!({}),
         })
     }
@@ -81,7 +93,11 @@ impl Rule for VideoAvoid {
 
     fn evaluate(&self, ctx: &RuleContext<'_>, _cfg: &RuleConfig) -> Option<Hit> {
         asked(ctx, RequestType::VideoCallAvoid).then(|| Hit {
-            explanation: "영상 통화를 반복적으로 회피".to_string(),
+            explanation: crate::tr!(
+                "영상 통화를 반복적으로 회피",
+                "Repeatedly avoids video calls"
+            )
+            .to_string(),
             evidence: json!({}),
         })
     }
@@ -98,7 +114,11 @@ impl Rule for RemoteControl {
 
     fn evaluate(&self, ctx: &RuleContext<'_>, _cfg: &RuleConfig) -> Option<Hit> {
         asked(ctx, RequestType::RemoteControl).then(|| Hit {
-            explanation: "원격 제어 허용 또는 원격 접속 도구 설치를 요청".to_string(),
+            explanation: crate::tr!(
+                "원격 제어 허용 또는 원격 접속 도구 설치를 요청",
+                "Asks to allow remote control or to install a remote-access tool"
+            )
+            .to_string(),
             evidence: json!({}),
         })
     }
@@ -133,8 +153,9 @@ impl Rule for ActionDuringCall {
             .map(|t| t.as_str())
             .collect();
         (!requests.is_empty()).then(|| Hit {
-            explanation: format!(
+            explanation: crate::tr!(
                 "화상 통화 중(또는 직후)에 기기 조작을 요구: {}",
+                "Demands device actions during (or right after) a video call: {}",
                 requests.join(", ")
             ),
             evidence: json!({
@@ -155,7 +176,11 @@ impl Rule for UnscheduledCall {
 
     fn evaluate(&self, ctx: &RuleContext<'_>, _cfg: &RuleConfig) -> Option<Hit> {
         asked(ctx, RequestType::UnscheduledCall).then(|| Hit {
-            explanation: "예고 없이 또는 급하게 통화를 요구".to_string(),
+            explanation: crate::tr!(
+                "예고 없이 또는 급하게 통화를 요구",
+                "Demands a call without notice or in a hurry"
+            )
+            .to_string(),
             evidence: json!({}),
         })
     }

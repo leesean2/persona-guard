@@ -14,6 +14,7 @@ pub mod domain;
 pub mod domaincheck;
 pub mod enrich;
 pub mod error;
+pub mod i18n;
 pub mod jwt_crypto;
 pub mod notify;
 pub mod oidc;

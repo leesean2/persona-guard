@@ -120,6 +120,7 @@ extension/test/            확장 단위 테스트 (Node 내장 테스트 러너
 export DATABASE_URL=postgres://user:pass@localhost:5432/persona_guard
 export JWT_SECRET=<32자 이상>          # HS256 공유 비밀. 사내 SSO(OIDC_ISSUER)만 쓰면 생략 가능
 export BIND_ADDR=127.0.0.1:8080         # 기본 0.0.0.0:8080
+export APP_LANG=ko                      # 서버가 쓰는 문구(근거·권장 조치·알림)의 언어: ko(기본) | en
 export RETENTION_DAYS=90                # 원문·스냅샷 보관 일수 (기본 90)
 export EVAL_WORKERS=2                   # 평가 워커 수 (기본 2, 0이면 큐 적재만 수행)
 export VERDICT_QUORUM=3                 # 케이스 판정 쿼럼 (3~9 홀수, 기본 3. 3 미만·짝수는 기동 거부)

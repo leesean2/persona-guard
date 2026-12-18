@@ -48,11 +48,26 @@ impl Kind {
 
     pub fn describe(self) -> &'static str {
         match self {
-            Self::Confusable => "비슷한 문자로 바꾼 철자",
-            Self::TldSwap => "최상위 도메인만 바꾼 이름",
-            Self::EditDistance => "한두 글자만 다른 철자",
-            Self::EmbeddedLabel => "지표 이름에 단어를 덧붙인 형태",
-            Self::EmbeddedSubdomain => "지표 도메인을 하위 도메인처럼 앞에 붙인 형태",
+            Self::Confusable => crate::tr!(
+                "비슷한 문자로 바꾼 철자",
+                "look-alike characters swapped in"
+            ),
+            Self::TldSwap => crate::tr!(
+                "최상위 도메인만 바꾼 이름",
+                "same name under a different top-level domain"
+            ),
+            Self::EditDistance => crate::tr!(
+                "한두 글자만 다른 철자",
+                "spelling that differs by a letter or two"
+            ),
+            Self::EmbeddedLabel => crate::tr!(
+                "지표 이름에 단어를 덧붙인 형태",
+                "indicator name with a word added"
+            ),
+            Self::EmbeddedSubdomain => crate::tr!(
+                "지표 도메인을 하위 도메인처럼 앞에 붙인 형태",
+                "indicator domain placed in front like a subdomain"
+            ),
         }
     }
 }

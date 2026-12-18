@@ -100,8 +100,14 @@ pub(super) fn source_json(ctx: &RuleContext<'_>) -> serde_json::Value {
 /// Explanation suffix saying what the company domain is worth as a reference.
 pub(super) fn source_note(ctx: &RuleContext<'_>) -> &'static str {
     match ctx.snapshot.claimed_company_domain_source {
-        Some(DomainSource::Verified) => " [회사 도메인: 신고자가 공식 사이트에서 확인]",
-        Some(DomainSource::Contact) => " [회사 도메인: 상대가 밝힌 값, 미확인]",
+        Some(DomainSource::Verified) => crate::tr!(
+            " [회사 도메인: 신고자가 공식 사이트에서 확인]",
+            " [company domain: confirmed by the reporter on the official site]"
+        ),
+        Some(DomainSource::Contact) => crate::tr!(
+            " [회사 도메인: 상대가 밝힌 값, 미확인]",
+            " [company domain: given by the contact, unconfirmed]"
+        ),
         None => "",
     }
 }
@@ -134,8 +140,9 @@ impl Rule for SenderDomainLookalike {
         let kind =
             classify(&sender, &company, &lookalike_params(cfg)).filter(|k| *k != Kind::TldSwap)?;
         Some(Hit {
-            explanation: format!(
+            explanation: crate::tr!(
                 "발신 이메일 도메인 {sender}이(가) 주장하는 회사 도메인 {company}을(를) 흉내 냄 ({}){}",
+                "Sender e-mail domain {sender} imitates the claimed company domain {company} ({}){}",
                 kind.describe(),
                 source_note(ctx)
             ),
@@ -189,13 +196,17 @@ impl Rule for SenderDomainMismatch {
             }
         };
         let describe = match kind {
-            "FREE_MAIL" => "무료 메일 서비스",
-            "TLD_SWAP" => "회사 이름은 같고 최상위 도메인만 다름",
-            _ => "회사와 무관한 도메인",
+            "FREE_MAIL" => crate::tr!("무료 메일 서비스", "free mail service"),
+            "TLD_SWAP" => crate::tr!(
+                "회사 이름은 같고 최상위 도메인만 다름",
+                "same company name, different top-level domain"
+            ),
+            _ => crate::tr!("회사와 무관한 도메인", "domain unrelated to the company"),
         };
         Some(Hit {
-            explanation: format!(
+            explanation: crate::tr!(
                 "회사를 주장하지만 발신 이메일 도메인 {sender}은(는) 그 회사 것이 아님 ({describe}){}",
+                "Claims a company, but the sender e-mail domain {sender} does not belong to it ({describe}){}",
                 if company.is_some() { source_note(ctx) } else { "" }
             ),
             evidence: json!({
