@@ -16,3 +16,6 @@ __pycache__/
 
 # built by scripts/pack-extension.sh
 /dist/
+
+# browser tests
+/tests/ui/node_modules/

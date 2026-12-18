@@ -39,6 +39,7 @@ fn app() -> Router {
         provisioning: persona_guard::provision::Provisioning::disabled(),
         domain_checker: None,
         enricher: None,
+        metrics_token: None,
     })
 }
 
@@ -505,5 +506,19 @@ async fn api_responses_carry_security_headers_and_enforce_body_limits() {
             .await
             .unwrap();
         assert_eq!(res.status(), StatusCode::PAYLOAD_TOO_LARGE, "{path}");
+    }
+}
+
+#[tokio::test]
+async fn metrics_do_not_exist_unless_a_token_is_configured() {
+    let res = app().oneshot(get("/metrics", None)).await.unwrap();
+    assert_eq!(res.status(), StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn the_pages_also_answer_with_a_trailing_slash() {
+    for path in ["/analyst/", "/report/"] {
+        let res = app().oneshot(get(path, None)).await.unwrap();
+        assert_eq!(res.status(), StatusCode::OK, "{path}");
     }
 }

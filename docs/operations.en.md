@@ -13,7 +13,7 @@ docker compose pull app
 docker compose up -d --no-build
 ```
 
-Pin an exact version in production; `latest` moves. Put the variables in a `.env` file next to the compose file (keep it out of git, mode 600) or in your secret manager.
+The image is linux/amd64; the owner can add linux/arm64 by setting the repository variable `RELEASE_ARM64=true` before tagging (see `.github/workflows/release.yml`). Pin an exact version in production; `latest` moves. Put the variables in a `.env` file next to the compose file (keep it out of git, mode 600) or in your secret manager.
 
 ## 2. TLS and a reverse proxy
 
@@ -78,6 +78,15 @@ Rollback: put the previous tag back. A migration is not undone automatically, so
 ## 6. Monitoring
 
 - `GET /ready` returns 200 only when the database answers: use it for readiness and uptime checks. `GET /health` only says the process is up (liveness).
+- `GET /metrics` (Prometheus text format) exists only when `METRICS_TOKEN` is set (16+ characters) and needs `Authorization: Bearer <token>`. It carries counts only: evaluation jobs and alert deliveries by status, the age of the oldest waiting job, cases by status, stored reports. Scrape config:
+  ```yaml
+  - job_name: persona-guard
+    metrics_path: /metrics
+    authorization: { credentials_file: /etc/prometheus/persona-guard.token }
+    static_configs: [{ targets: ['persona-guard.example.com'] }]
+    scheme: https
+  ```
+  Useful alerts: `persona_guard_alert_deliveries{status="FAILED"} > 0`, `persona_guard_evaluation_oldest_pending_seconds > 300`, `persona_guard_evaluation_jobs{status="FAILED"} > 0`.
 - Logs go to stdout (`RUST_LOG=info`); `docker compose logs -f app`.
 - Alert on: `/ready` failing, the alert webhook failing (the log says so and retries from an outbox), a growing number of reports without an assessment (raise `EVAL_WORKERS` if evaluations queue up).
 - Disk: PostgreSQL volume `pgdata`. Retention keeps it bounded.

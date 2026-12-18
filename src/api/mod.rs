@@ -39,6 +39,7 @@ mod clusters;
 mod iocs;
 mod jobs;
 mod labels;
+mod metrics;
 mod reports;
 mod rules;
 mod stats;
@@ -102,6 +103,8 @@ pub fn router(state: AppState) -> Router {
         .route("/health", get(|| async { "ok" }))
         // Readiness: this instance can serve requests, i.e. the database answers.
         .route("/ready", get(ready))
+        // Operator metrics: 404 unless METRICS_TOKEN is set, then bearer-protected.
+        .route("/metrics", get(metrics::metrics))
         .nest("/api/v1", v1)
         .merge(ui::routes())
         .layer(middleware::from_fn(security_headers))

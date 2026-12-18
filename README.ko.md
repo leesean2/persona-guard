@@ -120,6 +120,7 @@ extension/test/            확장 단위 테스트 (Node 내장 테스트 러너
 export DATABASE_URL=postgres://user:pass@localhost:5432/persona_guard
 export JWT_SECRET=<32자 이상>          # HS256 공유 비밀. 사내 SSO(OIDC_ISSUER)만 쓰면 생략 가능
 export BIND_ADDR=127.0.0.1:8080         # 기본 0.0.0.0:8080
+export METRICS_TOKEN=               # 16자 이상이면 GET /metrics(Prometheus 형식: 큐·알림·케이스 건수만, 신고 내용 없음)를 이 Bearer 토큰으로 엽니다. 비우면 엔드포인트가 없음
 export APP_LANG=ko                      # 기본 언어 ko(기본) | en: 서버가 쓰는 문구(근거·권장 조치·알림)와 신고·분석가 화면의 첫 언어. 화면 오른쪽 위 버튼이나 ?lang=en 으로 바꿀 수 있음
 export RETENTION_DAYS=90                # 원문·스냅샷 보관 일수 (기본 90)
 export EVAL_WORKERS=2                   # 평가 워커 수 (기본 2, 0이면 큐 적재만 수행)

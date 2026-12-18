@@ -105,6 +105,7 @@ fn state(pool: PgPool, webhook: Option<String>) -> AppState {
         provisioning: persona_guard::provision::Provisioning::new(true, Duration::ZERO),
         domain_checker: None,
         enricher: None,
+        metrics_token: None,
     }
 }
 

@@ -13,7 +13,7 @@ docker compose pull app
 docker compose up -d --no-build
 ```
 
-운영에서는 정확한 버전을 고정하세요(`latest`는 움직입니다). 변수는 compose 파일 옆 `.env`(git 제외, 권한 600)나 비밀 관리 도구에 두세요.
+이미지는 linux/amd64입니다. 태그를 만들기 전에 저장소 변수 `RELEASE_ARM64=true`를 지정하면 linux/arm64도 함께 올라갑니다(`.github/workflows/release.yml` 참고). 운영에서는 정확한 버전을 고정하세요(`latest`는 움직입니다). 변수는 compose 파일 옆 `.env`(git 제외, 권한 600)나 비밀 관리 도구에 두세요.
 
 ## 2. TLS와 리버스 프록시
 
@@ -78,6 +78,15 @@ docker compose exec -T db pg_restore -U persona -d persona_guard_restore --no-ow
 ## 6. 모니터링
 
 - `GET /ready`는 데이터베이스가 응답할 때만 200입니다. 준비 상태와 가동 확인에 쓰세요. `GET /health`는 프로세스가 떠 있다는 뜻만 담습니다(생존 확인).
+- `GET /metrics`(Prometheus 텍스트 형식)는 `METRICS_TOKEN`(16자 이상)을 지정했을 때만 존재하고 `Authorization: Bearer <토큰>`이 필요합니다. 건수만 담습니다: 상태별 평가 작업과 알림 전달, 가장 오래 기다린 작업의 대기 시간, 상태별 케이스, 저장된 신고 수. 수집 설정:
+  ```yaml
+  - job_name: persona-guard
+    metrics_path: /metrics
+    authorization: { credentials_file: /etc/prometheus/persona-guard.token }
+    static_configs: [{ targets: ['persona-guard.example.com'] }]
+    scheme: https
+  ```
+  알림 예: `persona_guard_alert_deliveries{status="FAILED"} > 0`, `persona_guard_evaluation_oldest_pending_seconds > 300`, `persona_guard_evaluation_jobs{status="FAILED"} > 0`.
 - 로그는 표준 출력(`RUST_LOG=info`)입니다. `docker compose logs -f app`.
 - 알림을 걸 대상: `/ready` 실패, 알림 웹훅 실패(로그에 남고 outbox에서 재시도), 평가 없이 쌓이는 신고(밀리면 `EVAL_WORKERS`를 늘리세요).
 - 디스크: PostgreSQL 볼륨 `pgdata`. 보존 기간이 크기를 제한합니다.
