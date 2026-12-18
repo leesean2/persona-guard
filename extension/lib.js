@@ -115,6 +115,24 @@
     };
   }
 
-  const api = { linkedinProfile, serverOrigin, parseMessages, buildReport, explain, prefill, REQUEST_TYPES, LEVELS, MAX_MESSAGES };
+  // Where the popup gets its settings: the organization's policy (`storage.managed`) wins over
+  // what the user typed. SSO is offered only when the policy names both the issuer and the client.
+  function resolveConfig(managed, saved) {
+    const m = managed || {}, s = saved || {};
+    const str = (v) => (typeof v === "string" ? v.trim() : "");
+    const oidc = !!(str(m.oidcIssuer) && str(m.oidcClientId));
+    return {
+      server: str(m.serverUrl) || str(s.server),
+      serverLocked: !!str(m.serverUrl),
+      sso: oidc,
+      issuer: oidc ? str(m.oidcIssuer) : "",
+      clientId: oidc ? str(m.oidcClientId) : "",
+      scope: str(m.oidcScope) || "openid",
+      // With SSO the token box stays hidden unless the policy allows it.
+      manualToken: oidc ? m.allowManualToken === true : true,
+    };
+  }
+
+  const api = { resolveConfig, linkedinProfile, serverOrigin, parseMessages, buildReport, explain, prefill, REQUEST_TYPES, LEVELS, MAX_MESSAGES };
   if (typeof module === "object" && module.exports) module.exports = api; else root.PGLib = api;
 })(typeof self !== "undefined" ? self : this);

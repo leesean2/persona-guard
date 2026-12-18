@@ -7,6 +7,7 @@
   const $ = (id) => document.getElementById(id);
   const WAIT_MS = 8000; // the server waits at most 10 s for the evaluation
   let server = "", token = "", page = null, msgTimer = null;
+  let cfg = L.resolveConfig(null, null);
 
   function el(tag, props, ...kids) {
     const n = document.createElement(tag);
@@ -36,31 +37,74 @@
   }
 
   // ---- connect ------------------------------------------------------------------------------
+  async function loadConfig() {
+    let managed = {};
+    try { managed = await chrome.storage.managed.get(null); } catch (_) { /* no policy */ }
+    const saved = await chrome.storage.local.get("server");
+    cfg = L.resolveConfig(managed, saved);
+    $("server").value = cfg.server; $("server").readOnly = cfg.serverLocked;
+    $("sso-btn").hidden = !cfg.sso;
+    const box = $("manual-box");
+    box.hidden = !cfg.manualToken;
+    box.open = !cfg.sso; box.classList.toggle("only", !cfg.sso);
+    $("login-intro").textContent = cfg.sso
+      ? "회사 계정으로 로그인하면 됩니다. 로그인 정보는 브라우저를 닫으면 사라집니다."
+      : "처음 한 번만 연결하면 됩니다. 토큰은 브라우저를 닫으면 사라집니다.";
+  }
+  async function finish(newServer, newToken, exp) {
+    server = newServer; token = newToken;
+    await api("/reports?limit=1"); // the server accepts this token
+    await chrome.storage.local.set({ server });
+    await chrome.storage.session.set({ token, tokenExp: exp || 0 });
+    $("token").value = "";
+    await openForm();
+  }
+  // Manual token.
   async function connect(ev) {
     ev.preventDefault();
     const origin = L.serverOrigin($("server").value);
     const t = $("token").value.trim();
     if (!origin) { say("서버 주소는 https://로 시작해야 합니다.", "err"); return; }
-    if (!t) return;
+    if (!t) { say("토큰을 입력하세요.", "err"); return; }
     $("connect").disabled = true;
     try {
       // Must be the first await: the permission prompt needs the click that submitted the form.
-      const granted = await chrome.permissions.request({ origins: [origin + "/*"] });
-      if (!granted) { say("서버에 접속할 권한이 허용되지 않았습니다.", "err"); return; }
-      server = origin; token = t;
-      await api("/reports?limit=1");
-      await chrome.storage.local.set({ server });
-      await chrome.storage.session.set({ token });
-      $("token").value = "";
-      await openForm();
-    } catch (e) {
-      token = "";
-      say(e.message, "err");
-    } finally { $("connect").disabled = false; }
+      if (!(await chrome.permissions.request({ origins: [origin + "/*"] }))) { say("서버에 접속할 권한이 허용되지 않았습니다.", "err"); return; }
+      await finish(origin, t, 0);
+    } catch (e) { token = ""; say(e.message, "err"); } finally { $("connect").disabled = false; }
+  }
+
+  // Company sign-in. `interactive: false` tries to renew silently (the IdP session may still be
+  // valid) and fails quietly if it cannot.
+  async function ssoLogin(interactive) {
+    const S = window.PGSso;
+    const origin = L.serverOrigin(cfg.server), issuer = L.serverOrigin(cfg.issuer);
+    if (!origin) throw new Error("서버 주소는 https://로 시작해야 합니다.");
+    if (!issuer) throw new Error("회사 로그인 서버(IdP) 주소가 올바르지 않습니다. 관리자에게 문의하세요.");
+    const origins = [...new Set([origin, issuer])].map((o) => o + "/*");
+    // First await on a click: the permission prompt needs the user gesture.
+    const granted = interactive ? await chrome.permissions.request({ origins }) : await chrome.permissions.contains({ origins });
+    if (!granted) throw new Error("서버와 로그인 서버에 접속할 권한이 허용되지 않았습니다.");
+    let doc;
+    try { doc = await (await fetch(S.discoveryUrl(cfg.issuer))).json(); } catch (_) { throw new Error("로그인 서버(IdP)에 연결하지 못했습니다."); }
+    const eps = S.checkDiscovery(doc, cfg.issuer);
+    const { verifier, challenge } = await S.pkcePair();
+    const state = S.random(16), nonce = S.random(16), redirectUri = chrome.identity.getRedirectURL();
+    const url = S.buildAuthUrl({ endpoint: eps.authorization, clientId: cfg.clientId, redirectUri, scope: cfg.scope, state, nonce, challenge });
+    let back;
+    try { back = await chrome.identity.launchWebAuthFlow({ url, interactive }); } catch (_) { throw new Error("로그인을 완료하지 못했습니다."); }
+    if (!back) throw new Error("로그인을 완료하지 못했습니다.");
+    const code = S.parseRedirect(back, state);
+    const t = await S.exchange({ tokenEndpoint: eps.token, clientId: cfg.clientId, redirectUri, code, verifier, nonce });
+    await finish(origin, t.idToken, t.exp);
+  }
+  async function ssoClick() {
+    $("sso-btn").disabled = true;
+    try { await ssoLogin(true); } catch (e) { token = ""; say(e.message, "err"); } finally { $("sso-btn").disabled = false; }
   }
   async function disconnect() {
     token = "";
-    await chrome.storage.session.remove(["token", "draft"]);
+    await chrome.storage.session.remove(["token", "tokenExp", "draft"]);
     show("login");
   }
 
@@ -152,15 +196,20 @@
   async function init() {
     fillTypes(); countMessages();
     $("login").addEventListener("submit", connect);
+    $("sso-btn").addEventListener("click", ssoClick);
     $("report").addEventListener("submit", submit);
     $("report").addEventListener("reset", () => { setTimeout(() => { countMessages(); saveDraft(); }, 0); });
     $("report").addEventListener("input", () => { countMessages(); saveDraft(); });
     $("disconnect").addEventListener("click", disconnect);
     $("again").addEventListener("click", openForm);
-    const { server: s } = await chrome.storage.local.get("server");
-    const { token: t } = await chrome.storage.session.get("token");
-    if (s) $("server").value = s;
-    if (s && t) { server = s; token = t; await openForm(); } else show("login");
+    await loadConfig();
+    const { token: t, tokenExp } = await chrome.storage.session.get(["token", "tokenExp"]);
+    const expired = tokenExp && tokenExp * 1000 < Date.now() + 30000;
+    if (cfg.server && t && !expired) { server = L.serverOrigin(cfg.server) || ""; token = t; await openForm(); return; }
+    if (cfg.sso && cfg.server && expired) { // the sign-in ran out: renew without a prompt if the IdP still knows the user
+      try { await ssoLogin(false); return; } catch (_) { /* sign in again by hand */ }
+    }
+    show("login");
   }
   init();
 })();

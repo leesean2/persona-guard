@@ -1,0 +1,30 @@
+{
+  "type": "object",
+  "properties": {
+    "serverUrl": {
+      "title": "persona-guard 서버 주소",
+      "description": "신고를 보낼 서버 (https://…). 지정하면 사용자가 바꿀 수 없습니다.",
+      "type": "string"
+    },
+    "oidcIssuer": {
+      "title": "회사 SSO 발급자(issuer) 주소",
+      "description": "서버의 OIDC_ISSUER와 같은 값. oidcClientId와 함께 지정하면 'SSO로 로그인' 버튼이 나타납니다.",
+      "type": "string"
+    },
+    "oidcClientId": {
+      "title": "SSO 클라이언트 ID",
+      "description": "IdP에 등록한 이 확장의 공개 클라이언트 ID. 서버의 OIDC_AUDIENCE와 같아야 합니다.",
+      "type": "string"
+    },
+    "oidcScope": {
+      "title": "SSO scope",
+      "description": "기본값은 'openid'. 역할(그룹) 클레임에 추가 scope가 필요하면 공백으로 구분해 적습니다 (예: openid profile roles).",
+      "type": "string"
+    },
+    "allowManualToken": {
+      "title": "토큰 직접 입력 허용",
+      "description": "SSO가 설정된 경우에도 토큰 입력란을 보일지 여부. 기본값은 숨김입니다.",
+      "type": "boolean"
+    }
+  }
+}

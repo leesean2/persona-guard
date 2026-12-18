@@ -40,3 +40,8 @@ legend { padding: 0 4px; font-weight: 500; }
 .who { font-weight: 500; }
 ul { margin: 0; padding-left: 18px; } .steps { color: var(--fg2); }
 #result { display: flex; flex-direction: column; gap: 8px; }
+details { display: flex; flex-direction: column; gap: 8px; }
+details[open] { padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; }
+summary { cursor: pointer; color: var(--fg2); }
+details.only > summary { display: none; }
+details.only { padding: 0; border: 0; }

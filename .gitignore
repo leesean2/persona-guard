@@ -13,3 +13,6 @@ __pycache__/
 *.tar.gz
 *.patch
 *.bundle
+
+# built by scripts/pack-extension.sh
+/dist/
