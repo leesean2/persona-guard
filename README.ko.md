@@ -2,6 +2,8 @@
 
 [English](README.md) | **한국어**
 
+[![CI](https://github.com/leesean2/persona-guard/actions/workflows/ci.yml/badge.svg)](https://github.com/leesean2/persona-guard/actions/workflows/ci.yml) [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
+
 조직 구성원이 **신고한** 외부 접촉 계정(채용 사칭·스피어피싱·딥페이크 통화 유도·악성 과제 설치 유도 등)을 **설명 가능한 25개 탐지 규칙**으로 평가하고, 분석가 **쿼럼(다수결) 투표**와 실시간 알림(Mattermost·Slack)으로 대응하는 오픈소스 방어용 서비스입니다. 직접 서버에 올려(self-host) 쓸 수 있습니다.
 
 최종 판단은 언제나 사람(분석가)이 하며, 신고와 연결되지 않은 임의의 계정을 조회하는 API는 의도적으로 두지 않습니다.

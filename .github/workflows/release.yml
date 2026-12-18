@@ -120,6 +120,11 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          gh release create "$GITHUB_REF_NAME" dist/*.zip \
-            --title "$GITHUB_REF_NAME" --generate-notes \
-            --notes "Image: \`${IMAGE}:${GITHUB_REF_NAME#v}\`. See CHANGELOG.md and docs/operations.en.md."
+          # A release made by hand in the GitHub UI is kept; only the extension zip is added to it.
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" dist/*.zip --clobber
+          else
+            gh release create "$GITHUB_REF_NAME" dist/*.zip \
+              --title "$GITHUB_REF_NAME" --generate-notes \
+              --notes "Image: \`${IMAGE}:${GITHUB_REF_NAME#v}\`. See CHANGELOG.md and docs/operations.en.md."
+          fi
