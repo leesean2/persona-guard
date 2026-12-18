@@ -15,6 +15,8 @@ All notable changes. Versions follow [Semantic Versioning](https://semver.org/);
 
 - `GET /metrics` (Prometheus), enabled by `METRICS_TOKEN`; off by default.
 
+- Browser UI tests (Playwright) in CI: report form, analyst console, language switch, hostile markup.
+
 ### Fixed
 - `/analyst/` and `/report/` with a trailing slash no longer return 404.
 - Malformed request bodies return the JSON error envelope (400) instead of plain text.

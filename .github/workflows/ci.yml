@@ -42,6 +42,16 @@ jobs:
         run: cargo test --features db-tests
       - name: Browser extension tests
         run: node --test extension/test/lib.test.js extension/test/sso.test.js
+      # Real binary + real PostgreSQL + Chromium: the report form, the analyst console, the
+      # language switch, and that report text never becomes markup.
+      - name: Build the server for the browser tests
+        run: cargo build
+      - name: Browser UI tests
+        working-directory: tests/ui
+        run: |
+          npm ci
+          npx playwright install --with-deps chromium
+          node --test
 
   docker:
     runs-on: ubuntu-latest
