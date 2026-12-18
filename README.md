@@ -82,7 +82,7 @@ cargo run --release
 ---
 
 ## LinkedIn 프로필 보충 조회 (`LINKEDIN_ENRICH`, 기본 꺼짐)
-신고에 LinkedIn 프로필 주소(`profile_url`, `linkedin.com/in/...`)가 있으면, 평가 워커가 외부 프로필 API(기본: Monid `/free/linkedin/enrich`)로 그 공개 프로필을 **한 번** 조회해 `profile_enrichments`에 저장하고, 신고자가 비워 둔 snapshot 항목만 채웁니다.
+신고에 LinkedIn 프로필 주소(`profile_url`, `linkedin.com/in/...`)가 있으면, 평가 워커가 외부 프로필 API(기본: Monid `sft` 공급자의 `/free/linkedin/enrich`)로 그 공개 프로필을 **한 번** 조회해 `profile_enrichments`에 저장하고, 신고자가 비워 둔 snapshot 항목만 채웁니다.
 - **채우는 항목**: `claimed_title`(현재 직함, 없으면 헤드라인), `claimed_company`, `claimed_location`, `bio_text`, `followers_count`. **신고자가 입력한 값이 항상 우선**합니다. 그래서 예컨대 생성 5일 된 계정이 프로필에 "CTO"를 내걸고 있으면 신고자가 직함을 적지 않았어도 `META_CLAIM_MISMATCH`가 동작합니다.
 - **보내는 것**: 정규화한 `https://www.linkedin.com/in/<slug>/` 하나뿐입니다. 신고 내용·신고자 정보는 보내지 않고, 회사 페이지·게시물·유사 도메인(`lіnkedin.com` 등)·다른 사이트 주소는 조회하지 않습니다. **검색 API는 쓰지 않습니다**(신고되지 않은 계정은 조회하지 않는다는 원칙 유지).
 - **재현성**: 재평가와 규칙 시뮬레이션은 저장된 답만 읽고 다시 호출하지 않습니다. 조회 실패(네트워크·한도·응답 형식)는 경고 로그만 남기고 평가는 그대로 진행하며, 저장된 답이 없으므로 다음 재평가 때 다시 시도합니다.
@@ -94,7 +94,7 @@ cargo run --release
 | `LINKEDIN_ENRICH` | `true`일 때만 동작 (기본 `false`). 꺼져 있는데 아래 변수가 있으면 기동 거부 |
 | `LINKEDIN_ENRICH_API_KEY` | API 키 (**필수**). `Authorization: Bearer`로 설정한 호스트에만 전송, 리다이렉트는 따르지 않음 |
 | `LINKEDIN_ENRICH_API_URL` | 기본 `https://api.monid.ai`. 폐쇄망에서는 내부 중계 주소(http 허용) |
-| `LINKEDIN_ENRICH_PROVIDER`, `LINKEDIN_ENRICH_ENDPOINT` | 기본 `monid`, `/free/linkedin/enrich`. 실제 값은 `monid inspect`로 확인 |
+| `LINKEDIN_ENRICH_PROVIDER`, `LINKEDIN_ENRICH_ENDPOINT` | 기본 `sft`, `/free/linkedin/enrich`. 다른 공급자는 `POST /v1/discover`·`/v1/inspect`로 확인(입력은 `{"body":{"url":...}}`) |
 | `LINKEDIN_ENRICH_DAILY_LIMIT` | UTC 하루 조회 상한 (기본 30 = Monid 무료 한도, 0 = 제한 없음). 넘으면 조회 없이 평가 |
 
 ---

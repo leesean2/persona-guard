@@ -2239,9 +2239,9 @@ async fn fake_profile_api() -> (String, std::sync::Arc<std::sync::Mutex<Vec<Stri
                         )
                             .into_response();
                     }
-                    assert_eq!(body["provider"], "monid");
+                    assert_eq!(body["provider"], "sft");
                     assert_eq!(body["endpoint"], "/free/linkedin/enrich");
-                    let url = body["input"]["url"].as_str().unwrap().to_string();
+                    let url = body["input"]["body"]["url"].as_str().unwrap().to_string();
                     log.lock().unwrap().push(url.clone());
                     match url.as_str() {
                         "https://www.linkedin.com/in/jane-recruiter/" => Json(json!({
@@ -2299,7 +2299,7 @@ async fn reported_linkedin_profiles_fill_snapshot_gaps_once_and_follow_retention
             Enricher::new(EnrichConfig {
                 api_url: base.clone(),
                 api_key: "test-key".into(),
-                provider: "monid".into(),
+                provider: "sft".into(),
                 endpoint: "/free/linkedin/enrich".into(),
                 daily_limit,
             })
