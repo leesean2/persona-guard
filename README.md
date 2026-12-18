@@ -107,6 +107,7 @@ Everything is an environment variable; the full list with defaults is in [README
 |---|---|
 | `DATABASE_URL` | PostgreSQL connection string (required) |
 | `JWT_SECRET` / `OIDC_ISSUER` + `OIDC_AUDIENCE` | Authentication: shared secret (dev) or company SSO (one of them is required) |
+| `METRICS_TOKEN` | Enables `GET /metrics` (Prometheus text format: queue, alert and case counts, no report content) for this bearer token, 16+ characters. Empty = the endpoint does not exist |
 | `APP_LANG` | Default language: `ko` (default) or `en`. Sets the text the server writes (signal explanations, recommended actions, alerts) and which language the report form and analyst console open in; both screens have a language switch (or `?lang=en`) |
 | `RETENTION_DAYS` | How long raw messages and snapshots are kept (default 90) |
 | `VERDICT_QUORUM` | Analysts per case, odd 3–9 (default 3) |

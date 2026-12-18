@@ -58,6 +58,8 @@ pub struct AppState {
     pub domain_checker: Option<std::sync::Arc<domaincheck::Checker>>,
     /// LinkedIn profile lookups for reported profile urls (see `enrich`); `None` = off (default).
     pub enricher: Option<std::sync::Arc<enrich::Enricher>>,
+    /// Bearer token for `GET /metrics` (`METRICS_TOKEN`); `None` = the endpoint does not exist.
+    pub metrics_token: Option<String>,
 }
 
 /// Reads an HTTP response body up to `max_bytes`, failing early on `Content-Length` or while

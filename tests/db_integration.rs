@@ -42,6 +42,7 @@ fn state(pool: PgPool) -> AppState {
         // No network in tests; `registry_facts_*` installs a checker against a local fake registry.
         domain_checker: None,
         enricher: None,
+        metrics_token: None,
     }
 }
 
@@ -2479,4 +2480,38 @@ async fn reported_linkedin_profiles_fill_snapshot_gaps_once_and_follow_retention
         .await
         .unwrap();
     assert_eq!(left, 0);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn metrics_need_the_token_and_show_only_counts(pool: PgPool) {
+    let (mut st, _) = setup(pool).await;
+    st.metrics_token = Some("metrics-token-0123456789".into());
+    let app = api::router(st);
+    let get = |auth: Option<&str>| {
+        let mut r = Request::builder().uri("/metrics");
+        if let Some(a) = auth {
+            r = r.header(header::AUTHORIZATION, a);
+        }
+        r.body(Body::empty()).unwrap()
+    };
+    let res = app.clone().oneshot(get(None)).await.unwrap();
+    assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
+    let res = app
+        .clone()
+        .oneshot(get(Some("Bearer wrong-token-000000000")))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
+    let res = app
+        .oneshot(get(Some("Bearer metrics-token-0123456789")))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let body =
+        String::from_utf8(res.into_body().collect().await.unwrap().to_bytes().to_vec()).unwrap();
+    assert!(body.contains("persona_guard_up 1"));
+    assert!(body.contains("persona_guard_evaluation_jobs{status=\"PENDING\"} 0"));
+    assert!(body.contains("persona_guard_alert_deliveries{status=\"FAILED\"} 0"));
+    assert!(body.contains("persona_guard_cases{status=\"NEW\"} 0"));
+    assert!(body.contains("persona_guard_reports 0"));
 }

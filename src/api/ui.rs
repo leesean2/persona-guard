@@ -87,6 +87,7 @@ fn render_page(html: &str, lang: crate::i18n::Lang) -> String {
 pub fn routes() -> Router<AppState> {
     Router::new()
         .route("/analyst", get(|| async { page(INDEX_HTML) }))
+        .route("/analyst/", get(|| async { page(INDEX_HTML) }))
         .route(
             "/analyst/app.js",
             get(|| async { asset("text/javascript; charset=utf-8", APP_JS) }),
@@ -96,6 +97,7 @@ pub fn routes() -> Router<AppState> {
             get(|| async { asset("text/css; charset=utf-8", APP_CSS) }),
         )
         .route("/report", get(|| async { page(REPORT_HTML) }))
+        .route("/report/", get(|| async { page(REPORT_HTML) }))
         .route(
             "/i18n.js",
             get(|| async { asset("text/javascript; charset=utf-8", I18N_JS) }),

@@ -13,6 +13,9 @@ All notable changes. Versions follow [Semantic Versioning](https://semver.org/);
 - Bilingual README, analyst guide, extension deployment guide, operations guide; Apache-2.0 license, SECURITY, CONTRIBUTING.
 - Release workflow publishing the container image to GHCR and the extension zip to GitHub Releases; issue and pull request templates.
 
+- `GET /metrics` (Prometheus), enabled by `METRICS_TOKEN`; off by default.
+
 ### Fixed
+- `/analyst/` and `/report/` with a trailing slash no longer return 404.
 - Malformed request bodies return the JSON error envelope (400) instead of plain text.
 - A score of `-0` no longer appears in assessments.

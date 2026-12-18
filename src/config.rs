@@ -59,6 +59,8 @@ pub struct Config {
     pub reports_per_hour: u32,
     /// Language of server-written text (`APP_LANG=ko|en`, default `ko`); see [`crate::i18n`].
     pub lang: crate::i18n::Lang,
+    /// `METRICS_TOKEN`: enables `GET /metrics` for this bearer token (16+ characters).
+    pub metrics_token: Option<String>,
     /// Evaluation workers started in this process. 0 = only enqueue (workers run elsewhere).
     pub eval_workers: usize,
     /// Create `users` rows from SSO tokens on first request (default on).
@@ -197,6 +199,18 @@ impl Config {
             }
             _ => crate::i18n::Lang::Ko,
         };
+        let metrics_token = match std::env::var("METRICS_TOKEN") {
+            Ok(v) if !v.trim().is_empty() => {
+                let v = v.trim().to_string();
+                if v.len() < 16 || v.chars().any(|c| c.is_control() || c.is_whitespace()) {
+                    anyhow::bail!(
+                        "METRICS_TOKEN must be at least 16 characters with no spaces or control characters"
+                    );
+                }
+                Some(v)
+            }
+            _ => None,
+        };
         let linkedin_enrich = crate::enrich::EnrichConfig::from(|k| std::env::var(k).ok())?;
         Ok(Self {
             linkedin_enrich,
@@ -213,6 +227,7 @@ impl Config {
             verdict_quorum,
             reports_per_hour,
             lang,
+            metrics_token,
             database_url: std::env::var("DATABASE_URL").context("DATABASE_URL is required")?,
             jwt_secret,
             oidc,

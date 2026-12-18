@@ -90,6 +90,7 @@ async fn main() -> anyhow::Result<()> {
     };
     let state = AppState {
         enricher,
+        metrics_token: cfg.metrics_token,
         pool,
         jwt_secret: cfg.jwt_secret,
         oidc,
