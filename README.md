@@ -3,11 +3,14 @@
 조직 구성원이 **신고한** 외부 접촉 계정(채용 사칭·스피어피싱·딥페이크 통화 유도·악성 과제 설치 유도 등)을 **설명 가능한 25개 탐지 규칙**으로 평가하고, 분석가 쿼럼(다수결) 투표와 실시간 알림(Mattermost·Slack)으로 대응하는 방어용 서비스입니다.
 최종 판단은 분석가가 하며, 신고와 연결되지 않은 임의의 계정을 조회하는 API는 의도적으로 두지 않습니다.
 
+신고는 두 경로로 받습니다. 웹 신고 양식(`/report`)과, LinkedIn 화면에서 버튼 한 번으로 신고하는 **브라우저 확장**(`extension/`)입니다. 확장은 사용자가 아이콘을 누른 순간의 화면만 읽고, 신고하기를 눌러야 서버로 보냅니다.
+
 ---
 
 ## 스택 및 아키텍처
-- **백엔드**: Rust · Axum 0.7 · sqlx 0.8 (PostgreSQL, 런타임 쿼리) · tokio · jsonwebtoken / ring (HS256 및 OIDC RS256·ES256)
+- **백엔드**: Rust · Axum 0.8 · sqlx 0.9 (PostgreSQL, 런타임 쿼리) · tokio · jsonwebtoken / ring (HS256 및 OIDC RS256·ES256)
 - **분석가 콘솔 (`/analyst`)**: 외부 의존성 없는 정적 웹 UI (`textContent` 전용 렌더링, 엄격한 CSP 적용, 3초 주기 실시간 자동 새로고침 지원)
+- **신고 화면**: 웹 양식(`/report`)과 Chrome/Edge 확장(Manifest V3, 의존성 없는 순수 JS, 회사 SSO 로그인과 정책 사전 설정 지원)
 - **비동기 처리**: PostgreSQL 기반 평가 큐(`evaluation_jobs`) 및 알림 아웃박스(`alert_deliveries`, `FOR UPDATE SKIP LOCKED` + 지수 백오프)
 
 ## 디렉터리 구조
@@ -28,8 +31,10 @@ src/api/                   REST API (reports · cases · rules · iocs · cluste
 static/report/             구성원 신고 양식 (/report)
 extension/                 LinkedIn 신고 버튼 브라우저 확장 (Chrome/Edge, 아이콘을 누를 때만 화면을 읽어 신고 양식을 채움, 회사 SSO 로그인 지원 — extension/README.md, 사내 배포는 docs/extension-deployment.md)
 static/analyst/            분석가 웹 화면 (/analyst — 실시간 자동 갱신, 쿼럼 투표, 신호별 정오 피드백)
-scripts/                   온프레미스 시뮬레이션(onprem-test.sh, RDAP·알림 중계, Mattermost 브리지) 및 개발 스크립트(dev.sh)
+docs/                      분석가 확인 절차(analyst-guide.md), 확장 사내 배포 가이드(extension-deployment.md)
+scripts/                   온프레미스 시뮬레이션(onprem-test.sh, RDAP·알림 중계, Mattermost 브리지), 개발 스크립트(dev.sh), 확장 패키징(pack-extension.sh)
 tests/                     단위·스모크(api_smoke)·시퀀스 말뭉치(sequence_corpus)·DB 통합(db_integration, alert_delivery, oidc_flow)
+extension/test/            확장 단위 테스트 (Node 내장 테스트 러너, 의존성 없음)
 ```
 
 ---
@@ -53,9 +58,19 @@ export DOMAIN_CHECKS=true               # 발신·회사·링크 도메인 RDAP 
 export RDAP_BOOTSTRAP_URL=https://data.iana.org/rdap/dns.json   # 기본값 (https만 허용)
 # export RDAP_RELAY_URL=http://rdap-relay:8080   # 폐쇄망: RDAP 조회를 내부 중계로만 전달
 # export LINKEDIN_ENRICH=true                      # 신고된 LinkedIn 프로필 자동 조회 (기본 꺼짐, 아래 절 참고)
+# export LINKEDIN_ENRICH_API_KEY=...               #   위를 켤 때 필수 (Monid 키). 레포·로그에 남기지 말고 비밀 저장소로 주입
+# export LINKEDIN_ENRICH_DAILY_LIMIT=30            #   하루 조회 상한 (기본 30, 0=제한 없음)
 cargo run --release
 ```
 시작 시 마이그레이션을 적용하고 `RULE_SPECS`의 기본 규칙 25개를 `detection_rules`에 시드합니다(이미 있으면 기존 설정을 보존).
+
+### 서버가 밖으로 보내는 통신
+| 대상 | 언제 | 무엇을 보내나 | 끄는 방법 |
+|---|---|---|---|
+| 도메인 등록 기관(RDAP) | 신고의 발신·회사·링크 도메인 조회 (기본 켜짐) | 도메인 이름 | `DOMAIN_CHECKS=false`, 폐쇄망은 `RDAP_RELAY_URL` |
+| 알림 웹훅(Slack/Mattermost) | 높은 등급 평가·최종 판정 (`ALERT_WEBHOOK_URL`을 설정했을 때만) | 알림 문구(`ALERT_DETAIL`로 상세도 조절) | `ALERT_WEBHOOK_URL` 비우기 |
+| LinkedIn 프로필 API(Monid) | `LINKEDIN_ENRICH=true`일 때만 | 신고된 `linkedin.com/in/<slug>/` 주소 하나 | 기본 꺼짐 |
+| 사내 IdP | OIDC 토큰 검증용 공개 키(JWKS) 조회 | 없음(키만 받아 옴) | `OIDC_ISSUER` 비우기 |
 
 ---
 
@@ -104,7 +119,7 @@ cargo run --release
 | Method | Path | 권한 | 설명 |
 |---|---|---|---|
 | POST | `/reports` | MEMBER+ | 신고 접수 (`?wait_ms=N`, 최대 10000ms 대기 가능. 기본은 비동기 `PENDING`. 동시에 대기하는 요청이 16개를 넘으면 기다리지 않고 바로 `PENDING`. 사용자별 시간당 `REPORTS_PER_HOUR`건 초과 시 `429 TOO_MANY_REQUESTS`). 대화 원문을 `messages`(`[{"direction":"INBOUND"|"OUTBOUND","body":…,"sent_at"?:…}]`, 최대 200개)로 함께 보내면 첫 평가부터 대화 순서 규칙에 반영. 요청 본문은 2MB까지(다른 API는 512KB) |
-| GET | `/reports`, `/reports/:id` | 본인 / ANALYST+ | 신고 상세, 첨부된 대화 원문(`messages`, 순서대로) 및 최신 평가·신호 조회 (비소유 일반 사용자는 404) |
+| GET | `/reports`, `/reports/:id` | 본인 / ANALYST+ | 신고 상세, 첨부된 대화 원문(`messages`, 순서대로) 및 최신 평가·신호 조회 (비소유 일반 사용자는 404). 분석가 이상에게는 LinkedIn 프로필 보충 조회 결과(`enrichment`, `LINKEDIN_ENRICH` 사용 시)도 함께 보여 줌 |
 | POST | `/reports/:id/messages` | 신고 소유자만 | 대화 원문 메시지 추가 (신고와 동일한 보관기간 적용) |
 | POST | `/reports/:id/reassess` | ANALYST+ | 최신 메시지·규칙·IOC 기준으로 재평가 수행 |
 | POST | `/assessments/preview` | ANALYST+ | 저장 없이 규칙 엔진 드라이런 평가 |
@@ -132,7 +147,15 @@ cargo run --release
 - **입력:** 상대 계정·플랫폼·프로필 주소, 요청 유형(체크), 파일 수신 여부, 대화를 옮겨 간 곳, 처음 연락 받은 날, 받은 메시지, 링크, 상대가 밝힌 회사·직함·이메일·회사 도메인, 상황 설명(필수), 이미 한 조치.
 - **받은 메시지:** 받은 순서대로 한 줄에 하나씩 붙여 넣습니다. `나:`로 시작하는 줄은 내가 보낸 메시지(`OUTBOUND`)로 저장합니다. 메시지는 신고와 같은 요청(`messages`)으로 함께 저장되므로, 분석가가 재평가하지 않아도 첫 평가부터 "친밀감 형성 → 채널 이동 → 파일/링크 요청" 같은 순서 규칙이 대화를 봅니다.
 - **결과 화면:** 접수 번호와 행동 안내(링크·파일을 열지 말 것)만 보여 주고, 위험 점수와 탐지 근거는 보여 주지 않습니다. 판단은 분석가 쿼럼이 하고, 높은 등급은 알림 채널로 바로 전달됩니다. `내 신고`에는 처리 상태(접수됨·검토 중·검토 완료)만 나옵니다.
-- **로그인:** 시연·온프렘 테스트에서는 신고자 토큰을 직접 입력합니다. 운영에서는 회사 SSO(OIDC)로 받은 토큰을 쓰는 것을 전제로 하며, 이 화면 자체에 SSO 로그인 흐름은 아직 없습니다.
+- **로그인:** 시연·온프렘 테스트에서는 신고자 토큰을 직접 입력합니다. 운영에서는 회사 SSO(OIDC)로 받은 토큰을 쓰는 것을 전제로 하며, 이 웹 화면 자체에 SSO 로그인 흐름은 아직 없습니다. SSO 로그인이 필요한 구성원 배포는 아래 브라우저 확장을 쓰세요.
+
+## LinkedIn 신고 버튼 확장 (`extension/`)
+LinkedIn에서 받은 의심스러운 접촉(가짜 리크루터, 코딩 과제로 위장한 악성코드 등)을 **한 번의 클릭으로 신고**하는 Chrome/Edge 확장입니다. 서버의 기존 `POST /api/v1/reports`를 그대로 쓰므로 서버 쪽 변경이 없고, 확장 권한으로 접속하므로 서버 CORS 설정도 필요 없습니다.
+- **자동 감시가 아니라 사용자가 누를 때만 동작합니다.** 아이콘을 누르면(`activeTab`) 그 순간의 LinkedIn 화면에서 프로필 주소·이름·소개 문구와, 사용자가 드래그해 둔 대화만 읽어 신고 양식에 채웁니다. 상시 실행되는 스크립트나 백그라운드 수집은 없고, **"신고하기"를 눌러야** 서버로 전송합니다.
+- **접수 직후 결과**: `?wait_ms=8000`으로 자동 평가의 위험도·이유·권장 조치(신고자용 화면, 점수 제외)를 바로 보여 줍니다. 최종 판단은 분석가가 합니다.
+- **로그인**: 회사 SSO(OIDC 인가 코드 + PKCE, `chrome.identity`)로 받은 ID 토큰을 Bearer로 보냅니다(서버 `OIDC_ISSUER`/`OIDC_AUDIENCE` 설정과 그대로 맞물림). SSO가 없는 환경에서는 서버 주소와 토큰을 직접 입력합니다. 토큰은 브라우저 메모리(`storage.session`)에만 두고 브라우저를 닫으면 사라집니다. 서버 주소는 https만 허용합니다(이 컴퓨터의 localhost는 http 가능).
+- **사내 배포**: 관리 정책(`storage.managed`)으로 서버 주소·IdP 정보를 미리 넣고 강제 설치할 수 있어 직원은 "SSO로 로그인" 버튼만 누르면 됩니다. `bash scripts/pack-extension.sh`가 스토어에 올릴 zip을 만들고, 절차는 [`docs/extension-deployment.md`](docs/extension-deployment.md)에 있습니다.
+- 설치(개발자 모드)·사용법·한계는 [`extension/README.md`](extension/README.md)를 보세요.
 
 ## 분석가 웹 콘솔 (`/analyst`) 및 쿼럼 투표 (`VERDICT_QUORUM`)
 
@@ -245,5 +268,7 @@ RELAY_SLACK_URL=https://hooks.slack.com/services/... ./scripts/onprem-test.sh
 cargo test                 # 단위 테스트 + HTTP 스모크 + 말뭉치·무작위 생성 테스트 (DB·네트워크 불필요)
 DATABASE_URL=postgres://user:pass@localhost:5432/postgres cargo test --features db-tests
 PG_TEST_SEED=12345 cargo test   # 무작위 테스트를 같은 입력으로 재현 (실패 메시지에 시드가 출력됨)
-                           # PostgreSQL 통합 테스트 (db_integration 19개 + alert_delivery 17개 + oidc_flow 8개)
+                           # PostgreSQL 통합 테스트 (db_integration · alert_delivery · oidc_flow)
+node --test extension/test/lib.test.js extension/test/sso.test.js   # 브라우저 확장 단위 테스트 (Node 20+, 의존성 없음)
 ```
+CI(`.github/workflows/ci.yml`)는 포맷·clippy·`cargo test --features db-tests`·확장 테스트·Docker 빌드를 실행하고, 의존성 감사(`cargo audit`)는 별도 워크플로(`audit.yml`)가 맡습니다.
