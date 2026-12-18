@@ -127,9 +127,9 @@ impl IdentityRole {
 
     fn label(roles: &[IdentityRole]) -> &'static str {
         match roles {
-            [Self::SenderEmail] => "발신 이메일 도메인",
-            [Self::ClaimedCompany] => "주장하는 회사 도메인",
-            _ => "발신·회사 도메인",
+            [Self::SenderEmail] => crate::tr!("발신 이메일 도메인", "sender e-mail domain"),
+            [Self::ClaimedCompany] => crate::tr!("주장하는 회사 도메인", "claimed company domain"),
+            _ => crate::tr!("발신·회사 도메인", "sender/company domain"),
         }
     }
 }
@@ -264,9 +264,11 @@ impl HostSource {
         s.sort();
         s.dedup();
         match s.as_slice() {
-            [Self::SenderEmail] => "발신 이메일 도메인",
-            [Self::Link, Self::SenderEmail] => "링크·발신 이메일 도메인",
-            _ => "링크 도메인",
+            [Self::SenderEmail] => crate::tr!("발신 이메일 도메인", "sender e-mail domain"),
+            [Self::Link, Self::SenderEmail] => {
+                crate::tr!("링크·발신 이메일 도메인", "link and sender e-mail domains")
+            }
+            _ => crate::tr!("링크 도메인", "link domain"),
         }
     }
 }
@@ -1714,6 +1716,99 @@ mod tests {
         let e = run(&[JobOffer, DuringCall, RemoteControl, FileInstall]);
         assert_eq!(e.score, 65.0);
         assert_eq!(e.level, RiskLevel::High);
+    }
+
+    /// With `APP_LANG=en` nothing the server writes may stay Korean: explanations, recommended
+    /// actions and alert text of every rule that fires.
+    #[test]
+    fn english_mode_writes_no_korean_text() {
+        use crate::i18n::{with, Lang};
+        let hangul = |t: &str| t.chars().any(|c| ('\u{AC00}'..='\u{D7A3}').contains(&c));
+        let engine = Engine::with_defaults();
+        let mut fired: HashSet<String> = HashSet::new();
+
+        let mut a = Fixture::benign();
+        a.snapshot = SnapshotInput {
+            account_created_at: Some(Utc::now() - Duration::days(10)),
+            followers_count: Some(2),
+            following_count: Some(4000),
+            post_count: Some(0),
+            claimed_title: Some("CTO".into()),
+            claimed_company: Some("Acme".into()),
+            sender_email_domain: Some("acme-careers.top".into()),
+            claimed_company_domain: Some("acme.com".into()),
+            claimed_company_domain_source: Some(crate::domain::DomainSource::Contact),
+            ..Default::default()
+        };
+        a.urls = vec![
+            "https://zoom-meeting-room.top/j/1".into(),
+            "https://secure-login.top/x".into(),
+        ];
+        a.iocs.domains.insert("evil-corp.example".into());
+        a.iocs.handles.insert("someone".into());
+        a.image_seen = true;
+        a.template_reuse = 3;
+        a.domain_checks
+            .insert("acme-careers.top".into(), registered(5));
+        a.domain_checks
+            .insert("secure-login.top".into(), registered(3));
+        a.domain_checks
+            .insert("acme.com".into(), check(DomainStatus::NotFound));
+
+        let mut b = Fixture::benign();
+        b.request_types = vec![
+            RequestType::FileInstall,
+            RequestType::CodingTest,
+            RequestType::ChannelMove,
+            RequestType::VideoCallAvoid,
+            RequestType::RemoteControl,
+            RequestType::DuringCall,
+            RequestType::UnscheduledCall,
+        ];
+        b.attachments = true;
+        b.messages = [
+            "I came across your profile, impressed",
+            "let's continue on telegram",
+            "please git clone the repo and npm install",
+        ]
+        .iter()
+        .map(|m| ContextMessage {
+            inbound: true,
+            body: m.to_string(),
+        })
+        .collect();
+
+        with(Lang::En, || {
+            for f in [&a, &b] {
+                let e = f.eval(&engine);
+                for sig in &e.signals {
+                    assert!(
+                        !hangul(&sig.explanation),
+                        "{}: {}",
+                        sig.rule,
+                        sig.explanation
+                    );
+                    fired.insert(sig.rule.clone());
+                }
+                let codes: Vec<&str> = e.signals.iter().map(|s| s.rule.as_str()).collect();
+                for action in crate::scoring::recommended_actions(e.level, codes.iter().copied()) {
+                    assert!(!hangul(&action), "{action}");
+                }
+                let payload = crate::notify::payload(
+                    uuid::Uuid::nil(),
+                    uuid::Uuid::nil(),
+                    e.level,
+                    e.score,
+                    &e.signals,
+                    crate::notify::AlertDetail::Full,
+                );
+                assert!(!hangul(&payload.to_string()), "{payload}");
+            }
+        });
+        assert!(
+            fired.len() >= 15,
+            "the fixtures should exercise most rules, got {fired:?}"
+        );
     }
 
     #[test]

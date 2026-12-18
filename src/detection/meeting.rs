@@ -175,10 +175,22 @@ impl Kind {
 
     pub fn describe(self) -> &'static str {
         match self {
-            Self::EmbeddedDomain => "진짜 회의 도메인을 하위 도메인처럼 앞에 붙인 형태",
-            Self::Confusable => "비슷한 문자로 바꾼 플랫폼 이름",
-            Self::NameWord => "도메인 이름에 플랫폼 이름을 넣은 형태",
-            Self::SubdomainWord => "회의 관련 도메인의 하위 도메인에 플랫폼 이름을 넣은 형태",
+            Self::EmbeddedDomain => crate::tr!(
+                "진짜 회의 도메인을 하위 도메인처럼 앞에 붙인 형태",
+                "real meeting domain placed in front like a subdomain"
+            ),
+            Self::Confusable => crate::tr!(
+                "비슷한 문자로 바꾼 플랫폼 이름",
+                "platform name with look-alike characters"
+            ),
+            Self::NameWord => crate::tr!(
+                "도메인 이름에 플랫폼 이름을 넣은 형태",
+                "platform name put inside a domain name"
+            ),
+            Self::SubdomainWord => crate::tr!(
+                "회의 관련 도메인의 하위 도메인에 플랫폼 이름을 넣은 형태",
+                "platform name used as a subdomain of a meeting-related domain"
+            ),
         }
     }
 }
@@ -313,8 +325,9 @@ impl Rule for MeetingLookalike {
         found.dedup_by(|a, b| a.0 == b.0);
         let (host, imit, src) = found.first()?;
         Some(Hit {
-            explanation: format!(
+            explanation: crate::tr!(
                 "{} {host}이(가) 회의 플랫폼 {}을(를) 사칭 ({})",
+                "{} {host} imitates the meeting platform {} ({})",
                 HostSource::label([*src]),
                 imit.brand,
                 imit.kind.describe()

@@ -57,6 +57,8 @@ pub struct Config {
     pub verdict_quorum: u32,
     /// Reports one user may file per hour (`REPORTS_PER_HOUR`, 0..=10000, default 30; 0 = off).
     pub reports_per_hour: u32,
+    /// Language of server-written text (`APP_LANG=ko|en`, default `ko`); see [`crate::i18n`].
+    pub lang: crate::i18n::Lang,
     /// Evaluation workers started in this process. 0 = only enqueue (workers run elsewhere).
     pub eval_workers: usize,
     /// Create `users` rows from SSO tokens on first request (default on).
@@ -189,6 +191,12 @@ impl Config {
             Ok(v) if !v.trim().is_empty() => parse_retention_days(&v)?,
             _ => 90,
         };
+        let lang = match std::env::var("APP_LANG") {
+            Ok(v) if !v.trim().is_empty() => {
+                crate::i18n::Lang::parse(&v).context("APP_LANG must be `ko` or `en`")?
+            }
+            _ => crate::i18n::Lang::Ko,
+        };
         let linkedin_enrich = crate::enrich::EnrichConfig::from(|k| std::env::var(k).ok())?;
         Ok(Self {
             linkedin_enrich,
@@ -204,6 +212,7 @@ impl Config {
             alert_verdict,
             verdict_quorum,
             reports_per_hour,
+            lang,
             database_url: std::env::var("DATABASE_URL").context("DATABASE_URL is required")?,
             jwt_secret,
             oidc,

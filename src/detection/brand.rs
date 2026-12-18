@@ -56,8 +56,9 @@ impl Rule for BrandLookalike {
             .collect();
         let (host, brand, kind, src) = found.first()?;
         Some(Hit {
-            explanation: format!(
+            explanation: crate::tr!(
                 "{} {host}이(가) 보호 대상 도메인 {brand}을(를) 사칭 ({})",
+                "{} {host} imitates the protected domain {brand} ({})",
                 HostSource::label([*src]),
                 kind.describe()
             ),

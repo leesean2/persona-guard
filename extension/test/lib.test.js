@@ -101,3 +101,29 @@ test("page reader: other sites are not read", () => {
   assert.equal(L.prefill(r).handle, "");
   assert.equal(L.prefill(null).onLinkedIn, false);
 });
+
+test("english: errors, labels and levels follow the chosen language", () => {
+  const I = require("../i18n.js");
+  try {
+    I.setLang("en-US");
+    assert.equal(I.lang(), "en");
+    assert.throws(() => L.buildReport({ handle: " ", summary: "x" }), /account/);
+    assert.match(L.explain(429, null), /hourly/);
+    assert.match(L.explain(400, { error: { message: "summary too long" } }), /description/);
+    assert.equal(L.levelLabel("CRITICAL"), "Very high");
+    assert.equal(L.requestTypes()[0][1], "Job or recruiting offer");
+    assert.equal(I.t("msg_count", 3, 200), "3 messages (max 200)");
+  } finally { I.setLang("ko"); }
+  assert.equal(L.levelLabel("LOW"), "낮음");
+});
+
+test("every key exists in both languages and the popup only uses known keys", () => {
+  const I = require("../i18n.js");
+  const ko = Object.keys(I.DICT.ko).sort(), en = Object.keys(I.DICT.en).sort();
+  assert.deepEqual(ko, en);
+  const html = require("node:fs").readFileSync(require("node:path").join(__dirname, "../popup.html"), "utf8");
+  for (const m of html.matchAll(/data-i18n(?:-placeholder)?="([^"]+)"/g)) assert.ok(ko.includes(m[1]), m[1]);
+  assert.equal(I.norm("ko-KR"), "ko"); assert.equal(I.norm("fr"), null);
+  // No Hangul in the English dictionary.
+  for (const [k, v] of Object.entries(I.DICT.en)) if (k !== "switch_to") assert.ok(!/[가-힣]/.test(v), k);
+});

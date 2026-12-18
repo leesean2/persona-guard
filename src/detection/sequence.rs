@@ -624,14 +624,15 @@ impl Rule for GroomingSequence {
                 .map(|(s, _)| STAGE_NAMES[*s as usize - 1])
                 .collect();
             Hit {
-                explanation: format!(
+                explanation: crate::tr!(
                     "대화 흐름이 단계 순서와 일치: {}",
+                    "The conversation follows the stage order: {}",
                     chain
                         .iter()
                         .map(|(s, _)| match s {
-                            1 => "친밀감 형성",
-                            2 => "채널 이동",
-                            _ => "파일/링크 요청",
+                            1 => crate::tr!("친밀감 형성", "building rapport"),
+                            2 => crate::tr!("채널 이동", "channel move"),
+                            _ => crate::tr!("파일/링크 요청", "file/link request"),
                         })
                         .collect::<Vec<_>>()
                         .join(" → ")
@@ -750,8 +751,9 @@ impl Rule for DirectPayloadRequest {
             .any(|t| HIRING_REQUESTS.contains(t));
         let hit = direct_payload(ctx.messages, by_request, &trusted)?;
         Some(Hit {
-            explanation: format!(
+            explanation: crate::tr!(
                 "다른 채널로 옮기지 않고 채용 맥락에서 바로 실행·설치를 요청 ({}번째 메시지)",
+                "Asks to run/install directly in a hiring context without moving channels (message #{})",
                 hit.payload_at + 1
             ),
             evidence: json!({

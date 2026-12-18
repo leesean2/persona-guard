@@ -13,8 +13,9 @@ impl Rule for TemplateReuse {
 
     fn evaluate(&self, ctx: &RuleContext<'_>, _cfg: &RuleConfig) -> Option<Hit> {
         (ctx.template_reuse_accounts > 0).then(|| Hit {
-            explanation: format!(
+            explanation: crate::tr!(
                 "동일한 메시지 템플릿이 다른 신고 계정 {}곳에서도 발견됨",
+                "The same message template was found on {} other reported account(s)",
                 ctx.template_reuse_accounts
             ),
             evidence: json!({ "other_accounts": ctx.template_reuse_accounts }),

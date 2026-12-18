@@ -69,6 +69,19 @@ pub(super) fn is_shared_hosting(host: &str) -> bool {
         .any(|d| host == *d || host.ends_with(&format!(".{d}")))
 }
 
+/// "registered N days ago" for the new-domain explanations (negative: after the first contact).
+fn registered_when(days: i64) -> String {
+    if days < 0 {
+        crate::tr!(
+            "최초 접촉 이후에 등록된",
+            "registered after the first contact"
+        )
+        .to_string()
+    } else {
+        crate::tr!("등록 {}일 된", "registered {} days ago", days)
+    }
+}
+
 /// The provenance note, only when the flagged domain is (also) the claimed company domain.
 fn company_note(ctx: &RuleContext<'_>, roles: &[IdentityRole]) -> &'static str {
     if roles.contains(&IdentityRole::ClaimedCompany) {
@@ -109,8 +122,9 @@ impl Rule for DomainUnregistered {
             .collect();
         let (domain, roles) = found.first()?;
         Some(Hit {
-            explanation: format!(
+            explanation: crate::tr!(
                 "{} {domain}은(는) 등록 기관에 존재하지 않는 도메인{}",
+                "{} {domain} is not registered with any registry{}",
                 IdentityRole::label(roles),
                 company_note(ctx, roles)
             ),
@@ -149,14 +163,11 @@ impl Rule for DomainNew {
                 })
                 .collect();
         let (domain, roles, _, days) = found.first()?;
-        let when = if *days < 0 {
-            "최초 접촉 이후에 등록된".to_string()
-        } else {
-            format!("등록 {days}일 된")
-        };
+        let when = registered_when(*days);
         Some(Hit {
-            explanation: format!(
+            explanation: crate::tr!(
                 "{} {domain}은(는) {when} 신규 도메인 (기준 {limit}일 미만){}",
+                "{} {domain} is a new domain, {when} (threshold: under {limit} days){}",
                 IdentityRole::label(roles),
                 company_note(ctx, roles)
             ),
@@ -199,14 +210,10 @@ impl Rule for LinkDomainNew {
             })
             .collect();
         let (domain, _, days) = found.first()?;
-        let when = if *days < 0 {
-            "최초 접촉 이후에 등록된".to_string()
-        } else {
-            format!("등록 {days}일 된")
-        };
+        let when = registered_when(*days);
         let more = match found.len() {
             1 => String::new(),
-            n => format!(" 외 {}개", n - 1),
+            n => crate::tr!(" 외 {}개", " and {} more", n - 1),
         };
         // The hosts as they appeared in the links, so the analyst sees which link it was.
         let hosts_of = |d: &str| -> Vec<String> {
@@ -221,8 +228,9 @@ impl Rule for LinkDomainNew {
             hosts
         };
         Some(Hit {
-            explanation: format!(
-                "링크 도메인 {domain}{more}은(는) {when} 신규 도메인 (기준 {limit}일 미만)"
+            explanation: crate::trf!(
+                "링크 도메인 {domain}{more}은(는) {when} 신규 도메인 (기준 {limit}일 미만)",
+                "Link domain {domain}{more} is a new domain, {when} (threshold: under {limit} days)"
             ),
             evidence: json!({
                 "domains": found

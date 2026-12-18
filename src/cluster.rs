@@ -23,16 +23,23 @@ const LOCK_KEY: i64 = 7_001;
 
 fn label(kind: &str) -> &'static str {
     match kind {
-        IMAGE_HASH => "동일 프로필 이미지",
-        TEXT_TEMPLATE => "동일 메시지 템플릿",
-        COMPANY_BURST => "같은 회사를 주장하며 24시간 내 생성",
-        _ => "기타",
+        IMAGE_HASH => crate::tr!("동일 프로필 이미지", "same profile image"),
+        TEXT_TEMPLATE => crate::tr!("동일 메시지 템플릿", "same message template"),
+        COMPANY_BURST => crate::tr!(
+            "같은 회사를 주장하며 24시간 내 생성",
+            "claim the same company, created within 24 hours"
+        ),
+        _ => crate::tr!("기타", "other"),
     }
 }
 
 pub fn reason_for(kinds: &BTreeSet<String>, members: usize) -> String {
     let parts: Vec<&str> = kinds.iter().map(|k| label(k)).collect();
-    format!("계정 {members}개가 연결됨 — 근거: {}", parts.join(", "))
+    crate::tr!(
+        "계정 {members}개가 연결됨 — 근거: {}",
+        "{members} accounts linked — evidence: {}",
+        parts.join(", ")
+    )
 }
 
 /// Recomputes the links of one account and folds it into the cluster graph.

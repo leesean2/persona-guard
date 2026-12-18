@@ -1,50 +1,51 @@
 <!doctype html>
-<html lang="ko">
+<html lang="__LANG__">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="dark light">
-<title>persona-guard 분석가 화면</title>
+<title data-i18n="title">persona-guard 분석가 화면</title>
 <link rel="stylesheet" href="/analyst/app.css">
 </head>
 <body>
 <header class="bar">
-  <div class="brand">persona-guard<span class="brand-sub">분석가</span></div>
+  <div class="brand">persona-guard<span class="brand-sub" data-i18n="brand_sub">분석가</span></div>
   <form id="login" autocomplete="off">
-    <label for="token">토큰</label>
-    <input id="token" type="password" autocomplete="off" spellcheck="false" placeholder="분석가 Bearer 토큰">
-    <button type="submit" class="primary">연결</button>
+    <label for="token" data-i18n="token">토큰</label>
+    <input id="token" type="password" autocomplete="off" spellcheck="false" placeholder="분석가 Bearer 토큰" data-i18n-placeholder="token_ph">
+    <button type="submit" class="primary" data-i18n="connect">연결</button>
   </form>
   <div id="session" hidden>
-    <span class="live" aria-hidden="true"></span><span id="conn-state">연결됨 · 실시간 자동 갱신</span>
-    <button id="disconnect" type="button" class="quiet">연결 해제</button>
+    <span class="live" aria-hidden="true"></span><span id="conn-state" data-i18n="conn_state">연결됨 · 실시간 자동 갱신</span>
+    <button id="disconnect" type="button" class="quiet" data-i18n="disconnect">연결 해제</button>
   </div>
 </header>
 
 <div id="gate" class="gate">
-  <p class="gate-title">판정 대기 케이스</p>
-  <p class="muted">분석가 토큰을 입력하면 케이스 목록이 열립니다. 토큰은 이 탭의 메모리에만 있고, 탭을 닫으면 사라집니다.</p>
+  <p class="gate-title" data-i18n="gate_title">판정 대기 케이스</p>
+  <p class="muted" data-i18n="gate_body">분석가 토큰을 입력하면 케이스 목록이 열립니다. 토큰은 이 탭의 메모리에만 있고, 탭을 닫으면 사라집니다.</p>
 </div>
 
 <main id="app" hidden>
-  <nav class="side" aria-label="케이스">
-    <div class="tabs" id="tabs" role="group" aria-label="필터">
-      <button type="button" data-f="open" aria-pressed="true">대기 <span class="count" id="n-open"></span></button>
-      <button type="button" data-f="closed" aria-pressed="false">완료 <span class="count" id="n-closed"></span></button>
-      <button type="button" data-f="all" aria-pressed="false">전체</button>
-      <button type="button" id="reload" class="quiet" aria-label="새로고침">새로고침</button>
+  <nav class="side" aria-label="케이스" data-i18n-aria-label="cases_nav">
+    <div class="tabs" id="tabs" role="group" aria-label="필터" data-i18n-aria-label="filter">
+      <button type="button" data-f="open" aria-pressed="true"><span data-i18n="tab_open">대기</span> <span class="count" id="n-open"></span></button>
+      <button type="button" data-f="closed" aria-pressed="false"><span data-i18n="tab_closed">완료</span> <span class="count" id="n-closed"></span></button>
+      <button type="button" data-f="all" aria-pressed="false" data-i18n="tab_all">전체</button>
+      <button type="button" id="reload" class="quiet" aria-label="새로고침" data-i18n="reload" data-i18n-aria-label="reload">새로고침</button>
     </div>
-    <ul id="cases" role="listbox" aria-label="케이스 목록"></ul>
-    <p id="empty" class="muted pad" hidden>표시할 케이스가 없음</p>
-    <p class="keys muted"><kbd>↑</kbd><kbd>↓</kbd> 이동 <kbd>Enter</kbd> 열기</p>
+    <ul id="cases" role="listbox" aria-label="케이스 목록" data-i18n-aria-label="case_list"></ul>
+    <p id="empty" class="muted pad" hidden data-i18n="empty">표시할 케이스가 없음</p>
+    <p class="keys muted"><kbd>↑</kbd><kbd>↓</kbd> <span data-i18n="key_move">이동</span> <kbd>Enter</kbd> <span data-i18n="key_open">열기</span></p>
   </nav>
 
   <section class="detail" id="detail" aria-live="polite">
-    <p class="muted pad">왼쪽에서 케이스를 고르세요</p>
+    <p class="muted pad" data-i18n="pick_case">왼쪽에서 케이스를 고르세요</p>
   </section>
 </main>
 
 <p id="msg" role="status" class="msg" hidden></p>
+<script src="/i18n.js"></script>
 <script src="/analyst/app.js"></script>
 </body>
 </html>
