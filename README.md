@@ -31,7 +31,7 @@ Targeted attackers increasingly approach employees on LinkedIn and chat apps as 
 
 **Intake**
 - **Web report form** (`/report`) for members: account, requests received, conversation, claimed company/title, what happened.
-- **LinkedIn report-button browser extension** (Chrome / Edge, Manifest V3, `extension/`): click the toolbar icon on a profile or conversation and the form is pre-filled from the screen *at that moment*; nothing is sent until the member presses **Report**. It is deliberately not a passive monitor. Company SSO sign-in (OIDC + PKCE) and policy-based rollout are supported.
+- **LinkedIn report-button browser extension** (Chrome / Edge, Manifest V3, `extension/`): a member types or pastes what happened (reading the LinkedIn page is an option the member turns on, and runs only when they press a button); nothing is sent until the member presses **Report**. It is deliberately not a passive monitor. Needs Chrome or Edge 116 or later. Company SSO sign-in (OIDC + PKCE) and policy-based rollout are supported.
 - Conversations are filed with the report, so the very first evaluation already sees the order of events.
 
 **Detection — 25 explainable rules, each with a plain-language reason**
@@ -60,9 +60,9 @@ Targeted attackers increasingly approach employees on LinkedIn and chat apps as 
 - Append-only audit log of views, votes, rule changes and reassessments.
 
 **Privacy and data minimization**
-- Raw messages and profile snapshots are deleted after `RETENTION_DAYS` (default 90); assessments and verdicts stay without personal detail.
+- Raw messages and profile snapshots are deleted after `RETENTION_DAYS` (default 90). At the same point the reporter's write-up, the rule explanations that quote the person's handle or links, and the reported handle and profile URL are pseudonymized (`removed-<id>`); rule codes, scores, levels and verdicts stay for rule tuning. Analyst notes and the audit log are kept as written.
 - Reporters see a receipt (and, in the extension, a risk level with plain reasons) but never IOC contents; analysts see everything.
-- Optional, off by default: enrich a *reported* LinkedIn profile URL via a third-party API (see below).
+- No third-party profile lookups: the former optional enrichment through a profile API was removed after legal review.
 
 **Operations**
 - Single Rust binary + PostgreSQL. Health (`/health`) and readiness (`/ready`) probes, graceful shutdown, rate limit per reporter (`REPORTS_PER_HOUR`), Docker image and compose file.
@@ -72,7 +72,7 @@ Targeted attackers increasingly approach employees on LinkedIn and chat apps as 
 1. **Person-initiated only.** Nothing is looked up on its own: no crawling, no bulk or arbitrary lookup API. Everything starts from a member's report. A planned pre-check will look at the one profile a member explicitly asks about, store nothing and never block; until it ships, only reports are processed.
 2. **Explainable, not magical.** Every signal has a stable code, a weight and a human-readable reason; the score tells analysts what to check first, not what to conclude.
 3. **Humans decide.** Final verdicts come from an analyst quorum, never from the score.
-4. **Minimal data, minimal reach.** Short retention, no passive collection, the browser extension reads only on click, outbound connections are listed below and off unless needed.
+4. **Minimal data, minimal reach.** Short retention, no passive collection, the browser extension does not read pages unless the member turns that on and presses a button, outbound connections are listed below and off unless needed.
 5. **Safe by default.** Attacker-controlled text is rendered with `textContent` under a strict CSP, SSRF-safe lookups, HS256-only/`none`-rejecting JWT backend, no committed secrets.
 
 ---
@@ -116,14 +116,12 @@ Everything is an environment variable; the full list with defaults is in [README
 | `ALERT_WEBHOOK_URL`, `ALERT_MIN_LEVEL`, `ALERT_DETAIL`, `ALERT_VERDICT` | Slack/Mattermost alerts |
 | `REPORTS_PER_HOUR` | Per-reporter rate limit (default 30, `0` = off) |
 | `DOMAIN_CHECKS`, `RDAP_RELAY_URL` | RDAP domain lookups, or route them through an internal relay |
-| `LINKEDIN_ENRICH`, `LINKEDIN_ENRICH_API_KEY` | Optional profile enrichment (off by default) |
 
 ### What the server connects to
 | To | When | What is sent | Turn off |
 |---|---|---|---|
 | Domain registries (RDAP) | domains in a report (default on) | domain names | `DOMAIN_CHECKS=false`, or `RDAP_RELAY_URL` for closed networks |
 | Alert webhook | high-risk assessments and verdicts, only if `ALERT_WEBHOOK_URL` is set | alert text (`ALERT_DETAIL` controls detail) | leave unset |
-| LinkedIn profile API (Monid) | only if `LINKEDIN_ENRICH=true` | one reported `linkedin.com/in/<slug>/` URL | off by default |
 | Your IdP | OIDC key (JWKS) fetch | nothing | leave `OIDC_ISSUER` unset |
 
 ## Authentication
@@ -133,7 +131,7 @@ Tokens are verified by their `alg`: HS256 with `JWT_SECRET` (`{"sub": <uuid>, "r
 | Method | Path | Role | Purpose |
 |---|---|---|---|
 | POST | `/reports` | MEMBER+ | File a report, optionally with the conversation (`messages`); `?wait_ms=N` (≤10 s) returns the assessment inline |
-| GET | `/reports`, `/reports/:id` | owner / ANALYST+ | Report, conversation, latest assessment (analysts also see enrichment) |
+| GET | `/reports`, `/reports/:id` | owner / ANALYST+ | Report, conversation, latest assessment |
 | POST | `/reports/:id/messages`, `/reports/:id/reassess` | owner / ANALYST+ | Add conversation messages; re-evaluate with current rules/IOCs |
 | POST | `/assessments/preview` | ANALYST+ | Dry-run the rule engine without storing |
 | POST | `/precheck` | MEMBER+ | Quick check of one profile/conversation the member entered: stateless, nothing stored, labels only (no evidence), advice never blocks |
@@ -148,15 +146,13 @@ Tokens are verified by their `alg`: HS256 with `JWT_SECRET` (`{"sub": <uuid>, "r
 
 ## LinkedIn report-button extension
 `extension/` — Chrome / Edge, Manifest V3, plain JavaScript without dependencies.
-- Pre-fills the report from the profile or conversation you are looking at, **only when you click the icon** (`activeTab`), and sends nothing until you press **Report**.
+- By default the report form is filled by typing or pasting. **Load from this page** is an option the member turns on once (after a notice about the website's terms) and that reads the profile or conversation only at the moment the button is pressed (`activeTab`); nothing is sent until you press **Report**.
 - Shows the automatic assessment (risk level, plain reasons, recommended actions) right after filing.
+- **Quick check (no server, no report)**: the popup's **Quick check** opens a side panel where the user pastes what the contact sent and what the profile says, and sees the risk level, the reasons and what to do next in about a second. The server's own rule code runs in the extension as WebAssembly (`engine-wasm/`), so nothing leaves the device, nothing is stored and the LinkedIn page is not read. From HIGH up it tells the user to stop until the contact is verified through official channels. The result is an automatic, rule-based reference, not a fact. Optionally the user can load their own threat-indicator list (kept on the device) and look up the domains' registration dates (only domain names go to the registries, only when asked). The steps it suggests are worded for one person, not for a security team.
 - Signs in with company SSO (authorization code + PKCE through `chrome.identity`) or a pasted token; the token lives in browser memory only.
 - IT can push the server address and IdP settings and force-install it through browser policy (`storage.managed`).
 
-Install for development: open `chrome://extensions`, enable Developer mode, **Load unpacked**, pick `extension/`. Rollout guide: [`docs/extension-deployment.en.md`](docs/extension-deployment.en.md). Notes: [`extension/README.en.md`](extension/README.en.md).
-
-## Optional LinkedIn profile enrichment
-Off by default. With `LINKEDIN_ENRICH=true` and an API key, the evaluation worker looks up the *reported* profile URL once through a third-party profile API (default: Monid's free `sft` provider), stores the answer with the report's retention period, and fills only the snapshot fields the reporter left empty (title, company, location, bio, followers); the reporter's input always wins. Only the canonical profile URL is sent, there is no search, lookups never block scoring, and a daily limit (`LINKEDIN_ENRICH_DAILY_LIMIT`, default 30) applies. The data comes from the provider's own sources rather than LinkedIn's official API, so review privacy and platform terms before enabling it.
+Install for development: run `bash scripts/build-engine-wasm.sh`, open `chrome://extensions`, enable Developer mode, **Load unpacked**, pick `extension/`. Rollout guide: [`docs/extension-deployment.en.md`](docs/extension-deployment.en.md). Notes: [`extension/README.en.md`](extension/README.en.md).
 
 ## Detection rules at a glance
 | Group | Codes |
@@ -177,7 +173,7 @@ Running it in production (TLS proxy, backups, upgrades, key rotation, monitoring
 src/detection/    rule trait, the 25 rules, engine        src/quorum.rs     majority and no-majority logic
 src/api/          REST handlers                           src/notify.rs     webhook alerts and delivery worker
 src/queue.rs      evaluation workers                      src/oidc.rs       SSO token verification
-src/domaincheck.rs RDAP lookups + cache                   src/enrich.rs     optional profile enrichment
+src/domaincheck.rs RDAP lookups + cache
 src/retention.rs  data minimization jobs                  migrations/       PostgreSQL schema (0001…)
 static/report/    member report form                      static/analyst/   analyst console
 extension/        LinkedIn report-button extension        scripts/          dev, on-prem simulation, packaging
@@ -189,7 +185,7 @@ tests/            smoke, corpus, PostgreSQL integration   docs/             anal
 ./scripts/dev.sh check        # fmt + clippy + tests + PostgreSQL integration, in Docker (same as CI)
 cargo test                    # unit, HTTP smoke, corpus tests (no database or network)
 DATABASE_URL=postgres://user:pass@localhost:5432/postgres cargo test --features db-tests
-node --test extension/test/lib.test.js extension/test/sso.test.js   # extension (Node 20+)
+bash scripts/build-engine-wasm.sh && node --test extension/test/lib.test.js extension/test/sso.test.js extension/test/engine.test.js extension/test/rdap.test.js extension/test/html-ids.test.js   # extension (Node 20+)
 ./scripts/onprem-test.sh      # closed-network simulation with Mattermost, RDAP and alert relays
 ```
 

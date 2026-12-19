@@ -8,6 +8,7 @@ How to deploy the LinkedIn report extension (`extension/`) to company PCs so sta
 - An **https address** of the persona-guard server that staff PCs can reach (e.g. `https://persona-guard.corp.example`)
 - Permission to create a client in your IdP (Keycloak, AD FS, …)
 - A Chrome Web Store (or Edge Add-ons) developer account, and a tool that manages Chrome/Edge policy (GPO, MDM, …)
+- Staff browsers must be **Chrome or Edge 116 or later** (the side panel of the quick check). The manifest's `minimum_chrome_version` enforces it, so older browsers cannot install the extension.
 
 ## 1. Package and publish
 ```bash
@@ -69,7 +70,7 @@ Deploy by management policy so staff never type a server address. Linux example 
 
 ## 5. What staff see
 1. The **persona-guard report** icon is pinned to the toolbar.
-2. On LinkedIn they drag-select the conversation to report and click the icon.
+2. They type or paste what the contact sent (or, if they turned on "Load from this page", select the part of the conversation and press that button).
 3. The first time they press **Sign in with company SSO**; the company login window opens and the browser asks once whether the extension may reach the server and the IdP (optional host permissions cannot be pre-granted by policy).
 4. They check the form and press **Report**; the automatic assessment appears at once.
 The sign-in lives in browser memory only. An expired ID token is renewed silently while the IdP session is alive, otherwise the user is asked to sign in again.
@@ -80,6 +81,13 @@ The sign-in lives in browser memory only. An expired ID token is renewed silentl
 - [ ] A test report is accepted and appears in the analyst console (`/analyst`)
 - [ ] The SSO user is created (`AUTO_PROVISION_USERS=true`)
 - [ ] If the login window reports "redirect_uri mismatch", check that `https://<extension-id>.chromiumapp.org/` is registered exactly
+
+## Store listing notes (reviewer notes and description)
+- **Why the optional `https://*/*` permission** (put it in the reviewer notes): the server is hosted by each organization, so its address differs per organization and cannot be fixed in advance. The permission is not granted at install (`optional_host_permissions`); when the user (or policy) enters the server address and connects, the browser asks to allow **that one server** only.
+- **Description wording**: do not use "collect / extract / scrape LinkedIn profiles". Describe it as a phishing and fraud risk check for text the user types or selects, plus an in-house security report tool. Say that reading the screen is an option the user turns on and that pasting is the default.
+- **Limited Use and data-usage disclosure**: state that user data is used only for the single purpose of phishing/fraud risk checks and in-house security reports, never for ads, profiling, sale to third parties or AI training, and say the same in the privacy policy, with its link published.
+- Listings can be taken down after a rights-holder complaint, so prepare a private in-house distribution route (for example the Google Workspace admin console) as well.
+- Legal questions are collected in `docs/legal-review.md`.
 
 ## Known limits
 - The extension ID exists only after publishing, so IdP registration (step 2) and policy (step 4) come after publishing.

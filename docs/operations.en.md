@@ -44,6 +44,8 @@ server {
 
 The extension and the screens need https (except localhost). Rate limits are per user, so no client-IP header is required.
 
+**Do not log request bodies.** Report and quick-check bodies carry the contact's profile details and the conversation. persona-guard does not log request bodies, but if a reverse proxy, load balancer, WAF or APM (error monitoring) in front of it records them, "not stored" no longer holds. Keep access logs to time, path and status code (no `$request_body` in nginx, no body logging in Caddy), and turn off request-body capture in your APM. Retention (`RETENTION_DAYS`, default 90) applies to report text; set it to the shortest period an investigation needs (for example 30 to 90 days).
+
 ## 3. Backups and restore
 
 All state is in PostgreSQL. Back it up daily and test a restore.
@@ -72,7 +74,6 @@ Rollback: put the previous tag back. A migration is not undone automatically, so
 
 - **`JWT_SECRET`** (HS256 reporter/analyst tokens): change it and restart. Every token signed with the old secret stops working immediately, so reissue tokens (or move to SSO, where tokens come from your IdP and this secret can be unset).
 - **SSO**: the server fetches your IdP's signing keys, so IdP key rotation needs no change here. Changing `OIDC_AUDIENCE` or the client id needs the server and the extension policy changed together.
-- **`LINKEDIN_ENRICH_API_KEY`**: create the new key at the provider, change the variable, restart, then revoke the old key. Never put keys in the repository, tickets or chat.
 - **`POSTGRES_PASSWORD`**: change it in PostgreSQL (`ALTER USER`) and in the variable, then restart both.
 
 ## 6. Monitoring

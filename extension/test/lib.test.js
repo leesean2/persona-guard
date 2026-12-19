@@ -128,9 +128,7 @@ test("every key exists in both languages and the popup only uses known keys", ()
   for (const [k, v] of Object.entries(I.DICT.en)) if (k !== "switch_to") assert.ok(!/[가-힣]/.test(v), k);
 });
 
-test("a quick check needs no write-up, a report still does", () => {
-  const f = { handle: "@x", channel: "LINKEDIN", messages: "hello" };
-  assert.throws(() => L.buildReport(f));
-  assert.equal(L.buildReport(f, { precheck: true }).summary, "-");
-  assert.equal(L.buildReport({ ...f, summary: "real" }, { precheck: true }).summary, "real");
+test("the indicator list: @ is an account, links are cut down to the host, junk is dropped", () => {
+  assert.deepEqual(L.parseIocs("Bad.Example\n# note\nhttps://evil.test/path?x=1\n@Fake_HR\nnot a domain\n\nx"),
+    { domains: ["bad.example", "evil.test"], handles: ["fake_hr"] });
 });

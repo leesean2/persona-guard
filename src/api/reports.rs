@@ -499,7 +499,6 @@ pub async fn reassess(
     let mut inputs = replay::load_inputs(&st.pool, id)
         .await?
         .ok_or(AppError::NotFound)?;
-    replay::refresh_enrichment(&st.pool, st.enricher.as_deref(), id, &mut inputs).await?;
     replay::refresh_domain_checks(&st.pool, st.domain_checker.as_deref(), &mut inputs).await?;
     let rules = db::load_rules(&st.pool).await?;
     let iocs = db::load_iocs(&st.pool).await?;
@@ -606,31 +605,6 @@ pub async fn get_one(
     })
     .collect::<Result<_, sqlx::Error>>()?;
 
-    // A LinkedIn profile lookup made for this report (LINKEDIN_ENRICH), shown to analysts so
-    // they can tell which snapshot facts came from the reporter and which from the lookup.
-    let enrichment = if claims.role >= Role::Analyst {
-        crate::enrich::load(&st.pool, id).await?.map(|e| {
-            let (status, profile) = match &e.lookup {
-                crate::enrich::Lookup::Found(p) => (
-                    "FOUND",
-                    json!({
-                        "headline": p.headline, "current_title": p.current_title,
-                        "current_company": p.current_company, "location": p.location,
-                        "about": p.about, "followers_count": p.followers_count,
-                    }),
-                ),
-                crate::enrich::Lookup::NotFound => ("NOT_FOUND", Value::Null),
-            };
-            json!({
-                "source": e.source, "profile_url": e.profile_url, "fetched_at": e.fetched_at,
-                "status": status, "profile": profile,
-                "note": "fills only snapshot fields the reporter left empty",
-            })
-        })
-    } else {
-        None
-    };
-
     db::audit(
         &st.pool,
         claims.sub,
@@ -664,7 +638,6 @@ pub async fn get_one(
         "messages": messages,
         "assessment_status": assessment_status,
         "assessment": assessment,
-        "enrichment": enrichment,
     })))
 }
 

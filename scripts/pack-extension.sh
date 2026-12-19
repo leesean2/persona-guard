@@ -3,6 +3,7 @@
 # publishing) from extension/, without tests and docs. Usage: bash scripts/pack-extension.sh
 set -euo pipefail
 cd "$(dirname "$0")/.."
+bash scripts/build-engine-wasm.sh # the offline check's rule engine
 version=$(python3 -c 'import json;print(json.load(open("extension/manifest.json"))["version"])')
 out="dist/persona-guard-extension-${version}.zip"
 mkdir -p dist

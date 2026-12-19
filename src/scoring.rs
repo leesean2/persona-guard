@@ -46,6 +46,17 @@ pub fn recommended_actions<'a>(
     level: RiskLevel,
     rule_codes: impl IntoIterator<Item = &'a str>,
 ) -> Vec<String> {
+    recommended_actions_for(level, rule_codes, false)
+}
+
+/// Same, worded for one person on their own (the extension's on-device quick check): there is no
+/// security team or analyst to wait for, so the steps point at the official channel and at the
+/// person's own organization or platform instead.
+pub fn recommended_actions_for<'a>(
+    level: RiskLevel,
+    rule_codes: impl IntoIterator<Item = &'a str>,
+    personal: bool,
+) -> Vec<String> {
     let codes: Vec<&str> = rule_codes.into_iter().collect();
     let has = |c: &str| codes.contains(&c);
     let mut out: Vec<String> = Vec::new();
@@ -61,11 +72,19 @@ pub fn recommended_actions<'a>(
         );
     }
     if has("IOC_DOMAIN_MATCH") || has("IOC_HANDLE_MATCH") {
-        say(
-            &mut out,
-            "알려진 위협 지표와 일치합니다. 링크를 열지 말고 즉시 보안팀에 알리세요.",
-            "This matches a known threat indicator. Do not open the link and tell the security team at once.",
-        );
+        if personal {
+            say(
+                &mut out,
+                "알려진 위협 지표와 일치합니다. 링크를 열지 말고 상대와의 대화를 멈추세요. 회사 기기라면 회사의 보안 담당자에게 알리세요.",
+                "This matches a known threat indicator. Do not open the link and stop talking to them. If this is a work device, tell your company's security contact.",
+            );
+        } else {
+            say(
+                &mut out,
+                "알려진 위협 지표와 일치합니다. 링크를 열지 말고 즉시 보안팀에 알리세요.",
+                "This matches a known threat indicator. Do not open the link and tell the security team at once.",
+            );
+        }
     }
     // Calls: a real Zoom/Teams meeting can carry an AI-generated face, so nothing asked on a call
     // is approved on that call. The face check is offered as friction, not as proof.
@@ -84,11 +103,19 @@ pub fn recommended_actions<'a>(
         );
     }
     if has("REQ_REMOTE_CONTROL") {
-        say(
-            &mut out,
-            "원격 제어·원격 접속을 이미 허용했다면 즉시 연결을 끊고 기기를 네트워크에서 분리한 뒤 보안팀에 알리세요.",
-            "If you already allowed remote control or remote access, disconnect at once, take the device off the network and tell the security team.",
-        );
+        if personal {
+            say(
+                &mut out,
+                "원격 제어·원격 접속을 이미 허용했다면 즉시 연결을 끊고 기기를 네트워크에서 분리한 뒤, 중요한 계정의 비밀번호를 다른 기기에서 바꾸세요. 회사 기기라면 회사의 보안 담당자에게 알리세요.",
+                "If you already allowed remote control or remote access, disconnect at once, take the device off the network and change the passwords of your important accounts from another device. If it is a work device, tell your company's security contact.",
+            );
+        } else {
+            say(
+                &mut out,
+                "원격 제어·원격 접속을 이미 허용했다면 즉시 연결을 끊고 기기를 네트워크에서 분리한 뒤 보안팀에 알리세요.",
+                "If you already allowed remote control or remote access, disconnect at once, take the device off the network and tell the security team.",
+            );
+        }
     }
     if has("NET_MEETING_LOOKALIKE") {
         say(
@@ -112,24 +139,48 @@ pub fn recommended_actions<'a>(
         );
     }
     if level >= RiskLevel::High {
-        say(
-            &mut out,
-            "대화 기록과 링크를 보존한 채 보안팀 검토를 기다리세요.",
-            "Keep the conversation and links as they are and wait for the security team's review.",
-        );
+        if personal {
+            say(
+                &mut out,
+                "대화 기록과 링크는 지우지 말고 그대로 두세요. 필요하면 회사의 보안 담당자나 해당 플랫폼에 신고할 때 증거가 됩니다.",
+                "Do not delete the conversation or the links: they are evidence if you report it to your company's security contact or to the platform.",
+            );
+        } else {
+            say(
+                &mut out,
+                "대화 기록과 링크를 보존한 채 보안팀 검토를 기다리세요.",
+                "Keep the conversation and links as they are and wait for the security team's review.",
+            );
+        }
     } else if level == RiskLevel::Medium {
-        say(
-            &mut out,
-            "파일·링크 요청이 있으면 응하기 전에 보안팀에 문의하세요.",
-            "If you are asked for a file or link, ask the security team before complying.",
-        );
+        if personal {
+            say(
+                &mut out,
+                "파일·링크 요청이 있으면 응하기 전에 상대 회사의 공식 채널로 신원부터 확인하세요.",
+                "If you are asked for a file or link, verify who they are through the company's official channel before complying.",
+            );
+        } else {
+            say(
+                &mut out,
+                "파일·링크 요청이 있으면 응하기 전에 보안팀에 문의하세요.",
+                "If you are asked for a file or link, ask the security team before complying.",
+            );
+        }
     }
     if out.is_empty() {
-        say(
-            &mut out,
-            "현재 뚜렷한 위험 신호는 없습니다. 이상한 요청이 이어지면 다시 신고하세요.",
-            "There are no clear risk signals right now. Report again if odd requests continue.",
-        );
+        if personal {
+            say(
+                &mut out,
+                "현재 뚜렷한 위험 신호는 없습니다. 이상한 요청이 이어지면 다시 확인하세요.",
+                "There are no clear risk signals right now. Check again if odd requests continue.",
+            );
+        } else {
+            say(
+                &mut out,
+                "현재 뚜렷한 위험 신호는 없습니다. 이상한 요청이 이어지면 다시 신고하세요.",
+                "There are no clear risk signals right now. Report again if odd requests continue.",
+            );
+        }
     }
     out
 }

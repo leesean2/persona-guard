@@ -14,8 +14,7 @@
   const requestTypes = () => TYPE_CODES.map((c) => [c, t("ty_" + c)]);
   const levelLabel = (l) => (["LOW", "MEDIUM", "HIGH", "CRITICAL"].includes(l) ? t("lv_" + l) : String(l));
 
-  // `https://www.linkedin.com/in/<slug>/` for a member profile link, else null. Same shape the
-  // server accepts for a profile lookup (src/enrich.rs).
+  // `https://www.linkedin.com/in/<slug>/` for a member profile link, else null.
   function linkedinProfile(raw) {
     let u;
     try { u = new URL(String(raw || "").trim()); } catch (_) { return null; }
@@ -51,10 +50,9 @@
   }
 
   // The request body of `POST /reports`, or throws an Error with a sentence for the reporter.
-  function buildReport(f, opts) {
+  function buildReport(f) {
     const handle = String(f.handle || "").trim();
-    // A quick check has no write-up yet: the server only needs a non-empty summary to run the rules.
-    const summary = String(f.summary || "").trim() || (opts && opts.precheck ? "-" : "");
+    const summary = String(f.summary || "").trim();
     if (!handle) throw new Error(t("need_handle"));
     if (!summary) throw new Error(t("need_summary"));
     const profileUrl = String(f.profileUrl || "").trim();
@@ -82,6 +80,30 @@
     if (new TextEncoder().encode(JSON.stringify(body)).length > MAX_BODY_BYTES) throw new Error(t("too_long"));
     return body;
   }
+
+  // The body the offline check scores on this device: a report body without who or what happened
+  // (nothing is filed). Throws when there is nothing to score.
+  function buildCheck(f) {
+    const has = String(f.messages || "").trim() || String(f.claimedTitle || "").trim() || String(f.claimedCompany || "").trim()
+      || (f.requestTypes || []).length || f.attachments || (f.channel && f.channel !== "LINKEDIN");
+    if (!has) throw new Error(t("qc_empty"));
+    return buildReport(Object.assign({}, f, { handle: "quick-check", summary: "quick check", profileUrl: "", actionTaken: "" }));
+  }
+  // The person's own indicator list, one entry per line: `@name` is an account, anything else a
+  // domain (a pasted link is cut down to its host). Kept on this device only.
+  function parseIocs(text) {
+    const domains = new Set(), handles = new Set();
+    for (const raw of String(text || "").split(/\r?\n/)) {
+      const line = raw.trim().toLowerCase();
+      if (!line || line.startsWith("#")) continue;
+      if (line.startsWith("@")) { const h = line.slice(1).trim(); if (h && h.length <= 300) handles.add(h); continue; }
+      let host = line.replace(/^[a-z][a-z0-9+.-]*:\/\//, "").split(/[\/?#\s]/)[0].replace(/\.+$/, "");
+      if (/^[a-z0-9.-]+\.[a-z0-9-]{2,}$/.test(host) || /^xn--/.test(host)) domains.add(host);
+    }
+    return { domains: [...domains].slice(0, 5000), handles: [...handles].slice(0, 5000) };
+  }
+  // From HIGH up the side panel tells the user to stop before trusting the contact.
+  const mustStop = (level) => level === "HIGH" || level === "CRITICAL";
 
   // Server messages (English) a reporter can act on, in the popup's language.
   function explain(status, body) {
@@ -129,6 +151,6 @@
     };
   }
 
-  const api = { resolveConfig, linkedinProfile, serverOrigin, parseMessages, buildReport, explain, prefill, requestTypes, levelLabel, MAX_MESSAGES };
+  const api = { resolveConfig, linkedinProfile, serverOrigin, parseMessages, buildReport, buildCheck, parseIocs, mustStop, explain, prefill, requestTypes, levelLabel, MAX_MESSAGES };
   if (typeof module === "object" && module.exports) module.exports = api; else root.PGLib = api;
 })(typeof self !== "undefined" ? self : this);

@@ -50,10 +50,6 @@ services:
       ALERT_MIN_LEVEL: ${ALERT_MIN_LEVEL:-HIGH}
       # How much an alert explains: minimal | reasons (default) | full. See README, "알림".
       ALERT_DETAIL: ${ALERT_DETAIL:-reasons}
-      # Optional LinkedIn profile enrichment (off unless LINKEDIN_ENRICH=true; see README).
-      LINKEDIN_ENRICH: ${LINKEDIN_ENRICH:-}
-      LINKEDIN_ENRICH_API_KEY: ${LINKEDIN_ENRICH_API_KEY:-}
-      LINKEDIN_ENRICH_DAILY_LIMIT: ${LINKEDIN_ENRICH_DAILY_LIMIT:-}
       # Which closed cases announce their verdict: alerted (default; only cases that were alerted)
       # | all | off. See README, "최종 판정 알림".
       ALERT_VERDICT: ${ALERT_VERDICT:-alerted}

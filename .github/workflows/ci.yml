@@ -33,15 +33,25 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy, rustfmt
+          targets: wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            .
+            engine-wasm
       - name: Format
         run: cargo fmt --all -- --check
       - name: Clippy
         run: cargo clippy --all-targets --features db-tests -- -D warnings
       - name: Tests (unit, HTTP smoke, PostgreSQL integration)
         run: cargo test --features db-tests
+      - name: Offline-check rule engine (WebAssembly)
+        run: |
+          cargo fmt --manifest-path engine-wasm/Cargo.toml -- --check
+          cargo clippy --manifest-path engine-wasm/Cargo.toml --target wasm32-unknown-unknown --release -- -D warnings
+          bash scripts/build-engine-wasm.sh
       - name: Browser extension tests
-        run: node --test extension/test/lib.test.js extension/test/sso.test.js
+        run: node --test extension/test/lib.test.js extension/test/sso.test.js extension/test/engine.test.js extension/test/rdap.test.js extension/test/html-ids.test.js
       # Real binary + real PostgreSQL + Chromium: the report form, the analyst console, the
       # language switch, and that report text never becomes markup.
       - name: Build the server for the browser tests

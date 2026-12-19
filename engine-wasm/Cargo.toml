@@ -1,0 +1,30 @@
+[package]
+name = "persona-guard-engine-wasm"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+description = "The persona-guard rule engine for the browser extension's offline check (WebAssembly, no server)"
+publish = false
+
+# Its own workspace: the server's `cargo build`/`cargo test` never touch this crate.
+[workspace]
+
+[lib]
+crate-type = ["cdylib"]
+path = "src/lib.rs"
+
+# Only what the engine modules shared with the server need (see src/lib.rs). Versions as in the
+# server's Cargo.toml.
+[dependencies]
+chrono = { version = "0.4", default-features = false, features = ["serde", "std"] }
+idna = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+url = "2"
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true

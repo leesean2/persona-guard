@@ -1,5 +1,6 @@
 //! Data minimisation: raw messages and profile snapshots are deleted once `retention_until`
-//! passes. Assessments and verdicts are kept (without the personal detail) for rule tuning.
+//! passes, and what still identifies the reported person is pseudonymized
+//! ([`pseudonymize_expired`]). Rule codes, scores and verdicts are kept for rule tuning.
 
 use std::time::Duration;
 
@@ -19,14 +20,65 @@ pub async fn purge_expired(pool: &PgPool) -> Result<(u64, u64), sqlx::Error> {
     .execute(pool)
     .await?
     .rows_affected();
-    // LinkedIn profile lookups are profile facts too, kept exactly as long as the snapshot.
-    let enrichments = sqlx::query(
-        "DELETE FROM profile_enrichments WHERE retention_until IS NOT NULL AND retention_until < now()",
+    Ok((messages, snapshots))
+}
+
+/// Prefix of the stand-in handle an account gets once it is pseudonymized.
+pub const PSEUDONYM_PREFIX: &str = "removed-";
+
+/// Pseudonymizes what still identifies a reported person after the raw text is gone: for every
+/// report past its `retention_until`, the reporter's own write-up (`summary`, `action_taken`,
+/// `urls`) is cleared and the rule explanations and evidence, which quote the handle, links and
+/// message text, are replaced by the rule's generic description. When every report about an
+/// account has been treated, its handle becomes `removed-<id>` and its profile url is dropped,
+/// and the cluster links keep only the kind of link, not the values. Rule codes, scores, levels,
+/// verdicts and votes stay, so rule tuning and quorum history still work. Runs once per report
+/// (`anonymized_at`). Returns (reports treated, accounts pseudonymized).
+pub async fn pseudonymize_expired(pool: &PgPool) -> Result<(u64, u64), sqlx::Error> {
+    let mut tx = pool.begin().await?;
+    let reports = sqlx::query(
+        "UPDATE reports SET summary = '', action_taken = NULL, urls = '{}', anonymized_at = now()
+         WHERE anonymized_at IS NULL AND retention_until IS NOT NULL AND retention_until < now()",
     )
-    .execute(pool)
+    .execute(&mut *tx)
     .await?
     .rows_affected();
-    Ok((messages, snapshots + enrichments))
+    // Also for assessments made after the treatment (a re-assessment quotes the data again).
+    sqlx::query(
+        "UPDATE signals s SET explanation = d.description, evidence = '{}'::jsonb
+         FROM assessments a, reports r, detection_rules d
+         WHERE s.assessment_id = a.id AND a.report_id = r.id AND d.id = s.rule_id
+           AND r.anonymized_at IS NOT NULL
+           AND (s.evidence <> '{}'::jsonb OR s.explanation <> d.description)",
+    )
+    .execute(&mut *tx)
+    .await?;
+    let accounts = sqlx::query(
+        "UPDATE external_accounts e
+         SET handle = $1 || replace(e.id::text, '-', ''), profile_url = NULL
+         WHERE e.handle NOT LIKE $1 || '%'
+           AND EXISTS (SELECT 1 FROM reports r WHERE r.account_id = e.id)
+           AND NOT EXISTS (SELECT 1 FROM reports r
+                           WHERE r.account_id = e.id AND r.anonymized_at IS NULL)",
+    )
+    .bind(PSEUDONYM_PREFIX)
+    .execute(&mut *tx)
+    .await?
+    .rows_affected();
+    if accounts > 0 {
+        sqlx::query(
+            "UPDATE cluster_members m
+             SET link_evidence = (SELECT coalesce(jsonb_object_agg(k, 'true'::jsonb), '{}'::jsonb)
+                                  FROM jsonb_object_keys(m.link_evidence) k)
+             FROM external_accounts e
+             WHERE e.id = m.account_id AND e.handle LIKE $1 || '%'",
+        )
+        .bind(PSEUDONYM_PREFIX)
+        .execute(&mut *tx)
+        .await?;
+    }
+    tx.commit().await?;
+    Ok((reports, accounts))
 }
 
 /// Delivered alerts are only bookkeeping once the receiver has them.
@@ -73,6 +125,13 @@ pub fn spawn(pool: PgPool) {
                 }
                 Ok(_) => {}
                 Err(e) => tracing::error!(error = ?e, "retention purge failed"),
+            }
+            match pseudonymize_expired(&pool).await {
+                Ok((r, a)) if r + a > 0 => {
+                    tracing::info!(reports = r, accounts = a, "pseudonymized expired reports")
+                }
+                Ok(_) => {}
+                Err(e) => tracing::error!(error = ?e, "pseudonymization failed"),
             }
             match purge_finished_alerts(&pool).await {
                 Ok(n) if n > 0 => tracing::info!(alerts = n, "purged finished alert deliveries"),
