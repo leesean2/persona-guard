@@ -5,7 +5,7 @@
 Report a suspicious LinkedIn contact (fake recruiter, "coding test" malware lure, …) to persona-guard **with one click**. It uses the server's existing `POST /api/v1/reports`, so no server change is needed.
 
 ## What it does and does not do
-- **By default it does not read the page.** You type or paste the contact's account and messages. **Load from this page** is an option you turn on once, after a notice (the website's terms may restrict it; responsibility lies with you and your organization). Even then it reads the screen once, only when you press the button (profile URL, name, headline, text you selected). No always-on script, no background collection, no extra requests to LinkedIn (`activeTab` permission).
+- **By default it does not read the page.** You type or paste the contact's account and messages. **Load selected text** is an option you turn on once, after a notice (the website's terms may restrict it; responsibility lies with you and your organization). Even then it reads only when you press the button, and only the page address and the text you selected yourself (no names or titles are scraped from the page). No always-on script, no background collection, no extra requests to LinkedIn (`activeTab` permission).
 - **Nothing leaves the browser until you press "Report".** Every field can be edited or cleared first.
 - It does not scrape whole conversations. Only the part you select goes into "messages received".
 - Right after filing it shows the server's automatic assessment (risk level, reasons, recommended actions). Analysts make the final call.

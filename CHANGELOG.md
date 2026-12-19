@@ -26,6 +26,7 @@ All notable changes. Versions follow [Semantic Versioning](https://semver.org/);
 - A score of `-0` no longer appears in assessments.
 
 ### Changed
+- Extension screen reading now returns only the page address and the text the person selected; it no longer scrapes names or titles from the page layout (it stopped working on current LinkedIn pages, and the narrower read lowers terms-of-service risk). Button renamed "선택한 글 불러오기" / "Load selected text". 화면 읽기는 주소와 직접 선택한 글만.
 - **Removed** the optional LinkedIn profile enrichment (Monid, `LINKEDIN_ENRICH*`) after legal review; the `profile_enrichments` table is dropped (migration 0015). The variables are now ignored. 외부 프로필 API 보강 기능을 법률 검토에 따라 제거(환경 변수는 무시됨).
 - After `RETENTION_DAYS` the reporter's write-up, quoting rule explanations, and the reported handle and profile URL are pseudonymized (migration 0016); rule codes, scores and verdicts stay. 보존 기간 뒤 가명화.
 - Extension: the report form no longer reads the page by default. "Load from this page" is an option the person turns on after a notice about the website's terms, and it reads only when the button is pressed. 확장: 화면 읽기는 기본 꺼짐, 사용자가 안내문을 보고 켜는 선택 기능.
