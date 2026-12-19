@@ -136,6 +136,7 @@ Tokens are verified by their `alg`: HS256 with `JWT_SECRET` (`{"sub": <uuid>, "r
 | GET | `/reports`, `/reports/:id` | owner / ANALYST+ | Report, conversation, latest assessment (analysts also see enrichment) |
 | POST | `/reports/:id/messages`, `/reports/:id/reassess` | owner / ANALYST+ | Add conversation messages; re-evaluate with current rules/IOCs |
 | POST | `/assessments/preview` | ANALYST+ | Dry-run the rule engine without storing |
+| POST | `/precheck` | MEMBER+ | Quick check of one profile/conversation the member entered: stateless, nothing stored, labels only (no evidence), advice never blocks |
 | GET, PATCH | `/cases`, `/cases/:id` | ANALYST+ | Queue, timeline, status/assignee, reopen with a reason |
 | POST | `/cases/:id/verdict`, `/cases/:id/comments` | ANALYST | Vote (with per-signal feedback), comment |
 | GET, PUT, POST | `/rules`, `/rules/:code`, `/rules/simulate` | ANALYST+ / ADMIN | Inspect and tune rules; replay a change on past reports |

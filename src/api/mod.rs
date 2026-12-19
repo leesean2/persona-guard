@@ -70,6 +70,7 @@ pub fn router(state: AppState) -> Router {
         .route("/reports/{id}/messages", post(reports::add_message))
         .route("/reports/{id}/reassess", post(reports::reassess))
         .route("/assessments/preview", post(reports::preview))
+        .route("/precheck", post(reports::precheck))
         .route("/cases", get(cases::list))
         .route("/cases/review-sample", post(cases::review_sample))
         .route("/cases/{id}", get(cases::get_one).patch(cases::patch))

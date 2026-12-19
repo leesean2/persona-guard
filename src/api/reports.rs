@@ -340,6 +340,52 @@ pub async fn preview(
     Ok(Json(AssessmentOut::from_eval(None, &eval)))
 }
 
+/// `POST /precheck` — a member asks about one profile or conversation they pasted themselves.
+/// Same rules as the preview, but stateless and member-safe: nothing is stored (no report, no
+/// audit row, no job), no cross-report lookup (shared image hashes) is made, and each signal is
+/// only its rule code with the fixed label, never explanation or evidence (see `AssessmentView`).
+/// The answer is advice only: it never blocks anything.
+pub async fn precheck(
+    State(st): State<AppState>,
+    Auth(_claims): Auth,
+    ApiJson(mut body): ApiJson<CreateReport>,
+) -> Result<Json<Value>, AppError> {
+    body.normalize()?;
+    let handle = normalize_handle(&body.handle);
+    let urls = body.all_urls();
+    let rules = db::load_rules(&st.pool).await?;
+    let iocs = db::load_iocs(&st.pool).await?;
+    let engine = Engine::new(&db::rule_configs(&rules));
+    let domain_checks = domaincheck::checks_for(
+        &st.pool,
+        st.domain_checker.as_deref(),
+        &replay::domain_names(&body.snapshot, &urls),
+    )
+    .await?;
+    let eval = run_engine(&engine, &body, &handle, &urls, &iocs, false, &domain_checks);
+    let out = AssessmentOut::from_eval(None, &eval);
+    let signals: Vec<Value> = out
+        .signals
+        .iter()
+        .map(|s| {
+            json!({
+                "rule": s.rule,
+                "category": s.category,
+                "contribution": s.contribution,
+                "label": crate::notify::rule_label(&s.rule),
+            })
+        })
+        .collect();
+    Ok(Json(json!({
+        "stored": false,
+        "score": out.score,
+        "level": out.level,
+        "engine_version": out.engine_version,
+        "signals": signals,
+        "recommended_actions": out.recommended_actions,
+    })))
+}
+
 /// Stores one message of a report's conversation (the caller has checked the owner and the cap).
 /// Returns the message id and the urls found in it.
 async fn insert_message(

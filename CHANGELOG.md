@@ -6,6 +6,7 @@ All notable changes. Versions follow [Semantic Versioning](https://semver.org/);
 ## Unreleased
 
 ### Added
+- Quick check (`POST /precheck`, popup "빠른 확인"): a member checks one profile or conversation they typed or pasted, before reporting. Stateless, nothing stored, advice only. It reads nothing from LinkedIn on its own and does not use Monid. 사전 확인(빠른 확인): 직접 입력·붙여넣은 한 건을 저장 없이 점검.
 - Report-driven review service: 25 explainable rules, evaluation queue, analyst quorum voting, alert webhook and final-verdict alerts, audit log, labeled-data export. 신고 기반 검토 서비스.
 - Optional LinkedIn profile enrichment of the reported profile URL (`LINKEDIN_ENRICH`, off by default).
 - Browser extension (Manifest V3) with a report button and company SSO (OIDC + PKCE), enterprise policy kit.
