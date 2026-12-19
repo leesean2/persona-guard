@@ -7,6 +7,7 @@ All notable changes. Versions follow [Semantic Versioning](https://semver.org/);
 
 ### Added
 - Extension quick check (0.3.0, popup "빠른 확인"; needs Chrome/Edge 116+): a side panel that scores pasted messages and profile text on the device with the server's rule code built as WebAssembly (`engine-wasm/`, `scripts/build-engine-wasm.sh`); no server, no report, nothing sent or stored. Optional: the person's own threat-indicator list (kept on the device) and a registration-date lookup that sends only domain names to the registries. Steps are worded for one person. 확장 빠른 확인: 붙여 넣은 내용을 서버 없이 기기 안에서 평가.
+- Extension "Load from this page" now takes only the tab's address (the profile link) and the text the person selected; it no longer reads the name or headline from LinkedIn's page (the markup changed and broke it, and parsing it is what the site's terms restrict). 화면 읽기는 탭 주소와 선택한 글만 가져옴.
 - `POST /precheck` (server, members): stateless rule check of one pasted profile or conversation, labels only. No longer used by the popup, kept for integrations.
 
 - Report-driven review service: 25 explainable rules, evaluation queue, analyst quorum voting, alert webhook and final-verdict alerts, audit log, labeled-data export. 신고 기반 검토 서비스.

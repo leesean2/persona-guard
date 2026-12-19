@@ -122,13 +122,11 @@
 
   // What the page reader returns (see `readLinkedInPage` in popup.js), made ready for the form.
   function prefill(page) {
-    const p = (page && (linkedinProfile(page.profileHref) || linkedinProfile(page.url))) || null;
+    const p = (page && linkedinProfile(page.url)) || null;
     return {
       onLinkedIn: !!(page && page.onLinkedIn),
       handle: p ? p.slug : "",
       profileUrl: p ? p.url : "",
-      name: (page && page.name) || "",
-      headline: (page && page.headline) || "",
       selection: (page && page.selection) || "",
     };
   }

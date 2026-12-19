@@ -64,39 +64,30 @@ test("server errors are explained in Korean", () => {
 });
 
 // ---- page reader, with a fake page ---------------------------------------------------------
-const fakeDoc = ({ h1, headline, link, selection } = {}) => {
-  const node = (t, extra = {}) => ({ textContent: t, ...extra });
-  const main = {
-    querySelector(sel) {
-      if (sel === "h1") return h1 ? node(h1) : null;
-      if (sel.startsWith("div.text-body-medium")) return headline ? node(headline) : null;
-      if (sel.startsWith("a[href")) return link ? node(link.text, { href: link.href }) : null;
-      return null;
-    },
-  };
-  return { querySelector: (s) => (s === "main" ? main : null), getSelection: () => selection || "" };
-};
+// The fake page has elements the old reader parsed; the reader must not touch them.
+const fakeDoc = ({ selection } = {}) => ({
+  querySelector() { throw new Error("the reader must not read page elements"); },
+  querySelectorAll() { throw new Error("the reader must not read page elements"); },
+  getSelection: () => selection || "",
+});
 const loc = (href) => { const u = new URL(href); return { href, hostname: u.hostname, pathname: u.pathname }; };
 
-test("page reader: profile page", () => {
-  const r = readLinkedInPage(fakeDoc({ h1: "  Jane   Doe ", headline: "Senior Recruiter at Acme", selection: "hello" }),
-    loc("https://www.linkedin.com/in/jane-doe/"));
-  assert.deepEqual(r, { onLinkedIn: true, url: "https://www.linkedin.com/in/jane-doe/", profileHref: "", name: "Jane Doe", headline: "Senior Recruiter at Acme", selection: "hello" });
+test("page reader: profile page gives the address and the selection only", () => {
+  const r = readLinkedInPage(fakeDoc({ selection: "hello" }), loc("https://www.linkedin.com/in/jane-doe/"));
+  assert.deepEqual(r, { onLinkedIn: true, url: "https://www.linkedin.com/in/jane-doe/", selection: "hello" });
   const form = L.prefill(r);
   assert.equal(form.handle, "jane-doe");
   assert.equal(form.profileUrl, "https://www.linkedin.com/in/jane-doe/");
 });
 
-test("page reader: conversation takes the other person's link from the thread header", () => {
-  const r = readLinkedInPage(fakeDoc({ link: { text: "Jane Doe", href: "https://www.linkedin.com/in/jane-doe/" }, selection: "Jane Doe\n10:01\nhi" }),
-    loc("https://www.linkedin.com/messaging/thread/2-abc/"));
-  assert.equal(r.profileHref, "https://www.linkedin.com/in/jane-doe/");
-  assert.equal(L.prefill(r).handle, "jane-doe");
+test("page reader: a conversation gives the selected text, no account", () => {
+  const r = readLinkedInPage(fakeDoc({ selection: "Jane Doe\n10:01\nhi" }), loc("https://www.linkedin.com/messaging/thread/2-abc/"));
+  assert.equal(L.prefill(r).handle, "");
   assert.equal(L.prefill(r).selection, "Jane Doe\n10:01\nhi");
 });
 
 test("page reader: other sites are not read", () => {
-  const r = readLinkedInPage(fakeDoc({ h1: "secret" }), loc("https://bank.example.com/in/jane"));
+  const r = readLinkedInPage(fakeDoc({ selection: "secret" }), loc("https://bank.example.com/in/jane"));
   assert.deepEqual(r, { onLinkedIn: false, url: "https://bank.example.com/in/jane" });
   assert.equal(L.prefill(r).handle, "");
   assert.equal(L.prefill(null).onLinkedIn, false);
