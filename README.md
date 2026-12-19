@@ -150,10 +150,11 @@ Tokens are verified by their `alg`: HS256 with `JWT_SECRET` (`{"sub": <uuid>, "r
 `extension/` — Chrome / Edge, Manifest V3, plain JavaScript without dependencies.
 - Pre-fills the report from the profile or conversation you are looking at, **only when you click the icon** (`activeTab`), and sends nothing until you press **Report**.
 - Shows the automatic assessment (risk level, plain reasons, recommended actions) right after filing.
+- **Offline check (no server, no report)**: the popup's **Offline check** opens a side panel where the user pastes what the contact sent and what the profile says, and sees the risk level, the reasons and what to do next in about a second. The server's own rule code runs in the extension as WebAssembly (`engine-wasm/`), so nothing leaves the device, nothing is stored and the LinkedIn page is not read. From HIGH up it tells the user to stop until the contact is verified through official channels. Offline it has no IOC list and no domain lookups.
 - Signs in with company SSO (authorization code + PKCE through `chrome.identity`) or a pasted token; the token lives in browser memory only.
 - IT can push the server address and IdP settings and force-install it through browser policy (`storage.managed`).
 
-Install for development: open `chrome://extensions`, enable Developer mode, **Load unpacked**, pick `extension/`. Rollout guide: [`docs/extension-deployment.en.md`](docs/extension-deployment.en.md). Notes: [`extension/README.en.md`](extension/README.en.md).
+Install for development: run `bash scripts/build-engine-wasm.sh`, open `chrome://extensions`, enable Developer mode, **Load unpacked**, pick `extension/`. Rollout guide: [`docs/extension-deployment.en.md`](docs/extension-deployment.en.md). Notes: [`extension/README.en.md`](extension/README.en.md).
 
 ## Optional LinkedIn profile enrichment
 Off by default. With `LINKEDIN_ENRICH=true` and an API key, the evaluation worker looks up the *reported* profile URL once through a third-party profile API (default: Monid's free `sft` provider), stores the answer with the report's retention period, and fills only the snapshot fields the reporter left empty (title, company, location, bio, followers); the reporter's input always wins. Only the canonical profile URL is sent, there is no search, lookups never block scoring, and a daily limit (`LINKEDIN_ENRICH_DAILY_LIMIT`, default 30) applies. The data comes from the provider's own sources rather than LinkedIn's official API, so review privacy and platform terms before enabling it.
@@ -189,7 +190,7 @@ tests/            smoke, corpus, PostgreSQL integration   docs/             anal
 ./scripts/dev.sh check        # fmt + clippy + tests + PostgreSQL integration, in Docker (same as CI)
 cargo test                    # unit, HTTP smoke, corpus tests (no database or network)
 DATABASE_URL=postgres://user:pass@localhost:5432/postgres cargo test --features db-tests
-node --test extension/test/lib.test.js extension/test/sso.test.js   # extension (Node 20+)
+bash scripts/build-engine-wasm.sh && node --test extension/test/lib.test.js extension/test/sso.test.js extension/test/engine.test.js   # extension (Node 20+)
 ./scripts/onprem-test.sh      # closed-network simulation with Mattermost, RDAP and alert relays
 ```
 

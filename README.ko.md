@@ -233,6 +233,7 @@ cargo run --release
 ## LinkedIn 신고 버튼 확장 (`extension/`)
 LinkedIn에서 받은 의심스러운 접촉(가짜 리크루터, 코딩 과제로 위장한 악성코드 등)을 **한 번의 클릭으로 신고**하는 Chrome/Edge 확장입니다. 서버의 기존 `POST /api/v1/reports`를 그대로 쓰므로 서버 쪽 변경이 없고, 확장 권한으로 접속하므로 서버 CORS 설정도 필요 없습니다.
 - **자동 감시가 아니라 사용자가 누를 때만 동작합니다.** 아이콘을 누르면(`activeTab`) 그 순간의 LinkedIn 화면에서 프로필 주소·이름·소개 문구와, 사용자가 드래그해 둔 대화만 읽어 신고 양식에 채웁니다. 상시 실행되는 스크립트나 백그라운드 수집은 없고, **"신고하기"를 눌러야** 서버로 전송합니다.
+- **오프라인 확인(서버·신고 없이)**: 팝업 위쪽의 **오프라인 확인** 버튼으로 사이드 패널을 열고, 상대가 보낸 메시지와 프로필 내용을 붙여 넣으면 약 1초 안에 위험도·이유·권장 조치를 보여 줍니다. 서버의 규칙 코드를 WebAssembly(`engine-wasm/`)로 확장 안에서 그대로 돌리므로 내용이 기기 밖으로 나가지 않고 저장되지 않으며, LinkedIn 화면도 읽지 않습니다. 위험도가 높음 이상이면 공식 채널로 신원을 확인하기 전까지 멈추라고 안내합니다. 오프라인이라 위협 지표(IOC)·도메인 조회 규칙은 빠집니다.
 - **접수 직후 결과**: `?wait_ms=8000`으로 자동 평가의 위험도·이유·권장 조치(신고자용 화면, 점수 제외)를 바로 보여 줍니다. 최종 판단은 분석가가 합니다.
 - **로그인**: 회사 SSO(OIDC 인가 코드 + PKCE, `chrome.identity`)로 받은 ID 토큰을 Bearer로 보냅니다(서버 `OIDC_ISSUER`/`OIDC_AUDIENCE` 설정과 그대로 맞물림). SSO가 없는 환경에서는 서버 주소와 토큰을 직접 입력합니다. 토큰은 브라우저 메모리(`storage.session`)에만 두고 브라우저를 닫으면 사라집니다. 서버 주소는 https만 허용합니다(이 컴퓨터의 localhost는 http 가능).
 - **사내 배포**: 관리 정책(`storage.managed`)으로 서버 주소·IdP 정보를 미리 넣고 강제 설치할 수 있어 직원은 "SSO로 로그인" 버튼만 누르면 됩니다. `bash scripts/pack-extension.sh`가 스토어에 올릴 zip을 만들고, 절차는 [`docs/extension-deployment.md`](docs/extension-deployment.md)에 있습니다.
@@ -352,6 +353,6 @@ cargo test                 # 단위 테스트 + HTTP 스모크 + 말뭉치·무�
 DATABASE_URL=postgres://user:pass@localhost:5432/postgres cargo test --features db-tests
 PG_TEST_SEED=12345 cargo test   # 무작위 테스트를 같은 입력으로 재현 (실패 메시지에 시드가 출력됨)
                            # PostgreSQL 통합 테스트 (db_integration · alert_delivery · oidc_flow)
-node --test extension/test/lib.test.js extension/test/sso.test.js   # 브라우저 확장 단위 테스트 (Node 20+, 의존성 없음)
+bash scripts/build-engine-wasm.sh && node --test extension/test/lib.test.js extension/test/sso.test.js extension/test/engine.test.js   # 브라우저 확장 단위 테스트 (Node 20+, 의존성 없음)
 ```
 CI(`.github/workflows/ci.yml`)는 포맷·clippy·`cargo test --features db-tests`·확장 테스트·Docker 빌드를 실행하고, 의존성 감사(`cargo audit`)는 별도 워크플로(`audit.yml`)가 맡습니다.

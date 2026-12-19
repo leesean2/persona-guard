@@ -46,3 +46,6 @@ summary { cursor: pointer; color: var(--fg2); }
 details.only > summary { display: none; }
 details.only { padding: 0; border: 0; }
 .tools { display: flex; align-items: center; gap: 2px; }
+body.panel { width: auto; min-width: 300px; }
+.stop { padding: 8px 10px; border-radius: 8px; border: 1px solid var(--err); color: var(--err); font-weight: 500; }
+#level[data-level=HIGH], #level[data-level=CRITICAL] { color: var(--err); }

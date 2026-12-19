@@ -11,7 +11,15 @@ LinkedIn에서 받은 의심스러운 접촉(가짜 리크루터, 코딩 과제 
 - 접수 직후 서버의 자동 평가(위험도·이유·권장 조치)를 보여 줍니다. 최종 판단은 분석가가 합니다.
 - 로그인은 **회사 SSO(OIDC 인가 코드 + PKCE)** 또는 토큰 직접 입력입니다. 받은 ID 토큰/토큰은 `chrome.storage.session`(브라우저 메모리)에만 있고 브라우저를 닫으면 사라집니다. 서버 주소만 기억합니다.
 
+## 오프라인 확인 (서버·신고 없이)
+서버 연결 전에도 쓸 수 있습니다. 팝업 위쪽의 **오프라인 확인**을 누르면 사이드 패널이 열립니다. 상대가 보낸 메시지(한 줄에 하나, 내가 보낸 것은 `나:`)와 프로필의 직함·회사를 **붙여 넣고**, 요청받은 것을 체크한 뒤 **위험도 보기**를 누릅니다.
+- 서버의 규칙 코드(`src/detection`)를 WebAssembly로 빌드한 `engine.wasm`이 이 기기 안에서 평가합니다. 붙여 넣은 내용은 **전송·저장하지 않으며**, 이 모드는 LinkedIn 화면을 읽지 않습니다(사이드 패널은 페이지를 바꾸지 않습니다).
+- 위험도가 높음 이상이면 "공식 채널로 신원을 확인하기 전에는 파일·링크·회의 초대를 받지 말라"는 안내를 띄웁니다.
+- 참고용입니다. 정상적인 채용 담당자도 걸릴 수 있고, 낮음이 안전하다는 뜻은 아닙니다. 오프라인이라 위협 지표(IOC)·도메인 등록일 조회·"다른 신고에서 본 이미지/템플릿" 규칙은 동작하지 않습니다.
+- Chrome·Edge 116 이상이 필요합니다(사이드 패널).
+
 ## 설치 (개발자 모드)
+0. 저장소에서 `bash scripts/build-engine-wasm.sh`로 `extension/engine.wasm`을 만듭니다(Rust와 `rustup target add wasm32-unknown-unknown` 필요). 릴리스 zip에는 이미 들어 있습니다.
 1. `chrome://extensions`(Edge는 `edge://extensions`)를 열고 **개발자 모드**를 켭니다.
 2. **압축해제된 확장 프로그램을 로드합니다** → 이 `extension/` 폴더를 선택합니다.
 3. 도구 모음의 퍼즐 아이콘에서 **persona-guard 신고**를 고정합니다.
@@ -33,6 +41,6 @@ LinkedIn에서 받은 의심스러운 접촉(가짜 리크루터, 코딩 과제 
 
 ## 개발
 ```bash
-node --test extension/test/lib.test.js extension/test/sso.test.js   # 순수 로직·페이지 리더·SSO 단위 테스트 (의존성 없음)
+bash scripts/build-engine-wasm.sh && node --test extension/test/lib.test.js extension/test/sso.test.js extension/test/engine.test.js   # 순수 로직·페이지 리더·SSO·오프라인 확인 규칙 엔진(WASM) 테스트
 ```
-`lib.js`(순수 함수), `sso.js`(OIDC+PKCE), `page-reader.js`(탭에 주입되는 읽기 함수), `popup.*`(화면), `managed_schema.json`(정책으로 받는 설정)으로 나뉩니다.
+`lib.js`(순수 함수), `sso.js`(OIDC+PKCE), `page-reader.js`(탭에 주입되는 읽기 함수), `popup.*`(신고 화면), `check.*`·`engine.js`(오프라인 확인과 WASM 엔진 로더), `managed_schema.json`(정책으로 받는 설정)으로 나뉩니다.

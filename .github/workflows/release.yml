@@ -114,6 +114,10 @@ jobs:
             $(printf "${IMAGE}@sha256:%s " *)
       - name: Show the result
         run: docker buildx imagetools inspect "${IMAGE}:${{ steps.meta.outputs.version }}"
+      # The extension carries the offline check's rule engine, built from this tag's rule code.
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
       - name: Pack the browser extension
         run: bash scripts/pack-extension.sh
       - name: GitHub Release

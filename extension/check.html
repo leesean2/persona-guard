@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="color-scheme" content="dark light">
+<title data-i18n="qc_title">persona-guard 오프라인 확인</title>
+<link rel="stylesheet" href="popup.css">
+</head>
+<body class="panel">
+<header class="bar">
+  <span class="brand">persona-guard<span class="muted" data-i18n="qc_suffix"> 오프라인 확인</span></span>
+  <span class="tools"><button id="lang" type="button" class="quiet"></button></span>
+</header>
+<p id="msg" class="msg" hidden role="status"></p>
+
+<form id="check" novalidate>
+  <p class="hint" data-i18n="qc_intro">상대가 보낸 메시지와 프로필 내용을 붙여 넣으면 이 기기 안에서 바로 위험도를 봅니다. 신고하지 않아도 됩니다.</p>
+  <label><span data-i18n="messages">받은 메시지</span>
+    <textarea id="messages" rows="7" data-i18n-placeholder="messages_ph" placeholder="받은 순서대로 한 줄에 하나씩. 내가 보낸 메시지는 앞에 '나:'를 붙이세요."></textarea></label>
+  <p class="muted small" id="msg-count"></p>
+  <label><span data-i18n="claimed_title">프로필에 적힌 직함·소개</span>
+    <input id="claimed_title" maxlength="300"></label>
+  <label><span data-i18n="qc_company">프로필에 적힌 회사</span>
+    <input id="claimed_company" maxlength="300"></label>
+  <fieldset>
+    <legend data-i18n="asked">무엇을 요청했나요</legend>
+    <div id="types" class="checks"></div>
+    <label class="check"><input id="attachments" type="checkbox"> <span data-i18n="attachments">파일을 받았어요</span></label>
+  </fieldset>
+  <label><span data-i18n="channel">대화를 옮겨 간 곳</span>
+    <select id="channel">
+      <option value="LINKEDIN" data-i18n="ch_LINKEDIN">옮기지 않음 (LinkedIn)</option>
+      <option value="TELEGRAM" data-i18n="ch_TELEGRAM">텔레그램</option>
+      <option value="KAKAO" data-i18n="ch_KAKAO">카카오톡</option>
+      <option value="DISCORD" data-i18n="ch_DISCORD">디스코드</option>
+      <option value="EMAIL" data-i18n="ch_EMAIL">이메일</option>
+      <option value="OTHER" data-i18n="ch_OTHER">기타</option>
+    </select></label>
+  <div class="actions">
+    <button type="submit" class="primary" id="run" data-i18n="qc_run">위험도 보기</button>
+    <button type="reset" class="quiet" data-i18n="clear">지우기</button>
+  </div>
+  <p class="muted small" data-i18n="qc_privacy">붙여 넣은 내용은 이 기기 안에서만 평가합니다. 서버나 외부로 보내지 않고 저장하지도 않으며, LinkedIn 화면을 읽지 않습니다.</p>
+</form>
+
+<section id="result" hidden aria-live="polite">
+  <p><span data-i18n="qc_level">위험도</span> <strong id="level"></strong> <span class="muted" id="score"></span></p>
+  <p id="stop" class="stop" hidden data-i18n="qc_stop">멈추세요. 회사 공식 채널(대표 번호, 공식 홈페이지의 채용 메일)로 신원을 확인하기 전에는 파일·링크·회의 초대를 받거나 열지 말고, 다른 메신저로 옮기지 마세요.</p>
+  <ul id="signals"></ul>
+  <ul id="actions" class="steps"></ul>
+  <p class="muted small" data-i18n="qc_ref">자동 평가는 참고용입니다. 정상적인 채용 담당자도 걸릴 수 있고, 위험도가 낮아도 안전하다는 뜻은 아닙니다. 위협 지표·도메인 조회는 오프라인이라 빠져 있습니다.</p>
+</section>
+
+<script src="i18n.js"></script>
+<script src="lib.js"></script>
+<script src="engine.js"></script>
+<script src="check.js"></script>
+</body>
+</html>

@@ -75,6 +75,16 @@
       dont_open: "받은 링크나 파일은 열지 말고, 상대에게 개인 정보나 회사 자료를 보내지 마세요.",
       again: "다른 건 신고하기",
       switch_to: "English",
+      // check.html / check.js (offline check, side panel) and the popup's button to it
+      qc_open: "오프라인 확인", qc_title: "persona-guard 오프라인 확인", qc_suffix: " 오프라인 확인",
+      qc_intro: "상대가 보낸 메시지와 프로필 내용을 붙여 넣으면 이 기기 안에서 바로 위험도를 봅니다. 신고하지 않아도 됩니다.",
+      qc_company: "프로필에 적힌 회사", qc_run: "위험도 보기", qc_level: "위험도",
+      qc_privacy: "붙여 넣은 내용은 이 기기 안에서만 평가합니다. 서버나 외부로 보내지 않고 저장하지도 않으며, LinkedIn 화면을 읽지 않습니다.",
+      qc_stop: "멈추세요. 회사 공식 채널(대표 번호, 공식 홈페이지의 채용 메일)로 신원을 확인하기 전에는 파일·링크·회의 초대를 받거나 열지 말고, 다른 메신저로 옮기지 마세요.",
+      qc_ref: "자동 평가는 참고용입니다. 정상적인 채용 담당자도 걸릴 수 있고, 위험도가 낮아도 안전하다는 뜻은 아닙니다. 위협 지표·도메인 조회는 오프라인이라 빠져 있습니다.",
+      qc_empty: "받은 메시지나 프로필 내용을 하나 이상 넣어 주세요.",
+      qc_failed: "평가하지 못했습니다: {0}",
+      qc_no_panel: "이 브라우저는 사이드 패널을 열 수 없습니다(Chrome·Edge 116 이상 필요).",
     },
     en: {
       too_long: "The conversation is too long. One report can carry about 2 MB. Keep only the important parts.",
@@ -143,6 +153,15 @@
       dont_open: "Do not open links or files you received, and do not send personal or company information to them.",
       again: "Report another",
       switch_to: "한국어",
+      qc_open: "Offline check", qc_title: "persona-guard offline check", qc_suffix: " offline check",
+      qc_intro: "Paste what the contact sent and what their profile says to see the risk right away, on this device. No report is filed.",
+      qc_company: "Company on the profile", qc_run: "Check risk", qc_level: "Risk",
+      qc_privacy: "What you paste is scored on this device only. It is not sent to any server or stored, and the LinkedIn page is not read.",
+      qc_stop: "Stop. Until you have confirmed who this is through the company's official channels (main phone number, the hiring address on its official website), do not accept or open files, links or meeting invites, and do not move to another messenger.",
+      qc_ref: "The automatic score is for reference only. Genuine recruiters can trigger it, and a low score does not mean safe. Threat-intelligence and domain lookups are not available offline.",
+      qc_empty: "Paste at least one message or something from the profile.",
+      qc_failed: "Could not score it: {0}",
+      qc_no_panel: "This browser cannot open the side panel (Chrome or Edge 116 or later needed).",
     },
   };
   let cur = "ko";

@@ -14,8 +14,10 @@ __pycache__/
 *.patch
 *.bundle
 
-# built by scripts/pack-extension.sh
+# built by scripts/pack-extension.sh and scripts/build-engine-wasm.sh
 /dist/
+/extension/engine.wasm
+/engine-wasm/target/
 
 # browser tests
 /tests/ui/node_modules/

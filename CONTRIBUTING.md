@@ -7,7 +7,7 @@ Thanks for helping. Issues and pull requests are welcome. 이슈와 PR을 환영
    ```bash
    ./scripts/dev.sh check                                              # fmt + clippy + tests + PostgreSQL integration (Docker)
    cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test
-   node --test extension/test/lib.test.js extension/test/sso.test.js   # extension
+   bash scripts/build-engine-wasm.sh && node --test extension/test/lib.test.js extension/test/sso.test.js extension/test/engine.test.js   # extension
    (cd tests/ui && npm ci && npx playwright install chromium && DATABASE_URL=postgres://… node --test)   # screens in a real browser; needs `cargo build` first and an empty database
    ```
 3. Add tests for new rules or behavior. A new detection rule needs a stable code, a weight, a human-readable reason and corpus cases. 새 탐지 규칙에는 고정 코드·가중치·읽을 수 있는 근거·코퍼스 사례가 필요합니다.

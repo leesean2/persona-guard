@@ -11,7 +11,15 @@ Report a suspicious LinkedIn contact (fake recruiter, "coding test" malware lure
 - Right after filing it shows the server's automatic assessment (risk level, reasons, recommended actions). Analysts make the final call.
 - Sign-in is **company SSO (OIDC authorization code + PKCE)** or a pasted token. Tokens live in `chrome.storage.session` (browser memory) and disappear when the browser closes. Only the server address is remembered.
 
+## Offline check (no server, no report)
+Works before connecting to any server. **Offline check** at the top of the popup opens a side panel. **Paste** what the contact sent (one message per line, yours start with `me:`) and the profile's title and company, tick what they asked for, and press **Check risk**.
+- `engine.wasm`, the server's rule code (`src/detection`) built for WebAssembly, scores it on this device. What you paste is **not sent or stored**, and this mode does not read the LinkedIn page (the side panel does not change the page).
+- From HIGH up it tells you not to accept files, links or meeting invites until the contact is verified through official channels.
+- For reference only: genuine recruiters can trigger it, and LOW does not mean safe. Offline, the IOC list, domain-age lookups and the "seen on another report" rules do not run.
+- Needs Chrome or Edge 116 or later (side panel).
+
 ## Install (developer mode)
+0. Build `extension/engine.wasm` from the repository with `bash scripts/build-engine-wasm.sh` (needs Rust and `rustup target add wasm32-unknown-unknown`). The release zip already contains it.
 1. Open `chrome://extensions` (`edge://extensions` on Edge) and turn on **Developer mode**.
 2. **Load unpacked** and pick this `extension/` folder.
 3. Pin **persona-guard report** from the puzzle-piece menu.
@@ -33,6 +41,6 @@ Only `https://` is accepted because the token goes with every request. `http://l
 
 ## Development
 ```bash
-node --test extension/test/lib.test.js extension/test/sso.test.js   # pure logic, page reader and SSO tests (no dependencies)
+bash scripts/build-engine-wasm.sh && node --test extension/test/lib.test.js extension/test/sso.test.js extension/test/engine.test.js   # pure logic, page reader, SSO and rule engine (WASM) tests
 ```
 Files: `lib.js` (pure functions), `sso.js` (OIDC + PKCE), `page-reader.js` (function injected into the tab), `popup.*` (UI), `managed_schema.json` (settings delivered by policy).

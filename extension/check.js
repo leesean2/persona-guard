@@ -1,0 +1,83 @@
+"use strict";
+// Offline check (side panel): scores pasted text on this device with the bundled rule engine.
+// No network, no storage of what was typed, no reading of the LinkedIn page. DOM is built with
+// textContent only (the pasted text is the attacker's).
+(function () {
+  const L = window.PGLib, I = window.PGI18N, t = I.t;
+  const $ = (id) => document.getElementById(id);
+  let engine = null, last = null;
+
+  function el(tag, props, ...kids) {
+    const n = document.createElement(tag);
+    if (props) for (const [k, v] of Object.entries(props)) { if (k === "text") n.textContent = v; else n.setAttribute(k, v); }
+    for (const k of kids) if (k != null) n.append(k);
+    return n;
+  }
+  function say(text) { const m = $("msg"); m.textContent = text; m.className = "msg err"; m.hidden = false; }
+  function fillTypes() {
+    const keep = new Set([...$("types").querySelectorAll("input:checked")].map((c) => c.value));
+    $("types").textContent = "";
+    for (const [v, label] of L.requestTypes()) {
+      const box = el("input", { type: "checkbox", value: v }); box.checked = keep.has(v);
+      $("types").append(el("label", { class: "check" }, box, " " + label));
+    }
+  }
+  function countMessages() { $("msg-count").textContent = t("msg_count", L.parseMessages($("messages").value).length, L.MAX_MESSAGES); }
+
+  async function run(ev) {
+    ev.preventDefault();
+    $("msg").hidden = true;
+    let body;
+    try {
+      body = L.buildCheck({
+        messages: $("messages").value, claimedTitle: $("claimed_title").value, claimedCompany: $("claimed_company").value,
+        requestTypes: [...$("types").querySelectorAll("input:checked")].map((c) => c.value),
+        attachments: $("attachments").checked, channel: $("channel").value,
+      });
+    } catch (e) { say(e.message); return; }
+    try {
+      if (!engine) engine = await PGEngine.create(await (await fetch(chrome.runtime.getURL("engine.wasm"))).arrayBuffer());
+      last = { body, a: engine.evaluate(body, I.lang()) };
+    } catch (e) { say(t("qc_failed", e.message)); return; }
+    render(last.a);
+  }
+  function render(a) {
+    $("level").dataset.level = a.level; $("level").textContent = L.levelLabel(a.level);
+    $("score").textContent = "(" + Math.round(a.score) + "/100)";
+    $("stop").hidden = !L.mustStop(a.level);
+    const sig = $("signals"); sig.textContent = "";
+    for (const s of a.signals || []) sig.append(el("li", { text: s.explanation || s.rule }));
+    const act = $("actions"); act.textContent = "";
+    for (const x of a.recommended_actions || []) act.append(el("li", { text: String(x) }));
+    $("result").hidden = false;
+  }
+
+  async function pickLang() {
+    let managed = {}; try { managed = await chrome.storage.managed.get("language"); } catch (_) { /* no policy */ }
+    const saved = (await chrome.storage.local.get("lang")).lang;
+    I.setLang(I.norm(saved) || I.norm(managed.language) || I.norm(chrome.i18n.getUILanguage()) || "ko");
+  }
+  function applyLang() {
+    document.documentElement.lang = I.lang();
+    document.title = t("qc_title");
+    for (const n of document.querySelectorAll("[data-i18n]")) n.textContent = t(n.dataset.i18n);
+    for (const n of document.querySelectorAll("[data-i18n-placeholder]")) n.setAttribute("placeholder", t(n.dataset.i18nPlaceholder));
+    $("lang").textContent = t("switch_to");
+    fillTypes(); countMessages();
+    // Explanations come from the engine in one language: score again in the new one.
+    if (last && engine) render(last.a = engine.evaluate(last.body, I.lang()));
+  }
+  async function switchLang() {
+    I.setLang(I.lang() === "ko" ? "en" : "ko"); await chrome.storage.local.set({ lang: I.lang() }); applyLang();
+  }
+
+  async function init() {
+    await pickLang();
+    $("lang").addEventListener("click", switchLang);
+    $("check").addEventListener("submit", run);
+    $("check").addEventListener("input", countMessages);
+    $("check").addEventListener("reset", () => { setTimeout(countMessages, 0); $("result").hidden = true; last = null; });
+    applyLang();
+  }
+  init();
+})();

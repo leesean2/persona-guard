@@ -83,6 +83,17 @@
     return body;
   }
 
+  // The body the offline check scores on this device: a report body without who or what happened
+  // (nothing is filed). Throws when there is nothing to score.
+  function buildCheck(f) {
+    const has = String(f.messages || "").trim() || String(f.claimedTitle || "").trim() || String(f.claimedCompany || "").trim()
+      || (f.requestTypes || []).length || f.attachments || (f.channel && f.channel !== "LINKEDIN");
+    if (!has) throw new Error(t("qc_empty"));
+    return buildReport(Object.assign({}, f, { handle: "quick-check", summary: "quick check", profileUrl: "", actionTaken: "" }));
+  }
+  // From HIGH up the side panel tells the user to stop before trusting the contact.
+  const mustStop = (level) => level === "HIGH" || level === "CRITICAL";
+
   // Server messages (English) a reporter can act on, in the popup's language.
   function explain(status, body) {
     const m = (body && body.error && body.error.message) || "";
@@ -129,6 +140,6 @@
     };
   }
 
-  const api = { resolveConfig, linkedinProfile, serverOrigin, parseMessages, buildReport, explain, prefill, requestTypes, levelLabel, MAX_MESSAGES };
+  const api = { resolveConfig, linkedinProfile, serverOrigin, parseMessages, buildReport, buildCheck, mustStop, explain, prefill, requestTypes, levelLabel, MAX_MESSAGES };
   if (typeof module === "object" && module.exports) module.exports = api; else root.PGLib = api;
 })(typeof self !== "undefined" ? self : this);

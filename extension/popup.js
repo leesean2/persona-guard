@@ -62,14 +62,14 @@
   async function connect(ev) {
     ev.preventDefault();
     const origin = L.serverOrigin($("server").value);
-    const t = $("token").value.trim();
+    const tok = $("token").value.trim();
     if (!origin) { say(t("need_https"), "err"); return; }
-    if (!t) { say(t("need_token"), "err"); return; }
+    if (!tok) { say(t("need_token"), "err"); return; }
     $("connect").disabled = true;
     try {
       // Must be the first await: the permission prompt needs the click that submitted the form.
       if (!(await chrome.permissions.request({ origins: [origin + "/*"] }))) { say(t("no_permission"), "err"); return; }
-      await finish(origin, t, 0);
+      await finish(origin, tok, 0);
     } catch (e) { token = ""; say(e.message, "err"); } finally { $("connect").disabled = false; }
   }
 
@@ -94,8 +94,8 @@
     try { back = await chrome.identity.launchWebAuthFlow({ url, interactive }); } catch (_) { throw new Error(t("login_failed")); }
     if (!back) throw new Error(t("login_failed"));
     const code = S.parseRedirect(back, state);
-    const t = await S.exchange({ tokenEndpoint: eps.token, clientId: cfg.clientId, redirectUri, code, verifier, nonce });
-    await finish(origin, t.idToken, t.exp);
+    const got = await S.exchange({ tokenEndpoint: eps.token, clientId: cfg.clientId, redirectUri, code, verifier, nonce });
+    await finish(origin, got.idToken, got.exp);
   }
   async function ssoClick() {
     $("sso-btn").disabled = true;
@@ -237,7 +237,17 @@
     I.setLang(next); await chrome.storage.local.set({ lang: next }); applyLang();
   }
 
+  // The offline check needs no server: it opens beside the page and scores pasted text on this device.
+  let windowId = null;
+  function openQuick() {
+    // Called straight from the click (no await before it): the side panel needs the user gesture.
+    if (!chrome.sidePanel || windowId == null) { say(t("qc_no_panel"), "err"); return; }
+    chrome.sidePanel.open({ windowId }).then(() => window.close(), () => say(t("qc_no_panel"), "err"));
+  }
+
   async function init() {
+    try { windowId = (await chrome.windows.getCurrent()).id; } catch (_) { /* no side panel then */ }
+    $("quick").addEventListener("click", openQuick);
     await pickLang();
     $("lang").addEventListener("click", switchLang);
     fillTypes(); countMessages();
