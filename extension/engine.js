@@ -8,9 +8,10 @@
     const { instance } = await WebAssembly.instantiate(bytes, {});
     const x = instance.exports;
     const enc = new TextEncoder(), dec = new TextDecoder();
-    // `report` is a POST /reports body (lib.js buildCheck); returns the assessment or throws.
-    function evaluate(report, lang, now) {
-      const input = enc.encode(JSON.stringify({ lang: lang || "ko", now: (now || new Date()).toISOString(), report }));
+    // `report` is a POST /reports body (lib.js buildCheck); `extra` may carry `iocs` and
+    // `domain_checks` (see engine-wasm/src/lib.rs). Returns the assessment or throws.
+    function evaluate(report, lang, now, extra) {
+      const input = enc.encode(JSON.stringify(Object.assign({ lang: lang || "ko", now: (now || new Date()).toISOString(), report }, extra || {})));
       const ptr = x.pg_alloc(input.length);
       new Uint8Array(x.memory.buffer, ptr, input.length).set(input);
       const packed = x.pg_evaluate(ptr, input.length); // BigInt: out_ptr << 32 | out_len

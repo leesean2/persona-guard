@@ -5,7 +5,7 @@
 (function () {
   const L = window.PGLib, I = window.PGI18N, t = I.t;
   const $ = (id) => document.getElementById(id);
-  let engine = null, last = null;
+  let engine = null, last = null, checks = {};
 
   function el(tag, props, ...kids) {
     const n = document.createElement(tag);
@@ -24,6 +24,20 @@
   }
   function countMessages() { $("msg-count").textContent = t("msg_count", L.parseMessages($("messages").value).length, L.MAX_MESSAGES); }
 
+  // The person's own indicator list lives on this device only.
+  async function loadIocs() {
+    const { iocs } = await chrome.storage.local.get("iocs");
+    return iocs && Array.isArray(iocs.domains) ? iocs : { domains: [], handles: [] };
+  }
+  function iocText(iocs) { return [...iocs.domains, ...iocs.handles.map((h) => "@" + h)].join("\n"); }
+  async function saveIocs() {
+    const iocs = L.parseIocs($("ioc-text").value);
+    await chrome.storage.local.set({ iocs });
+    $("ioc-text").value = iocText(iocs);
+    $("ioc-status").textContent = t("qc_ioc_saved", iocs.domains.length + iocs.handles.length);
+  }
+  const extras = async () => ({ iocs: await loadIocs(), domain_checks: checks });
+
   async function run(ev) {
     ev.preventDefault();
     $("msg").hidden = true;
@@ -37,7 +51,7 @@
     } catch (e) { say(e.message); return; }
     try {
       if (!engine) engine = await PGEngine.create(await (await fetch(chrome.runtime.getURL("engine.wasm"))).arrayBuffer());
-      last = { body, a: engine.evaluate(body, I.lang()) };
+      last = { body, a: engine.evaluate(body, I.lang(), undefined, await extras()) };
     } catch (e) { say(t("qc_failed", e.message)); return; }
     render(last.a);
   }
@@ -49,7 +63,19 @@
     for (const s of a.signals || []) sig.append(el("li", { text: s.explanation || s.rule }));
     const act = $("actions"); act.textContent = "";
     for (const x of a.recommended_actions || []) act.append(el("li", { text: String(x) }));
+    $("rdap-row").hidden = !(a.lookup_domains && a.lookup_domains.length) || a.lookup_domains.every((d) => checks[d]);
     $("result").hidden = false;
+  }
+  // Optional: ask the domains' registries when they were registered. Only domain names go out.
+  async function rdap() {
+    if (!last) return;
+    const btn = $("rdap"); btn.disabled = true;
+    try {
+      Object.assign(checks, await PGRdap.lookup(last.a.lookup_domains));
+      render(last.a = engine.evaluate(last.body, I.lang(), undefined, await extras()));
+      const unknown = last.a.lookup_domains.filter((d) => !checks[d] || checks[d].status === "UNKNOWN");
+      if (unknown.length) say(t("qc_rdap_unknown", unknown.join(", ")));
+    } catch (e) { say(t("qc_failed", e.message)); } finally { btn.disabled = false; }
   }
 
   async function pickLang() {
@@ -65,7 +91,7 @@
     $("lang").textContent = t("switch_to");
     fillTypes(); countMessages();
     // Explanations come from the engine in one language: score again in the new one.
-    if (last && engine) render(last.a = engine.evaluate(last.body, I.lang()));
+    if (last && engine) extras().then((x) => render(last.a = engine.evaluate(last.body, I.lang(), undefined, x)));
   }
   async function switchLang() {
     I.setLang(I.lang() === "ko" ? "en" : "ko"); await chrome.storage.local.set({ lang: I.lang() }); applyLang();
@@ -75,8 +101,11 @@
     await pickLang();
     $("lang").addEventListener("click", switchLang);
     $("check").addEventListener("submit", run);
+    $("rdap").addEventListener("click", rdap);
+    $("ioc-save").addEventListener("click", saveIocs);
+    $("ioc-text").value = iocText(await loadIocs());
     $("check").addEventListener("input", countMessages);
-    $("check").addEventListener("reset", () => { setTimeout(countMessages, 0); $("result").hidden = true; last = null; });
+    $("check").addEventListener("reset", () => { setTimeout(countMessages, 0); $("result").hidden = true; last = null; checks = {}; });
     applyLang();
   }
   init();

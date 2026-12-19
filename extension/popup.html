@@ -32,6 +32,14 @@
 <form id="report" novalidate hidden>
   <p id="hint" class="hint" hidden></p>
   <p id="who" class="who" hidden></p>
+  <div id="read-box">
+    <button type="button" id="read" class="quiet" data-i18n="read_btn">이 화면에서 불러오기 (선택)</button>
+    <div id="read-consent" hidden>
+      <p class="muted small" data-i18n="read_consent"></p>
+      <label class="check"><input id="read-agree" type="checkbox"> <span data-i18n="read_agree"></span></label>
+      <button type="button" id="read-on" class="primary" data-i18n="read_on" disabled>화면 읽기 켜기</button>
+    </div>
+  </div>
 
   <label><span><span data-i18n="handle">상대 계정</span> <span class="req">*</span></span>
     <input id="handle" maxlength="300" required></label>
@@ -63,15 +71,7 @@
   <label><span data-i18n="action_taken">이미 한 조치</span>
     <input id="action_taken" maxlength="2000" data-i18n-placeholder="action_ph" placeholder="예: 링크는 열지 않았습니다"></label>
 
-  <div id="pre" class="pre" hidden aria-live="polite">
-    <p><span data-i18n="pre_level">빠른 확인 결과</span> <strong id="pre-level"></strong></p>
-    <ul id="pre-signals"></ul>
-    <ul id="pre-actions" class="steps"></ul>
-    <p class="muted small" data-i18n="pre_note">참고용 조언이며 아무것도 차단하지 않습니다. 이 확인은 저장되지 않고, 신고로 접수되지도 않습니다.</p>
-  </div>
-
   <div class="actions">
-    <button type="button" id="precheck" data-i18n="pre_btn">빠른 확인</button>
     <button type="submit" class="primary" id="submit" data-i18n="submit">신고하기</button>
     <button type="reset" class="quiet" data-i18n="clear">지우기</button>
   </div>

@@ -51,7 +51,7 @@ jobs:
           cargo clippy --manifest-path engine-wasm/Cargo.toml --target wasm32-unknown-unknown --release -- -D warnings
           bash scripts/build-engine-wasm.sh
       - name: Browser extension tests
-        run: node --test extension/test/lib.test.js extension/test/sso.test.js extension/test/engine.test.js
+        run: node --test extension/test/lib.test.js extension/test/sso.test.js extension/test/engine.test.js extension/test/rdap.test.js
       # Real binary + real PostgreSQL + Chromium: the report form, the analyst console, the
       # language switch, and that report text never becomes markup.
       - name: Build the server for the browser tests

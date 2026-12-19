@@ -44,6 +44,8 @@ server {
 
 The extension and the screens need https (except localhost). Rate limits are per user, so no client-IP header is required.
 
+**Do not log request bodies.** Report and quick-check bodies carry the contact's profile details and the conversation. persona-guard does not log request bodies, but if a reverse proxy, load balancer, WAF or APM (error monitoring) in front of it records them, "not stored" no longer holds. Keep access logs to time, path and status code (no `$request_body` in nginx, no body logging in Caddy), and turn off request-body capture in your APM. Retention (`RETENTION_DAYS`, default 90) applies to report text; set it to the shortest period an investigation needs (for example 30 to 90 days).
+
 ## 3. Backups and restore
 
 All state is in PostgreSQL. Back it up daily and test a restore.

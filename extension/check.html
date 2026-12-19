@@ -3,12 +3,12 @@
 <head>
 <meta charset="utf-8">
 <meta name="color-scheme" content="dark light">
-<title data-i18n="qc_title">persona-guard 오프라인 확인</title>
+<title data-i18n="qc_title">persona-guard 빠른 확인</title>
 <link rel="stylesheet" href="popup.css">
 </head>
 <body class="panel">
 <header class="bar">
-  <span class="brand">persona-guard<span class="muted" data-i18n="qc_suffix"> 오프라인 확인</span></span>
+  <span class="brand">persona-guard<span class="muted" data-i18n="qc_suffix"> 빠른 확인</span></span>
   <span class="tools"><button id="lang" type="button" class="quiet"></button></span>
 </header>
 <p id="msg" class="msg" hidden role="status"></p>
@@ -36,6 +36,14 @@
       <option value="EMAIL" data-i18n="ch_EMAIL">이메일</option>
       <option value="OTHER" data-i18n="ch_OTHER">기타</option>
     </select></label>
+  <details id="ioc-box">
+    <summary data-i18n="qc_ioc_title">내 위협 지표 목록 (선택)</summary>
+    <p class="muted small" data-i18n="qc_ioc_help">보안 담당자에게 받은 위험 도메인과 계정을 한 줄에 하나씩 넣으면, 같은 것이 나왔을 때 바로 알려 줍니다. 계정은 @로 시작합니다. 이 목록은 이 기기에만 저장되고 어디로도 보내지 않습니다.</p>
+    <textarea id="ioc-text" rows="4" spellcheck="false" placeholder="bad-recruit.example&#10;@fake_recruiter"></textarea>
+    <button type="button" id="ioc-save" class="quiet" data-i18n="qc_ioc_save">목록 저장</button>
+    <span class="muted small" id="ioc-status"></span>
+  </details>
+
   <div class="actions">
     <button type="submit" class="primary" id="run" data-i18n="qc_run">위험도 보기</button>
     <button type="reset" class="quiet" data-i18n="clear">지우기</button>
@@ -48,12 +56,17 @@
   <p id="stop" class="stop" hidden data-i18n="qc_stop">멈추세요. 회사 공식 채널(대표 번호, 공식 홈페이지의 채용 메일)로 신원을 확인하기 전에는 파일·링크·회의 초대를 받거나 열지 말고, 다른 메신저로 옮기지 마세요.</p>
   <ul id="signals"></ul>
   <ul id="actions" class="steps"></ul>
+  <div id="rdap-row" hidden>
+    <button type="button" id="rdap" class="quiet" data-i18n="qc_rdap">도메인 등록일 확인 (선택)</button>
+    <p class="muted small" id="rdap-note" data-i18n="qc_rdap_note">메시지에 나온 도메인 이름만 해당 도메인의 등록 기관에 물어봅니다. 붙여 넣은 내용은 보내지 않습니다.</p>
+  </div>
   <p class="muted small" data-i18n="qc_ref">자동 평가는 참고용입니다. 정상적인 채용 담당자도 걸릴 수 있고, 위험도가 낮아도 안전하다는 뜻은 아닙니다. 위협 지표·도메인 조회는 오프라인이라 빠져 있습니다.</p>
 </section>
 
 <script src="i18n.js"></script>
 <script src="lib.js"></script>
 <script src="engine.js"></script>
+<script src="rdap.js"></script>
 <script src="check.js"></script>
 </body>
 </html>

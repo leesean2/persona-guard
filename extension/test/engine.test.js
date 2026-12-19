@@ -49,3 +49,35 @@ test("the offline check needs something to score and files nothing about the con
   assert.equal(b.profile_url, null);
   I.setLang("ko");
 });
+
+test("the person's own indicator list makes the IOC rules work on the device", async () => {
+  const e = await engine;
+  const body = L.buildCheck({ messages: "Interview here: https://jobs.bad-recruit.example/apply", requestTypes: ["JOB_OFFER"] });
+  assert.ok(!e.evaluate(body, "en", NOW).signals.some((s) => s.rule === "IOC_DOMAIN_MATCH"));
+  const a = e.evaluate(body, "en", NOW, { iocs: L.parseIocs("bad-recruit.example\n@fake_hr") });
+  assert.ok(a.signals.some((s) => s.rule === "IOC_DOMAIN_MATCH"), JSON.stringify(a));
+  assert.ok(L.mustStop(a.level), a.level);
+});
+
+test("a registry answer (young domain) makes the domain rules work, and the engine says which domains to ask about", async () => {
+  const e = await engine;
+  const body = L.buildCheck({ messages: "Please see https://careers-acme-example.com/role", requestTypes: ["JOB_OFFER"] });
+  const a = e.evaluate(body, "en", NOW);
+  assert.ok(a.lookup_domains.includes("careers-acme-example.com"), JSON.stringify(a.lookup_domains));
+  const young = new Date(NOW.getTime() - 5 * 86400000).toISOString();
+  const b = e.evaluate(body, "en", NOW, { domain_checks: { "careers-acme-example.com": { status: "REGISTERED", registered_at: young } } });
+  assert.ok(b.signals.some((s) => s.rule === "NET_LINK_DOMAIN_NEW"), JSON.stringify(b.signals));
+  // An unknown answer never becomes a signal.
+  const c = e.evaluate(body, "en", NOW, { domain_checks: { "careers-acme-example.com": { status: "UNKNOWN" } } });
+  assert.deepEqual(c.signals.map((s) => s.rule), a.signals.map((s) => s.rule));
+});
+
+test("the steps are worded for one person, not for a security team", async () => {
+  const e = await engine;
+  for (const lang of ["ko", "en"]) {
+    const a = e.evaluate(L.buildCheck({ messages: "Run our repo", requestTypes: ["FILE_INSTALL", "JOB_OFFER", "CHANNEL_MOVE"], channel: "TELEGRAM" }), lang, NOW);
+    const text = a.recommended_actions.join(" ");
+    assert.doesNotMatch(text, /보안팀 검토를 기다리|wait for the security team/);
+    assert.doesNotMatch(text, /Report again|다시 신고/);
+  }
+});

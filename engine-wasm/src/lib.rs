@@ -1,14 +1,17 @@
 //! The server's rule engine, compiled to WebAssembly for the browser extension's offline check.
 //!
 //! The rule code is not copied: the modules below are the server's own source files, so the
-//! extension and the server always score alike. Only what has no meaning offline is left out:
-//! there is no IOC list, no registry (RDAP) lookup and no "seen on another report" signal, so the
-//! rules that need them stay silent.
+//! extension and the server always score alike. What the server reads from its database comes in
+//! as optional input instead: the person's own indicator list (`iocs`) and registry answers they
+//! chose to look up (`domain_checks`). Without them, and without the "seen on another report"
+//! signal (there are no other reports on a device), the rules that need them stay silent.
 //!
 //! The interface is three plain exports and JSON, so no binding generator is needed:
 //! `pg_alloc(len) -> ptr`, `pg_evaluate(ptr, len) -> (out_ptr << 32 | out_len)` and
 //! `pg_free(ptr, len)`. Input: `{"lang": "ko"|"en", "now": RFC 3339, "report": <POST /reports
-//! body>}`. Output: `{"score", "level", "engine_version", "signals", "recommended_actions"}` or
+//! body>, "iocs": {"domains": [], "handles": []}, "domain_checks": {"example.com": {"status":
+//! "REGISTERED", "registered_at": RFC 3339}}}`. Output: `{"score", "level", "engine_version", "signals", "recommended_actions",
+//! "lookup_domains"}` or
 //! `{"error": "..."}`.
 //!
 //! Tested from JavaScript against the built file (`extension/test/engine.test.js`): `cargo test`
@@ -56,11 +59,13 @@ pub mod error {
     }
 }
 
+use std::collections::HashMap;
+
 use chrono::{DateTime, Utc};
 use serde::Deserialize;
 use serde_json::{json, Value};
 
-use detection::{DomainChecks, Engine, IocSet, RuleContext};
+use detection::{DomainCheck, DomainChecks, DomainStatus, Engine, IocSet, RuleContext};
 use domain::{normalize_handle, CreateReport};
 
 #[derive(Deserialize)]
@@ -70,6 +75,27 @@ struct Input {
     /// The browser's clock: `Utc::now()` is not available in WebAssembly without JavaScript glue.
     now: DateTime<Utc>,
     report: CreateReport,
+    /// The person's own threat indicators (imported on this device): domains and handles.
+    #[serde(default)]
+    iocs: IocInput,
+    /// Registry answers the person chose to look up, by registered domain.
+    #[serde(default)]
+    domain_checks: HashMap<String, DomainInput>,
+}
+
+#[derive(Deserialize, Default)]
+struct IocInput {
+    #[serde(default)]
+    domains: Vec<String>,
+    #[serde(default)]
+    handles: Vec<String>,
+}
+
+#[derive(Deserialize)]
+struct DomainInput {
+    /// `REGISTERED`, `NOT_FOUND` or `UNKNOWN`.
+    status: String,
+    registered_at: Option<DateTime<Utc>>,
 }
 
 /// Scores one report body. Pure: nothing leaves the function.
@@ -77,14 +103,19 @@ pub fn evaluate_json(input: &[u8]) -> String {
     let out = match serde_json::from_slice::<Input>(input) {
         Ok(i) => {
             let lang = i18n::Lang::parse(&i.lang).unwrap_or(i18n::Lang::Ko);
-            i18n::with(lang, || evaluate(i.now, i.report))
+            i18n::with(lang, || evaluate(i.now, i.report, i.iocs, i.domain_checks))
         }
         Err(e) => json!({ "error": format!("bad input: {e}") }),
     };
     out.to_string()
 }
 
-fn evaluate(now: DateTime<Utc>, mut body: CreateReport) -> Value {
+fn evaluate(
+    now: DateTime<Utc>,
+    mut body: CreateReport,
+    iocs_in: IocInput,
+    checks_in: HashMap<String, DomainInput>,
+) -> Value {
     if let Err(e) = body.normalize() {
         return json!({ "error": e.to_string() });
     }
@@ -98,6 +129,35 @@ fn evaluate(now: DateTime<Utc>, mut body: CreateReport) -> Value {
             body: m.body.trim().to_string(),
         })
         .collect();
+    // Indicators are compared lower-cased, like the server's list.
+    let iocs = IocSet {
+        domains: iocs_in
+            .domains
+            .iter()
+            .map(|d| d.trim().to_lowercase())
+            .filter(|d| !d.is_empty())
+            .collect(),
+        handles: iocs_in
+            .handles
+            .iter()
+            .map(|h| normalize_handle(h))
+            .filter(|h| !h.is_empty())
+            .collect(),
+    };
+    let domain_checks: DomainChecks = checks_in
+        .into_iter()
+        .filter_map(|(d, c)| {
+            Some((
+                d.to_lowercase(),
+                DomainCheck {
+                    status: DomainStatus::parse(&c.status)?,
+                    registered_at: c.registered_at,
+                    checked_at: now,
+                },
+            ))
+        })
+        .collect();
+    let lookup = detection::lookup_domains(&body.snapshot, &urls);
     let engine = Engine::with_defaults();
     let e = engine.evaluate(&RuleContext {
         now,
@@ -107,19 +167,23 @@ fn evaluate(now: DateTime<Utc>, mut body: CreateReport) -> Value {
         request_types: &body.request_types,
         attachments_received: body.attachments_received,
         urls: &urls,
-        iocs: &IocSet::default(),
+        iocs: &iocs,
         image_hash_seen_elsewhere: false,
         messages: &messages,
         template_reuse_accounts: 0,
-        domain_checks: &DomainChecks::new(),
+        domain_checks: &domain_checks,
     });
-    let actions = scoring::recommended_actions(e.level, e.signals.iter().map(|s| s.rule.as_str()));
+    let actions =
+        scoring::recommended_actions_for(e.level, e.signals.iter().map(|s| s.rule.as_str()), true);
     json!({
         "score": e.score,
         "level": e.level,
         "engine_version": e.engine_version,
         "signals": e.signals,
         "recommended_actions": actions,
+        // Registered domains a registry lookup would be worth (the panel asks only if the person
+        // chooses to).
+        "lookup_domains": lookup,
     })
 }
 

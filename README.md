@@ -31,7 +31,7 @@ Targeted attackers increasingly approach employees on LinkedIn and chat apps as 
 
 **Intake**
 - **Web report form** (`/report`) for members: account, requests received, conversation, claimed company/title, what happened.
-- **LinkedIn report-button browser extension** (Chrome / Edge, Manifest V3, `extension/`): click the toolbar icon on a profile or conversation and the form is pre-filled from the screen *at that moment*; nothing is sent until the member presses **Report**. It is deliberately not a passive monitor. Company SSO sign-in (OIDC + PKCE) and policy-based rollout are supported.
+- **LinkedIn report-button browser extension** (Chrome / Edge, Manifest V3, `extension/`): a member types or pastes what happened (reading the LinkedIn page is an option the member turns on, and runs only when they press a button); nothing is sent until the member presses **Report**. It is deliberately not a passive monitor. Needs Chrome or Edge 116 or later. Company SSO sign-in (OIDC + PKCE) and policy-based rollout are supported.
 - Conversations are filed with the report, so the very first evaluation already sees the order of events.
 
 **Detection — 25 explainable rules, each with a plain-language reason**
@@ -72,7 +72,7 @@ Targeted attackers increasingly approach employees on LinkedIn and chat apps as 
 1. **Person-initiated only.** Nothing is looked up on its own: no crawling, no bulk or arbitrary lookup API. Everything starts from a member's report. A planned pre-check will look at the one profile a member explicitly asks about, store nothing and never block; until it ships, only reports are processed.
 2. **Explainable, not magical.** Every signal has a stable code, a weight and a human-readable reason; the score tells analysts what to check first, not what to conclude.
 3. **Humans decide.** Final verdicts come from an analyst quorum, never from the score.
-4. **Minimal data, minimal reach.** Short retention, no passive collection, the browser extension reads only on click, outbound connections are listed below and off unless needed.
+4. **Minimal data, minimal reach.** Short retention, no passive collection, the browser extension does not read pages unless the member turns that on and presses a button, outbound connections are listed below and off unless needed.
 5. **Safe by default.** Attacker-controlled text is rendered with `textContent` under a strict CSP, SSRF-safe lookups, HS256-only/`none`-rejecting JWT backend, no committed secrets.
 
 ---
@@ -148,9 +148,9 @@ Tokens are verified by their `alg`: HS256 with `JWT_SECRET` (`{"sub": <uuid>, "r
 
 ## LinkedIn report-button extension
 `extension/` — Chrome / Edge, Manifest V3, plain JavaScript without dependencies.
-- Pre-fills the report from the profile or conversation you are looking at, **only when you click the icon** (`activeTab`), and sends nothing until you press **Report**.
+- By default the report form is filled by typing or pasting. **Load from this page** is an option the member turns on once (after a notice about the website's terms) and that reads the profile or conversation only at the moment the button is pressed (`activeTab`); nothing is sent until you press **Report**.
 - Shows the automatic assessment (risk level, plain reasons, recommended actions) right after filing.
-- **Offline check (no server, no report)**: the popup's **Offline check** opens a side panel where the user pastes what the contact sent and what the profile says, and sees the risk level, the reasons and what to do next in about a second. The server's own rule code runs in the extension as WebAssembly (`engine-wasm/`), so nothing leaves the device, nothing is stored and the LinkedIn page is not read. From HIGH up it tells the user to stop until the contact is verified through official channels. Offline it has no IOC list and no domain lookups.
+- **Quick check (no server, no report)**: the popup's **Quick check** opens a side panel where the user pastes what the contact sent and what the profile says, and sees the risk level, the reasons and what to do next in about a second. The server's own rule code runs in the extension as WebAssembly (`engine-wasm/`), so nothing leaves the device, nothing is stored and the LinkedIn page is not read. From HIGH up it tells the user to stop until the contact is verified through official channels. The result is an automatic, rule-based reference, not a fact. Optionally the user can load their own threat-indicator list (kept on the device) and look up the domains' registration dates (only domain names go to the registries, only when asked). The steps it suggests are worded for one person, not for a security team.
 - Signs in with company SSO (authorization code + PKCE through `chrome.identity`) or a pasted token; the token lives in browser memory only.
 - IT can push the server address and IdP settings and force-install it through browser policy (`storage.managed`).
 
@@ -190,7 +190,7 @@ tests/            smoke, corpus, PostgreSQL integration   docs/             anal
 ./scripts/dev.sh check        # fmt + clippy + tests + PostgreSQL integration, in Docker (same as CI)
 cargo test                    # unit, HTTP smoke, corpus tests (no database or network)
 DATABASE_URL=postgres://user:pass@localhost:5432/postgres cargo test --features db-tests
-bash scripts/build-engine-wasm.sh && node --test extension/test/lib.test.js extension/test/sso.test.js extension/test/engine.test.js   # extension (Node 20+)
+bash scripts/build-engine-wasm.sh && node --test extension/test/lib.test.js extension/test/sso.test.js extension/test/engine.test.js extension/test/rdap.test.js   # extension (Node 20+)
 ./scripts/onprem-test.sh      # closed-network simulation with Mattermost, RDAP and alert relays
 ```
 

@@ -1,7 +1,7 @@
 "use strict";
 // Popup of the report button. DOM is built with textContent only (an attacker controls the
-// profile text and the messages). The page is read once, when the popup opens; nothing is sent to
-// the server before "신고하기".
+// profile text and the messages). The page is read only if the person turned that option on and
+// presses "load from this page"; nothing is sent to the server before "신고하기".
 (function () {
   const L = window.PGLib, I = window.PGI18N, t = I.t;
   const $ = (id) => document.getElementById(id);
@@ -145,23 +145,43 @@
     } catch (_) { return null; } // not a page the extension may read (chrome://, store, ...)
   }
 
-  async function openForm() {
-    show("report");
-    const raw = await readTab();
+  // Reading the page is an option the person turns on (once, after the notice), and it runs only
+  // when they press the button. By default the form is filled by typing or pasting.
+  function applyPage(raw) {
     page = L.prefill(raw);
-    const hint = $("hint"), who = $("who");
-    hint.hidden = page.onLinkedIn && !!page.selection;
-    hint.textContent = t(page.onLinkedIn ? "hint_on" : "hint_off");
+    const who = $("who");
     who.hidden = !page.name; who.textContent = page.name ? page.name + (page.headline ? " · " + page.headline : "") : "";
-    const { draft } = await chrome.storage.session.get("draft");
-    const same = draft && draft.at === page.profileUrl;
-    setValues(same ? draft.v : { handle: page.handle, profileUrl: page.profileUrl, claimedTitle: page.headline, channel: "LINKEDIN" });
+    if (page.handle && !$("handle").value) $("handle").value = page.handle;
+    if (page.profileUrl && !$("profile_url").value) $("profile_url").value = page.profileUrl;
+    if (page.headline && !$("claimed_title").value) $("claimed_title").value = page.headline;
     if (page.selection) {
       const cur = $("messages").value.trim();
       if (!cur.includes(page.selection.trim())) $("messages").value = (cur ? cur + "\n" : "") + page.selection.split(/\r?\n/).map((l) => l.trim()).filter(Boolean).join("\n");
-      countMessages();
     }
-    $("summary").focus();
+    countMessages(); saveDraft();
+  }
+  async function readClick() {
+    const { screenRead } = await chrome.storage.local.get("screenRead");
+    if (!screenRead) { $("read-consent").hidden = false; return; }
+    const raw = await readTab();
+    if (!raw || !raw.onLinkedIn) { say(t("read_nothing"), "err"); return; }
+    applyPage(raw);
+  }
+  async function readOn() {
+    await chrome.storage.local.set({ screenRead: true });
+    $("read-consent").hidden = true;
+    await readClick();
+  }
+
+  async function openForm() {
+    show("report");
+    page = L.prefill(null);
+    $("hint").hidden = false; $("hint").textContent = t("hint_paste");
+    $("who").hidden = true;
+    $("read-consent").hidden = true; $("read-agree").checked = false; $("read-on").disabled = true;
+    const { draft } = await chrome.storage.session.get("draft");
+    setValues(draft ? draft.v : { channel: "LINKEDIN" });
+    $("messages").focus();
   }
 
   async function submit(ev) {
@@ -177,26 +197,6 @@
       say(e.message, "err");
       if (e.status === 401) await disconnect();
     } finally { btn.disabled = false; btn.textContent = t("submit"); }
-  }
-
-  // Quick check: runs the rules on what is in the form (typed or pasted by the user) without
-  // filing anything. Nothing is stored server-side and nothing blocks the user.
-  async function precheck() {
-    let body;
-    try { body = L.buildReport(values(), { precheck: true }); } catch (e) { say(e.message, "err"); return; }
-    const btn = $("precheck"); btn.disabled = true;
-    try {
-      const r = await api("/precheck", { method: "POST", body: JSON.stringify(body) });
-      $("pre").hidden = false;
-      $("pre-level").dataset.level = r.level; $("pre-level").textContent = L.levelLabel(r.level);
-      const sig = $("pre-signals"); sig.textContent = "";
-      for (const s of r.signals || []) sig.append(el("li", { text: s.label || s.rule }));
-      const act = $("pre-actions"); act.textContent = "";
-      for (const x of r.recommended_actions || []) act.append(el("li", { text: String(x) }));
-    } catch (e) {
-      say(e.message, "err");
-      if (e.status === 401) await disconnect();
-    } finally { btn.disabled = false; }
   }
 
   function renderDone(r) {
@@ -228,7 +228,7 @@
     $("lang").textContent = t("switch_to");
     $("submit").textContent = t("submit");
     loginIntro(); fillTypes(); countMessages();
-    if (page) { const h = $("hint"); h.textContent = t(page.onLinkedIn ? "hint_on" : "hint_off"); }
+    if (page) $("hint").textContent = t("hint_paste");
     const lv = $("level"); if (lv.dataset.level) lv.textContent = L.levelLabel(lv.dataset.level);
     const pl = $("pre-level"); if (pl.dataset.level) pl.textContent = L.levelLabel(pl.dataset.level);
   }
@@ -254,9 +254,11 @@
     $("login").addEventListener("submit", connect);
     $("sso-btn").addEventListener("click", ssoClick);
     $("report").addEventListener("submit", submit);
-    $("precheck").addEventListener("click", precheck);
+    $("read").addEventListener("click", readClick);
+    $("read-agree").addEventListener("change", () => { $("read-on").disabled = !$("read-agree").checked; });
+    $("read-on").addEventListener("click", readOn);
     $("report").addEventListener("reset", () => { setTimeout(() => { countMessages(); saveDraft(); }, 0); });
-    $("report").addEventListener("input", () => { countMessages(); saveDraft(); $("pre").hidden = true; });
+    $("report").addEventListener("input", () => { countMessages(); saveDraft(); });
     $("disconnect").addEventListener("click", disconnect);
     $("again").addEventListener("click", openForm);
     await loadConfig(); applyLang();
