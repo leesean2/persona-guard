@@ -22,6 +22,20 @@
     <input id="claimed_title" maxlength="300"></label>
   <label><span data-i18n="qc_company">프로필에 적힌 회사</span>
     <input id="claimed_company" maxlength="300"></label>
+  <details id="profile-box">
+    <summary data-i18n="qc_profile_title">프로필 정보 (선택)</summary>
+    <p class="muted small" data-i18n="qc_profile_help">대화가 없어도 프로필만으로 점검할 수 있습니다. 아는 것만 넣으세요. 이 기기 안에서만 계산합니다.</p>
+    <label><span data-i18n="qc_handle">상대 계정 (프로필 주소 끝부분)</span>
+      <input id="handle" maxlength="100" spellcheck="false" placeholder="jane-doe-123"></label>
+    <label><span data-i18n="qc_company_domain">회사 공식 도메인</span>
+      <input id="company_domain" maxlength="200" spellcheck="false" placeholder="acme.com"></label>
+    <label class="check"><input id="company_domain_verified" type="checkbox"> <span data-i18n="qc_domain_verified">회사 공식 사이트에서 직접 확인한 도메인입니다</span></label>
+    <label><span data-i18n="qc_sender_email">연락받은 이메일 (주소 또는 도메인)</span>
+      <input id="sender_email" maxlength="320" spellcheck="false" placeholder="recruiter@acme-corp.com"></label>
+    <label><span data-i18n="qc_profile_text">프로필에서 복사한 글 (팔로워 수 등을 찾아 줍니다)</span>
+      <textarea id="profile_text" rows="4" maxlength="20000" spellcheck="false"></textarea></label>
+    <p class="muted small" id="found" aria-live="polite"></p>
+  </details>
   <fieldset>
     <legend data-i18n="asked">무엇을 요청했나요</legend>
     <div id="types" class="checks"></div>
@@ -60,6 +74,10 @@
     <button type="button" id="rdap" class="quiet" data-i18n="qc_rdap">도메인 등록일 확인 (선택)</button>
     <ul id="rdap-result" class="small"></ul>
     <p class="muted small" id="rdap-note" data-i18n="qc_rdap_note">메시지에 나온 도메인 이름만 해당 도메인의 등록 기관에 물어봅니다. 붙여 넣은 내용은 보내지 않습니다.</p>
+  </div>
+  <div id="handoff-row">
+    <button type="button" id="handoff" class="quiet" data-i18n="qc_handoff">신고하기로 넘기기</button>
+    <p class="muted small" id="handoff-note" data-i18n="qc_handoff_note">누르면 입력한 내용이 신고 양식에 미리 채워집니다. 이 기기 안에서만 옮기며, 신고할지는 직접 판단하고 상황 설명을 적은 뒤 "신고하기"를 눌러야 서버로 갑니다.</p>
   </div>
   <p class="muted small" data-i18n="qc_ref">자동 평가는 참고용입니다. 정상적인 채용 담당자도 걸릴 수 있고, 위험도가 낮아도 안전하다는 뜻은 아닙니다. 위협 지표·도메인 조회는 오프라인이라 빠져 있습니다.</p>
 </section>

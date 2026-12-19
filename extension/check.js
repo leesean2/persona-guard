@@ -47,6 +47,8 @@
         messages: $("messages").value, claimedTitle: $("claimed_title").value, claimedCompany: $("claimed_company").value,
         requestTypes: [...$("types").querySelectorAll("input:checked")].map((c) => c.value),
         attachments: $("attachments").checked, channel: $("channel").value,
+        handle: $("handle").value, companyDomain: $("company_domain").value, companyDomainVerified: $("company_domain_verified").checked,
+        senderEmail: $("sender_email").value, profileText: $("profile_text").value,
       });
     } catch (e) { say(e.message); return; }
     try {
@@ -54,6 +56,32 @@
       last = { body, a: engine.evaluate(body, I.lang(), undefined, await extras()) };
     } catch (e) { say(t("qc_failed", e.message)); return; }
     render(last.a);
+  }
+  // What was found in the pasted profile text, shown so the person can see it was used.
+  function showFound() {
+    const f = L.findProfileFacts($("profile_text").value), parts = [];
+    if (f.followers !== undefined) parts.push(t("qc_followers") + " " + f.followers);
+    if (f.following !== undefined) parts.push(t("qc_following") + " " + f.following);
+    if (f.posts !== undefined) parts.push(t("qc_posts") + " " + f.posts);
+    if (f.senderEmail) parts.push(t("qc_sender_email_short") + " " + f.senderEmail);
+    if (f.handle) parts.push(t("qc_handle_short") + " " + f.handle);
+    $("found").textContent = $("profile_text").value.trim() ? (parts.length ? t("qc_found", parts.join(" · ")) : t("qc_found_none")) : "";
+  }
+  // Pass what was entered on to the report form (kept in memory for this browser session only). Nothing is
+  // sent: the person decides, writes what happened and presses Report there.
+  async function handoff() {
+    if (!last) return;
+    const b = last.body, f = L.findProfileFacts($("profile_text").value);
+    const handle = $("handle").value.trim().replace(/^@/, "") || f.handle || "";
+    const v = {
+      handle, profileUrl: handle ? "https://www.linkedin.com/in/" + handle + "/" : "", claimedTitle: $("claimed_title").value,
+      requestTypes: b.request_types, attachments: b.attachments_received, channel: b.channel,
+      messages: $("messages").value, summary: "", actionTaken: "",
+    };
+    await chrome.storage.session.set({ draft: { at: v.profileUrl || null, v } });
+    let opened = false;
+    try { if (chrome.action && chrome.action.openPopup) { await chrome.action.openPopup(); opened = true; } } catch (_) { /* needs a recent Chrome and a click */ }
+    $("handoff-note").textContent = opened ? t("qc_handoff_opened") : t("qc_handoff_manual");
   }
   function render(a) {
     $("level").dataset.level = a.level; $("level").textContent = L.levelLabel(a.level);
@@ -113,10 +141,12 @@
     $("lang").addEventListener("click", switchLang);
     $("check").addEventListener("submit", run);
     $("rdap").addEventListener("click", rdap);
+    $("handoff").addEventListener("click", handoff);
+    $("profile_text").addEventListener("input", showFound);
     $("ioc-save").addEventListener("click", saveIocs);
     $("ioc-text").value = iocText(await loadIocs());
     $("check").addEventListener("input", countMessages);
-    $("check").addEventListener("reset", () => { setTimeout(countMessages, 0); $("result").hidden = true; last = null; checks = {}; $("rdap-result").textContent = ""; });
+    $("check").addEventListener("reset", () => { setTimeout(() => { countMessages(); showFound(); }, 0); $("result").hidden = true; last = null; checks = {}; $("rdap-result").textContent = ""; });
     applyLang();
   }
   init();

@@ -49,6 +49,42 @@
     }).filter((m) => m.body);
   }
 
+  // Optional profile facts the person typed: counts as whole numbers, domains without any "@name" part.
+  function profileFields(f) {
+    const num = (v) => { const s = String(v == null ? "" : v).replace(/[,\s]/g, ""); return /^\d{1,9}$/.test(s) ? Number(s) : undefined; };
+    const dom = (v) => { const s = String(v || "").trim().toLowerCase().replace(/^[a-z][a-z0-9+.-]*:\/\//, "").split(/[\/?#\s]/)[0].replace(/^.*@/, "").replace(/^www\./, "").replace(/\.+$/, ""); return /^[a-z0-9.-]+\.[a-z0-9-]{2,}$/.test(s) ? s : undefined; };
+    const out = {};
+    const fo = num(f.followers), fg = num(f.following), po = num(f.posts);
+    if (fo !== undefined) out.followers_count = fo;
+    if (fg !== undefined) out.following_count = fg;
+    if (po !== undefined) out.post_count = po;
+    const sd = dom(f.senderEmail), cd = dom(f.companyDomain);
+    if (sd) out.sender_email_domain = sd;
+    if (cd) { out.claimed_company_domain = cd; out.claimed_company_domain_source = f.companyDomainVerified ? "VERIFIED" : "CONTACT"; }
+    return out;
+  }
+
+  // Numbers and addresses found in profile text the person pasted ("팔로워 2,915명", "1,200 followers",
+  // an email, a profile link). Nothing is read from the page; the panel shows what was found.
+  function findProfileFacts(text) {
+    const s = String(text || "");
+    const n = (v) => { const x = String(v || "").replace(/[,\s]/g, ""); return /^\d{1,9}$/.test(x) ? Number(x) : undefined; };
+    const pick = (res) => { for (const re of res) { const m = s.match(re); if (m) { const v = n(m[1] || m[2]); if (v !== undefined) return v; } } return undefined; };
+    const out = {};
+    const fo = pick([/팔로워\s*([\d,]+)\s*명?/, /([\d,]+)\s*(?:\+\s*)?(?:followers?|팔로워)/i]);
+    const fg = pick([/팔로잉\s*([\d,]+)\s*명?/, /([\d,]+)\s*following/i]);
+    const po = pick([/게시물\s*([\d,]+)\s*개?/, /([\d,]+)\s*posts?\b/i]);
+    if (fo !== undefined) out.followers = fo;
+    if (fg !== undefined) out.following = fg;
+    if (po !== undefined) out.posts = po;
+    const em = s.match(/[A-Za-z0-9._%+-]+@([A-Za-z0-9.-]+\.[A-Za-z]{2,})/);
+    if (em) out.senderEmail = em[1].toLowerCase();
+    const link = s.match(/https?:\/\/[^\s)]*linkedin\.com\/in\/[^\s)]+/i);
+    const prof = link && linkedinProfile(link[0]);
+    if (prof) out.handle = prof.slug;
+    return out;
+  }
+
   // The request body of `POST /reports`, or throws an Error with a sentence for the reporter.
   function buildReport(f) {
     const handle = String(f.handle || "").trim();
@@ -74,20 +110,23 @@
       attachments_received: !!f.attachments,
       action_taken: opt(f.actionTaken),
       urls,
-      snapshot: { claimed_title: opt(f.claimedTitle), claimed_company: opt(f.claimedCompany) },
+      snapshot: Object.assign({ claimed_title: opt(f.claimedTitle), claimed_company: opt(f.claimedCompany) }, profileFields(f)),
       messages,
     };
     if (new TextEncoder().encode(JSON.stringify(body)).length > MAX_BODY_BYTES) throw new Error(t("too_long"));
     return body;
   }
 
+  const stripEmpty = (o) => Object.fromEntries(Object.entries(o).filter(([, v]) => v !== "" && v != null));
   // The body the offline check scores on this device: a report body without who or what happened
   // (nothing is filed). Throws when there is nothing to score.
   function buildCheck(f) {
+    f = Object.assign({}, findProfileFacts(f.profileText), stripEmpty(f));
     const has = String(f.messages || "").trim() || String(f.claimedTitle || "").trim() || String(f.claimedCompany || "").trim()
+      || String(f.handle || "").trim() || Object.keys(profileFields(f)).length
       || (f.requestTypes || []).length || f.attachments || (f.channel && f.channel !== "LINKEDIN");
     if (!has) throw new Error(t("qc_empty"));
-    return buildReport(Object.assign({}, f, { handle: "quick-check", summary: "quick check", profileUrl: "", actionTaken: "" }));
+    return buildReport(Object.assign({}, f, { handle: String(f.handle || "").trim().replace(/^@/, "") || "quick-check", summary: "quick check", profileUrl: "", actionTaken: "" }));
   }
   // The person's own indicator list, one entry per line: `@name` is an account, anything else a
   // domain (a pasted link is cut down to its host). Kept on this device only.
@@ -122,13 +161,11 @@
 
   // What the page reader returns (see `readLinkedInPage` in popup.js), made ready for the form.
   function prefill(page) {
-    const p = (page && (linkedinProfile(page.profileHref) || linkedinProfile(page.url))) || null;
+    const p = (page && linkedinProfile(page.url)) || null;
     return {
       onLinkedIn: !!(page && page.onLinkedIn),
       handle: p ? p.slug : "",
       profileUrl: p ? p.url : "",
-      name: (page && page.name) || "",
-      headline: (page && page.headline) || "",
       selection: (page && page.selection) || "",
     };
   }
@@ -151,6 +188,6 @@
     };
   }
 
-  const api = { resolveConfig, linkedinProfile, serverOrigin, parseMessages, buildReport, buildCheck, parseIocs, mustStop, explain, prefill, requestTypes, levelLabel, MAX_MESSAGES };
+  const api = { findProfileFacts, resolveConfig, linkedinProfile, serverOrigin, parseMessages, buildReport, buildCheck, parseIocs, mustStop, explain, prefill, requestTypes, levelLabel, MAX_MESSAGES };
   if (typeof module === "object" && module.exports) module.exports = api; else root.PGLib = api;
 })(typeof self !== "undefined" ? self : this);

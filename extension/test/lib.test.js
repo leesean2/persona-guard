@@ -131,3 +131,25 @@ test("the indicator list: @ is an account, links are cut down to the host, junk 
   assert.deepEqual(L.parseIocs("Bad.Example\n# note\nhttps://evil.test/path?x=1\n@Fake_HR\nnot a domain\n\nx"),
     { domains: ["bad.example", "evil.test"], handles: ["fake_hr"] });
 });
+
+test("quick check: a profile alone is enough, with typed counts and domains", () => {
+  const b = L.buildCheck({ handle: "@jane-doe", companyDomain: "https://www.Acme.com/about", companyDomainVerified: true,
+    senderEmail: "Recruiter@acme-corp.com", followers: "1,200", following: "x", posts: "3" });
+  assert.equal(b.handle, "jane-doe");
+  assert.equal(b.snapshot.followers_count, 1200);
+  assert.equal(b.snapshot.following_count, undefined);
+  assert.equal(b.snapshot.post_count, 3);
+  assert.equal(b.snapshot.sender_email_domain, "acme-corp.com");
+  assert.equal(b.snapshot.claimed_company_domain, "acme.com");
+  assert.equal(b.snapshot.claimed_company_domain_source, "VERIFIED");
+  assert.throws(() => L.buildCheck({}), /./);
+});
+
+test("profile facts are found in pasted text and used by the check", () => {
+  const f = L.findProfileFacts("Jane Doe\nSenior Recruiter\n팔로워 2,915명\n500+명 1촌\nhttps://www.linkedin.com/in/jane-doe-1/\nmail jane@Acme-Corp.com");
+  assert.deepEqual(f, { followers: 2915, senderEmail: "acme-corp.com", handle: "jane-doe-1" });
+  assert.equal(L.findProfileFacts("1,200 followers · 80 following").following, 80);
+  const b = L.buildCheck({ profileText: "팔로워 12명 팔로잉 900명" });
+  assert.equal(b.snapshot.followers_count, 12);
+  assert.equal(b.snapshot.following_count, 900);
+});
