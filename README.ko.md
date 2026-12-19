@@ -330,6 +330,6 @@ cargo test                 # 단위 테스트 + HTTP 스모크 + 말뭉치·무�
 DATABASE_URL=postgres://user:pass@localhost:5432/postgres cargo test --features db-tests
 PG_TEST_SEED=12345 cargo test   # 무작위 테스트를 같은 입력으로 재현 (실패 메시지에 시드가 출력됨)
                            # PostgreSQL 통합 테스트 (db_integration · alert_delivery · oidc_flow)
-bash scripts/build-engine-wasm.sh && node --test extension/test/lib.test.js extension/test/sso.test.js extension/test/engine.test.js extension/test/rdap.test.js   # 브라우저 확장 단위 테스트 (Node 20+, 의존성 없음)
+bash scripts/build-engine-wasm.sh && node --test extension/test/lib.test.js extension/test/sso.test.js extension/test/engine.test.js extension/test/rdap.test.js extension/test/html-ids.test.js   # 브라우저 확장 단위 테스트 (Node 20+, 의존성 없음)
 ```
 CI(`.github/workflows/ci.yml`)는 포맷·clippy·`cargo test --features db-tests`·확장 테스트·Docker 빌드를 실행하고, 의존성 감사(`cargo audit`)는 별도 워크플로(`audit.yml`)가 맡습니다.

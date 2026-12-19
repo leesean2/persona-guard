@@ -63,8 +63,17 @@
     for (const s of a.signals || []) sig.append(el("li", { text: s.explanation || s.rule }));
     const act = $("actions"); act.textContent = "";
     for (const x of a.recommended_actions || []) act.append(el("li", { text: String(x) }));
-    $("rdap-row").hidden = !(a.lookup_domains && a.lookup_domains.length) || a.lookup_domains.every((d) => checks[d]);
+    $("rdap-row").hidden = !(a.lookup_domains && a.lookup_domains.length);
+    $("rdap").hidden = !!a.lookup_domains && a.lookup_domains.every((d) => checks[d]);
     $("result").hidden = false;
+  }
+  // One line per looked-up domain, so the person sees the lookup happened even when it adds no signal.
+  function rdapLine(c) {
+    if (!c || c.status === "UNKNOWN") return t("qc_rdap_r_unknown");
+    if (c.status === "NOT_FOUND") return t("qc_rdap_r_nf");
+    if (!c.registered_at) return t("qc_rdap_r_nodate");
+    const days = Math.max(0, Math.floor((Date.now() - new Date(c.registered_at).getTime()) / 86400000));
+    return t("qc_rdap_r_date", c.registered_at.slice(0, 10), days);
   }
   // Optional: ask the domains' registries when they were registered. Only domain names go out.
   async function rdap() {
@@ -73,6 +82,8 @@
     try {
       Object.assign(checks, await PGRdap.lookup(last.a.lookup_domains));
       render(last.a = engine.evaluate(last.body, I.lang(), undefined, await extras()));
+      const out = $("rdap-result"); out.textContent = "";
+      for (const d of last.a.lookup_domains) out.append(el("li", { text: d + ": " + rdapLine(checks[d]) }));
       const unknown = last.a.lookup_domains.filter((d) => !checks[d] || checks[d].status === "UNKNOWN");
       if (unknown.length) say(t("qc_rdap_unknown", unknown.join(", ")));
     } catch (e) { say(t("qc_failed", e.message)); } finally { btn.disabled = false; }
@@ -105,7 +116,7 @@
     $("ioc-save").addEventListener("click", saveIocs);
     $("ioc-text").value = iocText(await loadIocs());
     $("check").addEventListener("input", countMessages);
-    $("check").addEventListener("reset", () => { setTimeout(countMessages, 0); $("result").hidden = true; last = null; checks = {}; });
+    $("check").addEventListener("reset", () => { setTimeout(countMessages, 0); $("result").hidden = true; last = null; checks = {}; $("rdap-result").textContent = ""; });
     applyLang();
   }
   init();

@@ -43,6 +43,6 @@ Only `https://` is accepted because the token goes with every request. `http://l
 
 ## Development
 ```bash
-bash scripts/build-engine-wasm.sh && node --test extension/test/lib.test.js extension/test/sso.test.js extension/test/engine.test.js extension/test/rdap.test.js   # pure logic, page reader, SSO and rule engine (WASM) tests
+bash scripts/build-engine-wasm.sh && node --test extension/test/lib.test.js extension/test/sso.test.js extension/test/engine.test.js extension/test/rdap.test.js extension/test/html-ids.test.js   # pure logic, page reader, SSO and rule engine (WASM) tests
 ```
 Files: `lib.js` (pure functions), `sso.js` (OIDC + PKCE), `page-reader.js` (function injected into the tab), `popup.*` (UI), `managed_schema.json` (settings delivered by policy).

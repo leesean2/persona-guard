@@ -85,6 +85,8 @@
       qc_ioc_save: "목록 저장", qc_ioc_saved: "{0}개를 저장했습니다.",
       qc_rdap: "도메인 등록일 확인 (선택)",
       qc_rdap_note: "메시지에 나온 도메인 이름만 해당 도메인의 등록 기관에 물어봅니다. 붙여 넣은 내용은 보내지 않습니다.",
+      qc_rdap_r_unknown: "조회하지 못했습니다(위험도에 영향 없음)", qc_rdap_r_nf: "등록 기관에 없는 도메인입니다",
+      qc_rdap_r_nodate: "등록돼 있지만 등록일은 공개되지 않았습니다", qc_rdap_r_date: "{0}에 등록됨 ({1}일 전)",
       qc_rdap_unknown: "조회하지 못한 도메인이 있습니다: {0}. 조회하지 못한 도메인은 위험도에 영향을 주지 않습니다.",
       // report form: reading the page is an option the person turns on
       hint_paste: "상대 계정과 받은 메시지를 직접 적거나 붙여 넣으세요. LinkedIn 화면에서 불러오는 기능은 아래에서 직접 켤 수 있습니다.",
@@ -170,6 +172,8 @@
       qc_ioc_save: "Save list", qc_ioc_saved: "Saved {0} entries.",
       qc_rdap: "Look up domain registration date (optional)",
       qc_rdap_note: "Only the domain names in the message are asked of each domain's registry. What you pasted is not sent.",
+      qc_rdap_r_unknown: "could not be looked up (no effect on the risk)", qc_rdap_r_nf: "not found at the registry",
+      qc_rdap_r_nodate: "registered, but the registration date is not published", qc_rdap_r_date: "registered {0} ({1} days ago)",
       qc_rdap_unknown: "Some domains could not be looked up: {0}. Domains that could not be looked up do not change the risk.",
       hint_paste: "Type or paste the contact's account and the messages you received. You can turn on reading the LinkedIn page below.",
       read_btn: "Load from this page (optional)",

@@ -230,7 +230,6 @@
     loginIntro(); fillTypes(); countMessages();
     if (page) $("hint").textContent = t("hint_paste");
     const lv = $("level"); if (lv.dataset.level) lv.textContent = L.levelLabel(lv.dataset.level);
-    const pl = $("pre-level"); if (pl.dataset.level) pl.textContent = L.levelLabel(pl.dataset.level);
   }
   async function switchLang() {
     const next = I.lang() === "ko" ? "en" : "ko";

@@ -43,6 +43,6 @@ LinkedIn에서 받은 의심스러운 접촉(가짜 리크루터, 코딩 과제 
 
 ## 개발
 ```bash
-bash scripts/build-engine-wasm.sh && node --test extension/test/lib.test.js extension/test/sso.test.js extension/test/engine.test.js extension/test/rdap.test.js   # 순수 로직·페이지 리더·SSO·오프라인 확인 규칙 엔진(WASM) 테스트
+bash scripts/build-engine-wasm.sh && node --test extension/test/lib.test.js extension/test/sso.test.js extension/test/engine.test.js extension/test/rdap.test.js extension/test/html-ids.test.js   # 순수 로직·페이지 리더·SSO·오프라인 확인 규칙 엔진(WASM) 테스트
 ```
 `lib.js`(순수 함수), `sso.js`(OIDC+PKCE), `page-reader.js`(탭에 주입되는 읽기 함수), `popup.*`(신고 화면), `check.*`·`engine.js`·`rdap.js`(빠른 확인, WASM 엔진 로더, 도메인 등록일 조회), `managed_schema.json`(정책으로 받는 설정)으로 나뉩니다.

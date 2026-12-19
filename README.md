@@ -185,7 +185,7 @@ tests/            smoke, corpus, PostgreSQL integration   docs/             anal
 ./scripts/dev.sh check        # fmt + clippy + tests + PostgreSQL integration, in Docker (same as CI)
 cargo test                    # unit, HTTP smoke, corpus tests (no database or network)
 DATABASE_URL=postgres://user:pass@localhost:5432/postgres cargo test --features db-tests
-bash scripts/build-engine-wasm.sh && node --test extension/test/lib.test.js extension/test/sso.test.js extension/test/engine.test.js extension/test/rdap.test.js   # extension (Node 20+)
+bash scripts/build-engine-wasm.sh && node --test extension/test/lib.test.js extension/test/sso.test.js extension/test/engine.test.js extension/test/rdap.test.js extension/test/html-ids.test.js   # extension (Node 20+)
 ./scripts/onprem-test.sh      # closed-network simulation with Mattermost, RDAP and alert relays
 ```
 
