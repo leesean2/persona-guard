@@ -131,3 +131,16 @@ test("the indicator list: @ is an account, links are cut down to the host, junk 
   assert.deepEqual(L.parseIocs("Bad.Example\n# note\nhttps://evil.test/path?x=1\n@Fake_HR\nnot a domain\n\nx"),
     { domains: ["bad.example", "evil.test"], handles: ["fake_hr"] });
 });
+
+test("quick check: a profile alone is enough, with typed counts and domains", () => {
+  const b = L.buildCheck({ handle: "@jane-doe", companyDomain: "https://www.Acme.com/about", companyDomainVerified: true,
+    senderEmail: "Recruiter@acme-corp.com", followers: "1,200", following: "x", posts: "3" });
+  assert.equal(b.handle, "jane-doe");
+  assert.equal(b.snapshot.followers_count, 1200);
+  assert.equal(b.snapshot.following_count, undefined);
+  assert.equal(b.snapshot.post_count, 3);
+  assert.equal(b.snapshot.sender_email_domain, "acme-corp.com");
+  assert.equal(b.snapshot.claimed_company_domain, "acme.com");
+  assert.equal(b.snapshot.claimed_company_domain_source, "VERIFIED");
+  assert.throws(() => L.buildCheck({}), /./);
+});

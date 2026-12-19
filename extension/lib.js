@@ -49,6 +49,21 @@
     }).filter((m) => m.body);
   }
 
+  // Optional profile facts the person typed: counts as whole numbers, domains without any "@name" part.
+  function profileFields(f) {
+    const num = (v) => { const s = String(v == null ? "" : v).replace(/[,\s]/g, ""); return /^\d{1,9}$/.test(s) ? Number(s) : undefined; };
+    const dom = (v) => { const s = String(v || "").trim().toLowerCase().replace(/^[a-z][a-z0-9+.-]*:\/\//, "").split(/[\/?#\s]/)[0].replace(/^.*@/, "").replace(/^www\./, "").replace(/\.+$/, ""); return /^[a-z0-9.-]+\.[a-z0-9-]{2,}$/.test(s) ? s : undefined; };
+    const out = {};
+    const fo = num(f.followers), fg = num(f.following), po = num(f.posts);
+    if (fo !== undefined) out.followers_count = fo;
+    if (fg !== undefined) out.following_count = fg;
+    if (po !== undefined) out.post_count = po;
+    const sd = dom(f.senderEmail), cd = dom(f.companyDomain);
+    if (sd) out.sender_email_domain = sd;
+    if (cd) { out.claimed_company_domain = cd; out.claimed_company_domain_source = f.companyDomainVerified ? "VERIFIED" : "CONTACT"; }
+    return out;
+  }
+
   // The request body of `POST /reports`, or throws an Error with a sentence for the reporter.
   function buildReport(f) {
     const handle = String(f.handle || "").trim();
@@ -74,7 +89,7 @@
       attachments_received: !!f.attachments,
       action_taken: opt(f.actionTaken),
       urls,
-      snapshot: { claimed_title: opt(f.claimedTitle), claimed_company: opt(f.claimedCompany) },
+      snapshot: Object.assign({ claimed_title: opt(f.claimedTitle), claimed_company: opt(f.claimedCompany) }, profileFields(f)),
       messages,
     };
     if (new TextEncoder().encode(JSON.stringify(body)).length > MAX_BODY_BYTES) throw new Error(t("too_long"));
@@ -85,9 +100,10 @@
   // (nothing is filed). Throws when there is nothing to score.
   function buildCheck(f) {
     const has = String(f.messages || "").trim() || String(f.claimedTitle || "").trim() || String(f.claimedCompany || "").trim()
+      || String(f.handle || "").trim() || Object.keys(profileFields(f)).length
       || (f.requestTypes || []).length || f.attachments || (f.channel && f.channel !== "LINKEDIN");
     if (!has) throw new Error(t("qc_empty"));
-    return buildReport(Object.assign({}, f, { handle: "quick-check", summary: "quick check", profileUrl: "", actionTaken: "" }));
+    return buildReport(Object.assign({}, f, { handle: String(f.handle || "").trim().replace(/^@/, "") || "quick-check", summary: "quick check", profileUrl: "", actionTaken: "" }));
   }
   // The person's own indicator list, one entry per line: `@name` is an account, anything else a
   // domain (a pasted link is cut down to its host). Kept on this device only.

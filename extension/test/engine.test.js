@@ -43,7 +43,7 @@ test("input errors come back as errors, the engine keeps working", async () => {
 
 test("the offline check needs something to score and files nothing about the contact", () => {
   I.setLang("en");
-  assert.throws(() => L.buildCheck({ messages: "  ", channel: "LINKEDIN" }), /Paste at least one/);
+  assert.throws(() => L.buildCheck({ messages: "  ", channel: "LINKEDIN" }), /Enter at least one/);
   const b = L.buildCheck({ claimedTitle: "CEO", profileUrl: "https://www.linkedin.com/in/someone/" });
   assert.equal(b.handle, "quick-check");
   assert.equal(b.profile_url, null);
@@ -80,4 +80,12 @@ test("the steps are worded for one person, not for a security team", async () =>
     assert.doesNotMatch(text, /보안팀 검토를 기다리|wait for the security team/);
     assert.doesNotMatch(text, /Report again|다시 신고/);
   }
+});
+
+test("a profile alone (no conversation) can raise a signal on the device", async () => {
+  const e = await engine;
+  const body = L.buildCheck({ claimedCompany: "Acme", companyDomain: "acme.com", senderEmail: "hr@acme-careers.net", followers: "4", posts: "0", claimedTitle: "CEO" });
+  const a = e.evaluate(body, "en", NOW);
+  assert.ok(a.signals.length > 0, JSON.stringify(a));
+  assert.ok(a.signals.some((s) => /^(META|IDENT)_/.test(s.rule)), JSON.stringify(a.signals));
 });

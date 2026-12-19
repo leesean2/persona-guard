@@ -22,6 +22,20 @@
     <input id="claimed_title" maxlength="300"></label>
   <label><span data-i18n="qc_company">프로필에 적힌 회사</span>
     <input id="claimed_company" maxlength="300"></label>
+  <details id="profile-box">
+    <summary data-i18n="qc_profile_title">프로필 정보 (선택)</summary>
+    <p class="muted small" data-i18n="qc_profile_help">대화가 없어도 프로필만으로 점검할 수 있습니다. 아는 것만 넣으세요. 이 기기 안에서만 계산합니다.</p>
+    <label><span data-i18n="qc_handle">상대 계정 (프로필 주소 끝부분)</span>
+      <input id="handle" maxlength="100" spellcheck="false" placeholder="jane-doe-123"></label>
+    <label><span data-i18n="qc_company_domain">회사 공식 도메인</span>
+      <input id="company_domain" maxlength="200" spellcheck="false" placeholder="acme.com"></label>
+    <label class="check"><input id="company_domain_verified" type="checkbox"> <span data-i18n="qc_domain_verified">회사 공식 사이트에서 직접 확인한 도메인입니다</span></label>
+    <label><span data-i18n="qc_sender_email">연락받은 이메일 (주소 또는 도메인)</span>
+      <input id="sender_email" maxlength="320" spellcheck="false" placeholder="recruiter@acme-corp.com"></label>
+    <label><span data-i18n="qc_followers">팔로워 수</span> <input id="followers" inputmode="numeric" maxlength="9"></label>
+    <label><span data-i18n="qc_following">팔로잉 수</span> <input id="following" inputmode="numeric" maxlength="9"></label>
+    <label><span data-i18n="qc_posts">게시물 수</span> <input id="posts" inputmode="numeric" maxlength="9"></label>
+  </details>
   <fieldset>
     <legend data-i18n="asked">무엇을 요청했나요</legend>
     <div id="types" class="checks"></div>

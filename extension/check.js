@@ -47,6 +47,8 @@
         messages: $("messages").value, claimedTitle: $("claimed_title").value, claimedCompany: $("claimed_company").value,
         requestTypes: [...$("types").querySelectorAll("input:checked")].map((c) => c.value),
         attachments: $("attachments").checked, channel: $("channel").value,
+        handle: $("handle").value, companyDomain: $("company_domain").value, companyDomainVerified: $("company_domain_verified").checked,
+        senderEmail: $("sender_email").value, followers: $("followers").value, following: $("following").value, posts: $("posts").value,
       });
     } catch (e) { say(e.message); return; }
     try {
