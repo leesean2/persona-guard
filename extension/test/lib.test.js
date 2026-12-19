@@ -144,3 +144,12 @@ test("quick check: a profile alone is enough, with typed counts and domains", ()
   assert.equal(b.snapshot.claimed_company_domain_source, "VERIFIED");
   assert.throws(() => L.buildCheck({}), /./);
 });
+
+test("profile facts are found in pasted text and used by the check", () => {
+  const f = L.findProfileFacts("Jane Doe\nSenior Recruiter\n팔로워 2,915명\n500+명 1촌\nhttps://www.linkedin.com/in/jane-doe-1/\nmail jane@Acme-Corp.com");
+  assert.deepEqual(f, { followers: 2915, senderEmail: "acme-corp.com", handle: "jane-doe-1" });
+  assert.equal(L.findProfileFacts("1,200 followers · 80 following").following, 80);
+  const b = L.buildCheck({ profileText: "팔로워 12명 팔로잉 900명" });
+  assert.equal(b.snapshot.followers_count, 12);
+  assert.equal(b.snapshot.following_count, 900);
+});

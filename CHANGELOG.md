@@ -26,6 +26,7 @@ All notable changes. Versions follow [Semantic Versioning](https://semver.org/);
 - A score of `-0` no longer appears in assessments.
 
 ### Changed
+- Quick check: follower/following/post counts, email and profile link are now found in profile text the person pastes (and shown) instead of typed; a "신고하기로 넘기기" / "Continue to a report" button pre-fills the report form (no description, nothing sent) once the person has seen the result and chooses to report. 프로필 글에서 숫자를 찾아 표시, 확인 후 신고 양식으로 넘기는 버튼.
 - Extension quick check: optional profile details (contact's account, company's official domain, email they wrote from, follower/following/post counts) so a profile can be checked without any conversation, on the device only. The report form is unchanged: it still needs a description of what happened, so nobody is filed on a profile alone. 대화 없이 프로필만 기기 안에서 점검, 신고는 사건 설명 필수 유지.
 - Extension screen reading now returns only the page address and the text the person selected; it no longer scrapes names or titles from the page layout (it stopped working on current LinkedIn pages, and the narrower read lowers terms-of-service risk). Button renamed "선택한 글 불러오기" / "Load selected text". 화면 읽기는 주소와 직접 선택한 글만.
 - **Removed** the optional LinkedIn profile enrichment (Monid, `LINKEDIN_ENRICH*`) after legal review; the `profile_enrichments` table is dropped (migration 0015). The variables are now ignored. 외부 프로필 API 보강 기능을 법률 검토에 따라 제거(환경 변수는 무시됨).

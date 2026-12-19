@@ -64,6 +64,27 @@
     return out;
   }
 
+  // Numbers and addresses found in profile text the person pasted ("팔로워 2,915명", "1,200 followers",
+  // an email, a profile link). Nothing is read from the page; the panel shows what was found.
+  function findProfileFacts(text) {
+    const s = String(text || "");
+    const n = (v) => { const x = String(v || "").replace(/[,\s]/g, ""); return /^\d{1,9}$/.test(x) ? Number(x) : undefined; };
+    const pick = (res) => { for (const re of res) { const m = s.match(re); if (m) { const v = n(m[1] || m[2]); if (v !== undefined) return v; } } return undefined; };
+    const out = {};
+    const fo = pick([/팔로워\s*([\d,]+)\s*명?/, /([\d,]+)\s*(?:\+\s*)?(?:followers?|팔로워)/i]);
+    const fg = pick([/팔로잉\s*([\d,]+)\s*명?/, /([\d,]+)\s*following/i]);
+    const po = pick([/게시물\s*([\d,]+)\s*개?/, /([\d,]+)\s*posts?\b/i]);
+    if (fo !== undefined) out.followers = fo;
+    if (fg !== undefined) out.following = fg;
+    if (po !== undefined) out.posts = po;
+    const em = s.match(/[A-Za-z0-9._%+-]+@([A-Za-z0-9.-]+\.[A-Za-z]{2,})/);
+    if (em) out.senderEmail = em[1].toLowerCase();
+    const link = s.match(/https?:\/\/[^\s)]*linkedin\.com\/in\/[^\s)]+/i);
+    const prof = link && linkedinProfile(link[0]);
+    if (prof) out.handle = prof.slug;
+    return out;
+  }
+
   // The request body of `POST /reports`, or throws an Error with a sentence for the reporter.
   function buildReport(f) {
     const handle = String(f.handle || "").trim();
@@ -96,9 +117,11 @@
     return body;
   }
 
+  const stripEmpty = (o) => Object.fromEntries(Object.entries(o).filter(([, v]) => v !== "" && v != null));
   // The body the offline check scores on this device: a report body without who or what happened
   // (nothing is filed). Throws when there is nothing to score.
   function buildCheck(f) {
+    f = Object.assign({}, findProfileFacts(f.profileText), stripEmpty(f));
     const has = String(f.messages || "").trim() || String(f.claimedTitle || "").trim() || String(f.claimedCompany || "").trim()
       || String(f.handle || "").trim() || Object.keys(profileFields(f)).length
       || (f.requestTypes || []).length || f.attachments || (f.channel && f.channel !== "LINKEDIN");
@@ -165,6 +188,6 @@
     };
   }
 
-  const api = { resolveConfig, linkedinProfile, serverOrigin, parseMessages, buildReport, buildCheck, parseIocs, mustStop, explain, prefill, requestTypes, levelLabel, MAX_MESSAGES };
+  const api = { findProfileFacts, resolveConfig, linkedinProfile, serverOrigin, parseMessages, buildReport, buildCheck, parseIocs, mustStop, explain, prefill, requestTypes, levelLabel, MAX_MESSAGES };
   if (typeof module === "object" && module.exports) module.exports = api; else root.PGLib = api;
 })(typeof self !== "undefined" ? self : this);
