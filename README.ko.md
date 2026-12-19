@@ -203,6 +203,7 @@ cargo run --release
 | POST | `/reports/:id/messages` | 신고 소유자만 | 대화 원문 메시지 추가 (신고와 동일한 보관기간 적용) |
 | POST | `/reports/:id/reassess` | ANALYST+ | 최신 메시지·규칙·IOC 기준으로 재평가 수행 |
 | POST | `/assessments/preview` | ANALYST+ | 저장 없이 규칙 엔진 드라이런 평가 |
+| POST | `/precheck` | MEMBER+ | 구성원이 직접 입력·붙여넣은 프로필/대화 한 건의 빠른 확인: 저장 없음, 근거 없이 라벨만, 조언일 뿐 차단하지 않음 |
 | GET | `/cases`, `/cases/:id` | ANALYST+ | 케이스 목록(심각도순, 투표 현황 `votes` 포함) 및 타임라인 조회 |
 | PATCH | `/cases/:id` | ANALYST+ | 상태(`NEW`/`IN_REVIEW`)·담당자 변경 (**닫힌 케이스 재오픈은 사유와 함께 `ANALYST`만**, 관리자는 불가) |
 | POST | `/cases/:id/comments` | ANALYST+ | 케이스 코멘트 작성 |

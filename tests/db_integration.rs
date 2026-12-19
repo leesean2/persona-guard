@@ -2515,3 +2515,49 @@ async fn metrics_need_the_token_and_show_only_counts(pool: PgPool) {
     assert!(body.contains("persona_guard_cases{status=\"NEW\"} 0"));
     assert!(body.contains("persona_guard_reports 0"));
 }
+
+#[sqlx::test(migrations = "./migrations")]
+async fn precheck_is_open_to_members_stores_nothing_and_hides_evidence(pool: PgPool) {
+    let (_st, app) = setup(pool.clone()).await;
+    let member = bearer(Uuid::new_v4(), Role::Member);
+    let body = json!({
+        "platform": "LINKEDIN", "handle": "@recruiter", "channel": "TELEGRAM",
+        "summary": "-", "request_types": ["REMOTE_CONTROL"], "attachments_received": true,
+        "snapshot": { "claimed_title": "CEO" },
+        "messages": [{ "direction": "INBOUND", "body": "Please clone the repo and run it" }],
+    });
+    let counts = || {
+        let pool = pool.clone();
+        async move {
+            sqlx::query_as::<_, (i64, i64, i64, i64)>(
+                "SELECT (SELECT count(*) FROM reports), (SELECT count(*) FROM cases),
+                        (SELECT count(*) FROM assessments), (SELECT count(*) FROM audit_logs)",
+            )
+            .fetch_one(&pool)
+            .await
+            .unwrap()
+        }
+    };
+    // The first request of a new user provisions the account (and audits that); warm up with it.
+    let (code, _) = call(&app, Method::GET, "/reports?limit=1", &member, None).await;
+    assert_eq!(code, StatusCode::OK);
+    let before = counts().await;
+
+    let (code, r) = call(&app, Method::POST, "/precheck", &member, Some(body)).await;
+    assert_eq!(code, StatusCode::OK, "{r}");
+    assert_eq!(r["stored"], false);
+    assert!(r["level"].is_string() && r["score"].is_number(), "{r}");
+    for s in r["signals"].as_array().unwrap() {
+        assert!(s["label"].is_string(), "{s}");
+        assert!(
+            s.get("explanation").is_none() && s.get("evidence").is_none(),
+            "{s}"
+        );
+    }
+
+    let after = counts().await;
+    assert_eq!(before, after, "a precheck must write nothing");
+
+    let (code, _) = call(&app, Method::POST, "/precheck", "", Some(json!({}))).await;
+    assert_eq!(code, StatusCode::UNAUTHORIZED);
+}

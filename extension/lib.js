@@ -51,8 +51,10 @@
   }
 
   // The request body of `POST /reports`, or throws an Error with a sentence for the reporter.
-  function buildReport(f) {
-    const handle = String(f.handle || "").trim(), summary = String(f.summary || "").trim();
+  function buildReport(f, opts) {
+    const handle = String(f.handle || "").trim();
+    // A quick check has no write-up yet: the server only needs a non-empty summary to run the rules.
+    const summary = String(f.summary || "").trim() || (opts && opts.precheck ? "-" : "");
     if (!handle) throw new Error(t("need_handle"));
     if (!summary) throw new Error(t("need_summary"));
     const profileUrl = String(f.profileUrl || "").trim();

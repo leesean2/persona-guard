@@ -179,6 +179,26 @@
     } finally { btn.disabled = false; btn.textContent = t("submit"); }
   }
 
+  // Quick check: runs the rules on what is in the form (typed or pasted by the user) without
+  // filing anything. Nothing is stored server-side and nothing blocks the user.
+  async function precheck() {
+    let body;
+    try { body = L.buildReport(values(), { precheck: true }); } catch (e) { say(e.message, "err"); return; }
+    const btn = $("precheck"); btn.disabled = true;
+    try {
+      const r = await api("/precheck", { method: "POST", body: JSON.stringify(body) });
+      $("pre").hidden = false;
+      $("pre-level").dataset.level = r.level; $("pre-level").textContent = L.levelLabel(r.level);
+      const sig = $("pre-signals"); sig.textContent = "";
+      for (const s of r.signals || []) sig.append(el("li", { text: s.label || s.rule }));
+      const act = $("pre-actions"); act.textContent = "";
+      for (const x of r.recommended_actions || []) act.append(el("li", { text: String(x) }));
+    } catch (e) {
+      say(e.message, "err");
+      if (e.status === 401) await disconnect();
+    } finally { btn.disabled = false; }
+  }
+
   function renderDone(r) {
     $("done-id").textContent = String(r.report_id || "").slice(0, 8);
     const a = r.assessment;
@@ -210,6 +230,7 @@
     loginIntro(); fillTypes(); countMessages();
     if (page) { const h = $("hint"); h.textContent = t(page.onLinkedIn ? "hint_on" : "hint_off"); }
     const lv = $("level"); if (lv.dataset.level) lv.textContent = L.levelLabel(lv.dataset.level);
+    const pl = $("pre-level"); if (pl.dataset.level) pl.textContent = L.levelLabel(pl.dataset.level);
   }
   async function switchLang() {
     const next = I.lang() === "ko" ? "en" : "ko";
@@ -223,8 +244,9 @@
     $("login").addEventListener("submit", connect);
     $("sso-btn").addEventListener("click", ssoClick);
     $("report").addEventListener("submit", submit);
+    $("precheck").addEventListener("click", precheck);
     $("report").addEventListener("reset", () => { setTimeout(() => { countMessages(); saveDraft(); }, 0); });
-    $("report").addEventListener("input", () => { countMessages(); saveDraft(); });
+    $("report").addEventListener("input", () => { countMessages(); saveDraft(); $("pre").hidden = true; });
     $("disconnect").addEventListener("click", disconnect);
     $("again").addEventListener("click", openForm);
     await loadConfig(); applyLang();
