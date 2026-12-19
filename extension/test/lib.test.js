@@ -78,20 +78,19 @@ const fakeDoc = ({ h1, headline, link, selection } = {}) => {
 };
 const loc = (href) => { const u = new URL(href); return { href, hostname: u.hostname, pathname: u.pathname }; };
 
-test("page reader: profile page", () => {
+test("page reader: profile page gives the address and the selected text only", () => {
   const r = readLinkedInPage(fakeDoc({ h1: "  Jane   Doe ", headline: "Senior Recruiter at Acme", selection: "hello" }),
     loc("https://www.linkedin.com/in/jane-doe/"));
-  assert.deepEqual(r, { onLinkedIn: true, url: "https://www.linkedin.com/in/jane-doe/", profileHref: "", name: "Jane Doe", headline: "Senior Recruiter at Acme", selection: "hello" });
+  assert.deepEqual(r, { onLinkedIn: true, url: "https://www.linkedin.com/in/jane-doe/", selection: "hello" });
   const form = L.prefill(r);
   assert.equal(form.handle, "jane-doe");
   assert.equal(form.profileUrl, "https://www.linkedin.com/in/jane-doe/");
 });
 
-test("page reader: conversation takes the other person's link from the thread header", () => {
+test("page reader: conversation gives only the selected text", () => {
   const r = readLinkedInPage(fakeDoc({ link: { text: "Jane Doe", href: "https://www.linkedin.com/in/jane-doe/" }, selection: "Jane Doe\n10:01\nhi" }),
     loc("https://www.linkedin.com/messaging/thread/2-abc/"));
-  assert.equal(r.profileHref, "https://www.linkedin.com/in/jane-doe/");
-  assert.equal(L.prefill(r).handle, "jane-doe");
+  assert.equal(L.prefill(r).handle, "");
   assert.equal(L.prefill(r).selection, "Jane Doe\n10:01\nhi");
 });
 

@@ -70,7 +70,7 @@ Deploy by management policy so staff never type a server address. Linux example 
 
 ## 5. What staff see
 1. The **persona-guard report** icon is pinned to the toolbar.
-2. They type or paste what the contact sent (or, if they turned on "Load from this page", select the part of the conversation and press that button).
+2. They type or paste what the contact sent (or, if they turned on "Load selected text", select the part of the conversation and press that button).
 3. The first time they press **Sign in with company SSO**; the company login window opens and the browser asks once whether the extension may reach the server and the IdP (optional host permissions cannot be pre-granted by policy).
 4. They check the form and press **Report**; the automatic assessment appears at once.
 The sign-in lives in browser memory only. An expired ID token is renewed silently while the IdP session is alive, otherwise the user is asked to sign in again.
