@@ -87,7 +87,7 @@ The sign-in lives in browser memory only. An expired ID token is renewed silentl
 - **Description wording**: do not use "collect / extract / scrape LinkedIn profiles". Describe it as a phishing and fraud risk check for text the user types or selects, plus an in-house security report tool. Say that reading the screen is an option the user turns on and that pasting is the default.
 - **Limited Use and data-usage disclosure**: state that user data is used only for the single purpose of phishing/fraud risk checks and in-house security reports, never for ads, profiling, sale to third parties or AI training, and say the same in the privacy policy, with its link published.
 - Listings can be taken down after a rights-holder complaint, so prepare a private in-house distribution route (for example the Google Workspace admin console) as well.
-- Legal questions are collected in `docs/legal-review.ko.md`.
+- Legal questions are collected in `docs/legal-review.md`.
 
 ## Known limits
 - The extension ID exists only after publishing, so IdP registration (step 2) and policy (step 4) come after publishing.

@@ -14,8 +14,7 @@
   const requestTypes = () => TYPE_CODES.map((c) => [c, t("ty_" + c)]);
   const levelLabel = (l) => (["LOW", "MEDIUM", "HIGH", "CRITICAL"].includes(l) ? t("lv_" + l) : String(l));
 
-  // `https://www.linkedin.com/in/<slug>/` for a member profile link, else null. Same shape the
-  // server accepts for a profile lookup (src/enrich.rs).
+  // `https://www.linkedin.com/in/<slug>/` for a member profile link, else null.
   function linkedinProfile(raw) {
     let u;
     try { u = new URL(String(raw || "").trim()); } catch (_) { return null; }

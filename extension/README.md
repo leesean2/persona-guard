@@ -40,7 +40,6 @@ LinkedIn에서 받은 의심스러운 접촉(가짜 리크루터, 코딩 과제 
 ## 한계
 - LinkedIn 화면 구조가 바뀌면 이름·소개 자동 채움이 비어 있을 수 있습니다. 프로필 주소와 계정은 주소창 URL에서 가져오므로 계속 동작하고, 비어 있으면 직접 적으면 됩니다.
 - 회사 전체 배포(스토어 비공개 게시, 정책으로 강제 설치, SSO 사전 설정)는 [`docs/extension-deployment.md`](../docs/extension-deployment.md)를 따릅니다. `bash scripts/pack-extension.sh`가 스토어에 올릴 zip을 만듭니다.
-- 서버의 LinkedIn 프로필 보충 조회(`LINKEDIN_ENRICH`)를 켜 두면, 신고된 프로필 주소로 직함·회사 등 빈 항목이 서버에서 보충됩니다.
 
 ## 개발
 ```bash

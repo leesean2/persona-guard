@@ -10,4 +10,4 @@ Please include / 포함할 내용: affected version or commit, steps to reproduc
 The server (`src/`), the web screens (`static/`), and the browser extension (`extension/`). Deployment hardening (TLS, network policy, secrets management) is the operator's responsibility; see the README. 배포 환경의 TLS·네트워크·비밀 관리는 운영자 책임입니다.
 
 ## Secrets / 비밀 값
-Never commit `JWT_SECRET`, `LINKEDIN_ENRICH_API_KEY`, `POSTGRES_PASSWORD` or tokens. If one leaks, rotate it immediately. 유출되면 즉시 재발급하세요.
+Never commit `JWT_SECRET`, `POSTGRES_PASSWORD` or tokens. If one leaks, rotate it immediately. 유출되면 즉시 재발급하세요.

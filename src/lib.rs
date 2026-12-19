@@ -12,7 +12,6 @@ pub mod db;
 pub mod detection;
 pub mod domain;
 pub mod domaincheck;
-pub mod enrich;
 pub mod error;
 pub mod i18n;
 pub mod jwt_crypto;
@@ -56,8 +55,6 @@ pub struct AppState {
     pub provisioning: provision::Provisioning,
     /// RDAP lookups for identity domains (see `domaincheck`); `None` = stored answers only.
     pub domain_checker: Option<std::sync::Arc<domaincheck::Checker>>,
-    /// LinkedIn profile lookups for reported profile urls (see `enrich`); `None` = off (default).
-    pub enricher: Option<std::sync::Arc<enrich::Enricher>>,
     /// Bearer token for `GET /metrics` (`METRICS_TOKEN`); `None` = the endpoint does not exist.
     pub metrics_token: Option<String>,
 }

@@ -17,7 +17,7 @@ use crate::{
         RuleContext,
     },
     domain::{extract_urls, RiskLevel, SnapshotInput},
-    domaincheck, enrich, text,
+    domaincheck, text,
 };
 
 pub struct Inputs {
@@ -31,46 +31,6 @@ pub struct Inputs {
     /// Stored registry answers for the identity and link domains. `load_inputs` only reads the
     /// cache; [`refresh_domain_checks`] asks the registry first.
     pub domain_checks: DomainChecks,
-    /// Stored LinkedIn profile lookup for this report, if any (see [`crate::enrich`]).
-    pub enrichment: Option<enrich::Stored>,
-    /// Snapshot fields that came from `enrichment` rather than from the reporter.
-    pub enriched_fields: Vec<&'static str>,
-}
-
-impl Inputs {
-    fn apply_enrichment(&mut self, stored: Option<enrich::Stored>) {
-        // A purged snapshot means the retention period is over; the enrichment went with it.
-        if let (false, Some(enrich::Lookup::Found(p))) =
-            (self.snapshot_missing, stored.as_ref().map(|s| &s.lookup))
-        {
-            self.enriched_fields = enrich::merge(&mut self.snapshot, p);
-        }
-        self.enrichment = stored;
-    }
-}
-
-/// Looks the reported LinkedIn profile up once (when `LINKEDIN_ENRICH` is on and nothing is
-/// stored yet) and fills the gaps of the snapshot with it. Used where a new assessment is stored;
-/// rule simulation does not call it and works from stored answers only. Never fails because of
-/// the lookup itself.
-pub async fn refresh_enrichment(
-    pool: &PgPool,
-    enricher: Option<&enrich::Enricher>,
-    report_id: Uuid,
-    inputs: &mut Inputs,
-) -> Result<(), sqlx::Error> {
-    if inputs.enrichment.is_some() || inputs.snapshot_missing {
-        return Ok(());
-    }
-    let stored = enrich::ensure(
-        pool,
-        enricher,
-        report_id,
-        inputs.stored.profile_url.as_deref(),
-    )
-    .await?;
-    inputs.apply_enrichment(stored);
-    Ok(())
 }
 
 /// Registered domains a registry lookup is worth: the identity claims in `snapshot`, then the
@@ -101,15 +61,7 @@ pub async fn load_inputs(pool: &PgPool, report_id: Uuid) -> Result<Option<Inputs
         None => None,
     };
     let snapshot_missing = loaded.is_none();
-    let mut snapshot = loaded.unwrap_or_default();
-    // Fill the reporter's gaps from a stored profile lookup before anything reads the snapshot.
-    let enrichment = enrich::load(pool, report_id).await?;
-    let mut enriched_fields = Vec::new();
-    if let (false, Some(enrich::Lookup::Found(p))) =
-        (snapshot_missing, enrichment.as_ref().map(|s| &s.lookup))
-    {
-        enriched_fields = enrich::merge(&mut snapshot, p);
-    }
+    let snapshot = loaded.unwrap_or_default();
 
     let mut urls = extract_urls(&stored.summary);
     urls.extend(stored.urls.iter().cloned());
@@ -131,8 +83,6 @@ pub async fn load_inputs(pool: &PgPool, report_id: Uuid) -> Result<Option<Inputs
         snapshot_missing,
         urls,
         image_seen,
-        enrichment,
-        enriched_fields,
     }))
 }
 

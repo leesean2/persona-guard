@@ -10,7 +10,6 @@ All notable changes. Versions follow [Semantic Versioning](https://semver.org/);
 - `POST /precheck` (server, members): stateless rule check of one pasted profile or conversation, labels only. No longer used by the popup, kept for integrations.
 
 - Report-driven review service: 25 explainable rules, evaluation queue, analyst quorum voting, alert webhook and final-verdict alerts, audit log, labeled-data export. 신고 기반 검토 서비스.
-- Optional LinkedIn profile enrichment of the reported profile URL (`LINKEDIN_ENRICH`, off by default).
 - Browser extension (Manifest V3) with a report button and company SSO (OIDC + PKCE), enterprise policy kit.
 - Korean and English everywhere: server text (`APP_LANG`), report form and analyst console (language switch), extension popup. 서버 문구·웹 화면·확장 팝업 한/영 지원.
 - Bilingual README, analyst guide, extension deployment guide, operations guide; Apache-2.0 license, SECURITY, CONTRIBUTING.
@@ -27,4 +26,6 @@ All notable changes. Versions follow [Semantic Versioning](https://semver.org/);
 - A score of `-0` no longer appears in assessments.
 
 ### Changed
+- **Removed** the optional LinkedIn profile enrichment (Monid, `LINKEDIN_ENRICH*`) after legal review; the `profile_enrichments` table is dropped (migration 0015). The variables are now ignored. 외부 프로필 API 보강 기능을 법률 검토에 따라 제거(환경 변수는 무시됨).
+- After `RETENTION_DAYS` the reporter's write-up, quoting rule explanations, and the reported handle and profile URL are pseudonymized (migration 0016); rule codes, scores and verdicts stay. 보존 기간 뒤 가명화.
 - Extension: the report form no longer reads the page by default. "Load from this page" is an option the person turns on after a notice about the website's terms, and it reads only when the button is pressed. 확장: 화면 읽기는 기본 꺼짐, 사용자가 안내문을 보고 켜는 선택 기능.

@@ -76,20 +76,7 @@ async fn main() -> anyhow::Result<()> {
         );
     }
 
-    let enricher = match cfg.linkedin_enrich.clone() {
-        Some(c) => {
-            tracing::warn!(
-                api = %c.api_url, source = %c.source(), daily_limit = c.daily_limit,
-                "LINKEDIN_ENRICH=true: reported LinkedIn profile urls are sent to a third-party profile API"
-            );
-            Some(std::sync::Arc::new(persona_guard::enrich::Enricher::new(
-                c,
-            )?))
-        }
-        None => None,
-    };
     let state = AppState {
-        enricher,
         metrics_token: cfg.metrics_token,
         pool,
         jwt_secret: cfg.jwt_secret,

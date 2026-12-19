@@ -74,8 +74,6 @@ pub struct Config {
     /// An internal RDAP relay (`RDAP_RELAY_URL`) for networks without internet access: lookups
     /// go only to this one configured host, which asks the registries (see `domaincheck`).
     pub rdap_relay_url: Option<String>,
-    /// LinkedIn profile enrichment of reported profile urls (`LINKEDIN_ENRICH*`, off by default).
-    pub linkedin_enrich: Option<crate::enrich::EnrichConfig>,
 }
 
 impl Config {
@@ -211,9 +209,7 @@ impl Config {
             }
             _ => None,
         };
-        let linkedin_enrich = crate::enrich::EnrichConfig::from(|k| std::env::var(k).ok())?;
         Ok(Self {
-            linkedin_enrich,
             domain_checks,
             rdap_bootstrap_url,
             rdap_relay_url,

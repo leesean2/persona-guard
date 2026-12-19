@@ -74,7 +74,6 @@ Rollback: put the previous tag back. A migration is not undone automatically, so
 
 - **`JWT_SECRET`** (HS256 reporter/analyst tokens): change it and restart. Every token signed with the old secret stops working immediately, so reissue tokens (or move to SSO, where tokens come from your IdP and this secret can be unset).
 - **SSO**: the server fetches your IdP's signing keys, so IdP key rotation needs no change here. Changing `OIDC_AUDIENCE` or the client id needs the server and the extension policy changed together.
-- **`LINKEDIN_ENRICH_API_KEY`**: create the new key at the provider, change the variable, restart, then revoke the old key. Never put keys in the repository, tickets or chat.
 - **`POSTGRES_PASSWORD`**: change it in PostgreSQL (`ALTER USER`) and in the variable, then restart both.
 
 ## 6. Monitoring

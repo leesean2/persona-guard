@@ -40,7 +40,6 @@ Only `https://` is accepted because the token goes with every request. `http://l
 ## Limits
 - If LinkedIn changes its layout, name and headline auto-fill may come back empty. The profile URL and handle come from the address bar, so those keep working.
 - Company-wide rollout (private store listing, forced install by policy, SSO presets) is in [`docs/extension-deployment.en.md`](../docs/extension-deployment.en.md). `bash scripts/pack-extension.sh` builds the zip for the store.
-- If the server has `LINKEDIN_ENRICH` on, empty fields such as title and company are filled server-side from the reported profile URL.
 
 ## Development
 ```bash

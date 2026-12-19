@@ -305,7 +305,7 @@ pub struct StoredReport {
     pub snapshot_id: Option<Uuid>,
     /// When the reporter says the account first contacted them (account age is measured here).
     pub first_contact_at: Option<DateTime<Utc>>,
-    /// Profile url the reporter gave for the account (see `enrich`).
+    /// Profile url the reporter gave for the account.
     pub profile_url: Option<String>,
 }
 

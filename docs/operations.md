@@ -74,7 +74,6 @@ docker compose exec -T db pg_restore -U persona -d persona_guard_restore --no-ow
 
 - **`JWT_SECRET`**(HS256 신고자·분석가 토큰): 바꾸고 재시작합니다. 옛 비밀로 서명한 토큰은 즉시 무효가 되므로 토큰을 다시 발급하세요(SSO로 옮기면 토큰은 IdP가 발급하고 이 값은 비워도 됩니다).
 - **SSO**: 서버가 IdP의 서명 키를 가져오므로 IdP 키 교체는 여기서 할 일이 없습니다. `OIDC_AUDIENCE`나 클라이언트 ID를 바꾸면 서버와 확장 정책을 함께 바꿔야 합니다.
-- **`LINKEDIN_ENRICH_API_KEY`**: 제공처에서 새 키를 만들고, 변수를 바꾸고, 재시작한 뒤, 옛 키를 폐기합니다. 키를 저장소·티켓·채팅에 쓰지 마세요.
 - **`POSTGRES_PASSWORD`**: PostgreSQL(`ALTER USER`)과 변수를 함께 바꾸고 둘 다 재시작합니다.
 
 ## 6. 모니터링

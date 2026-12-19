@@ -60,9 +60,9 @@ Targeted attackers increasingly approach employees on LinkedIn and chat apps as 
 - Append-only audit log of views, votes, rule changes and reassessments.
 
 **Privacy and data minimization**
-- Raw messages and profile snapshots are deleted after `RETENTION_DAYS` (default 90); assessments and verdicts stay without personal detail.
+- Raw messages and profile snapshots are deleted after `RETENTION_DAYS` (default 90). At the same point the reporter's write-up, the rule explanations that quote the person's handle or links, and the reported handle and profile URL are pseudonymized (`removed-<id>`); rule codes, scores, levels and verdicts stay for rule tuning. Analyst notes and the audit log are kept as written.
 - Reporters see a receipt (and, in the extension, a risk level with plain reasons) but never IOC contents; analysts see everything.
-- Optional, off by default: enrich a *reported* LinkedIn profile URL via a third-party API (see below).
+- No third-party profile lookups: the former optional enrichment through a profile API was removed after legal review.
 
 **Operations**
 - Single Rust binary + PostgreSQL. Health (`/health`) and readiness (`/ready`) probes, graceful shutdown, rate limit per reporter (`REPORTS_PER_HOUR`), Docker image and compose file.
@@ -116,14 +116,12 @@ Everything is an environment variable; the full list with defaults is in [README
 | `ALERT_WEBHOOK_URL`, `ALERT_MIN_LEVEL`, `ALERT_DETAIL`, `ALERT_VERDICT` | Slack/Mattermost alerts |
 | `REPORTS_PER_HOUR` | Per-reporter rate limit (default 30, `0` = off) |
 | `DOMAIN_CHECKS`, `RDAP_RELAY_URL` | RDAP domain lookups, or route them through an internal relay |
-| `LINKEDIN_ENRICH`, `LINKEDIN_ENRICH_API_KEY` | Optional profile enrichment (off by default) |
 
 ### What the server connects to
 | To | When | What is sent | Turn off |
 |---|---|---|---|
 | Domain registries (RDAP) | domains in a report (default on) | domain names | `DOMAIN_CHECKS=false`, or `RDAP_RELAY_URL` for closed networks |
 | Alert webhook | high-risk assessments and verdicts, only if `ALERT_WEBHOOK_URL` is set | alert text (`ALERT_DETAIL` controls detail) | leave unset |
-| LinkedIn profile API (Monid) | only if `LINKEDIN_ENRICH=true` | one reported `linkedin.com/in/<slug>/` URL | off by default |
 | Your IdP | OIDC key (JWKS) fetch | nothing | leave `OIDC_ISSUER` unset |
 
 ## Authentication
@@ -133,7 +131,7 @@ Tokens are verified by their `alg`: HS256 with `JWT_SECRET` (`{"sub": <uuid>, "r
 | Method | Path | Role | Purpose |
 |---|---|---|---|
 | POST | `/reports` | MEMBER+ | File a report, optionally with the conversation (`messages`); `?wait_ms=N` (≤10 s) returns the assessment inline |
-| GET | `/reports`, `/reports/:id` | owner / ANALYST+ | Report, conversation, latest assessment (analysts also see enrichment) |
+| GET | `/reports`, `/reports/:id` | owner / ANALYST+ | Report, conversation, latest assessment |
 | POST | `/reports/:id/messages`, `/reports/:id/reassess` | owner / ANALYST+ | Add conversation messages; re-evaluate with current rules/IOCs |
 | POST | `/assessments/preview` | ANALYST+ | Dry-run the rule engine without storing |
 | POST | `/precheck` | MEMBER+ | Quick check of one profile/conversation the member entered: stateless, nothing stored, labels only (no evidence), advice never blocks |
@@ -156,9 +154,6 @@ Tokens are verified by their `alg`: HS256 with `JWT_SECRET` (`{"sub": <uuid>, "r
 
 Install for development: run `bash scripts/build-engine-wasm.sh`, open `chrome://extensions`, enable Developer mode, **Load unpacked**, pick `extension/`. Rollout guide: [`docs/extension-deployment.en.md`](docs/extension-deployment.en.md). Notes: [`extension/README.en.md`](extension/README.en.md).
 
-## Optional LinkedIn profile enrichment
-Off by default. With `LINKEDIN_ENRICH=true` and an API key, the evaluation worker looks up the *reported* profile URL once through a third-party profile API (default: Monid's free `sft` provider), stores the answer with the report's retention period, and fills only the snapshot fields the reporter left empty (title, company, location, bio, followers); the reporter's input always wins. Only the canonical profile URL is sent, there is no search, lookups never block scoring, and a daily limit (`LINKEDIN_ENRICH_DAILY_LIMIT`, default 30) applies. The data comes from the provider's own sources rather than LinkedIn's official API, so review privacy and platform terms before enabling it.
-
 ## Detection rules at a glance
 | Group | Codes |
 |---|---|
@@ -178,7 +173,7 @@ Running it in production (TLS proxy, backups, upgrades, key rotation, monitoring
 src/detection/    rule trait, the 25 rules, engine        src/quorum.rs     majority and no-majority logic
 src/api/          REST handlers                           src/notify.rs     webhook alerts and delivery worker
 src/queue.rs      evaluation workers                      src/oidc.rs       SSO token verification
-src/domaincheck.rs RDAP lookups + cache                   src/enrich.rs     optional profile enrichment
+src/domaincheck.rs RDAP lookups + cache
 src/retention.rs  data minimization jobs                  migrations/       PostgreSQL schema (0001…)
 static/report/    member report form                      static/analyst/   analyst console
 extension/        LinkedIn report-button extension        scripts/          dev, on-prem simulation, packaging

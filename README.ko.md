@@ -56,7 +56,7 @@
 - 조회·투표·규칙 변경·재평가를 남기는 추가 전용 감사 로그
 
 **개인정보 최소화**
-- 원문 메시지·프로필 스냅샷은 `RETENTION_DAYS`(기본 90일) 후 삭제하고 평가·판정은 개인정보 없이 남깁니다.
+- 원문 메시지·프로필 스냅샷은 `RETENTION_DAYS`(기본 90일) 후 삭제합니다. 같은 시점에 신고자가 쓴 설명, 상대의 핸들·링크를 인용한 규칙 설명문, 신고된 핸들과 프로필 주소를 가명화(`removed-<id>`)하고, 규칙 코드·점수·등급·판정은 규칙 튜닝용으로 남깁니다. 분석가 메모와 감사 로그는 쓴 그대로 보관합니다.
 - 신고자는 접수 영수증(확장에서는 위험 등급과 쉬운 설명)만 보고 IOC 내용은 보지 못합니다.
 - 선택 기능(기본 꺼짐): *신고된* LinkedIn 프로필 URL을 외부 API로 보충 조회
 
@@ -96,7 +96,6 @@ curl http://127.0.0.1:8080/ready                 # -> ready
 migrations/0001..0014.sql  스키마 (신고·케이스·쿼럼 투표·라운드 기록·평가 큐·알림 아웃박스·도메인 캐시·군집·보관기간)
 src/detection/             Rule trait + 탐지 규칙 25개 (metadata / sender / registration / request / ioc / brand / meeting / image / content / sequence), Engine
 src/domaincheck.rs         발신·회사·링크 도메인의 등록 여부·등록일을 RDAP로 조회하고 domain_checks에 캐시
-src/enrich.rs              (선택, 기본 꺼짐) 신고된 LinkedIn 프로필 URL의 공개 프로필을 외부 API로 조회해 snapshot 빈칸 보충
 src/scoring.rs             점수 합산·위험 등급(LOW/MEDIUM/HIGH/CRITICAL)·권장 조치
 src/quorum.rs              분석가 판정 쿼럼(홀수 3~9, 과반 일치 시 확정, 1인 1표) 과반 집계·3방향 불일치 처리·신호 피드백 과반 병합
 src/notify.rs              Slack/Mattermost 호환 웹훅 알림 구성(자동 판별 소견·공격 유형 요약·최종 판정 알림) 및 전송 워커
@@ -109,7 +108,7 @@ src/api/                   REST API (reports · cases · rules · iocs · cluste
 static/report/             구성원 신고 양식 (/report)
 extension/                 LinkedIn 신고 버튼 브라우저 확장 (Chrome/Edge, 기본은 직접 입력·붙여넣기, 화면 읽기는 선택 기능, 회사 SSO 로그인 지원 — extension/README.md, 사내 배포는 docs/extension-deployment.md)
 static/analyst/            분석가 웹 화면 (/analyst — 실시간 자동 갱신, 쿼럼 투표, 신호별 정오 피드백)
-docs/                      분석가 확인 절차(analyst-guide.md), 확장 사내 배포 가이드(extension-deployment.md), 운영 가이드(operations.md), 법무 검토 의견서 초안(legal-review.ko.md)
+docs/                      분석가 확인 절차(analyst-guide.md), 확장 사내 배포 가이드(extension-deployment.md), 운영 가이드(operations.md), 법무 검토 의견서 초안(legal-review.md)
 scripts/                   온프레미스 시뮬레이션(onprem-test.sh, RDAP·알림 중계, Mattermost 브리지), 개발 스크립트(dev.sh), 확장 패키징(pack-extension.sh)
 tests/                     단위·스모크(api_smoke)·시퀀스 말뭉치(sequence_corpus)·DB 통합(db_integration, alert_delivery, oidc_flow)
 extension/test/            확장 단위 테스트 (Node 내장 테스트 러너, 의존성 없음)
@@ -137,9 +136,6 @@ export USER_SYNC_TTL_SECS=60            # 역할·활성 상태 캐시 TTL (기�
 export DOMAIN_CHECKS=true               # 발신·회사·링크 도메인 RDAP 등록일 조회 (기본 true)
 export RDAP_BOOTSTRAP_URL=https://data.iana.org/rdap/dns.json   # 기본값 (https만 허용)
 # export RDAP_RELAY_URL=http://rdap-relay:8080   # 폐쇄망: RDAP 조회를 내부 중계로만 전달
-# export LINKEDIN_ENRICH=true                      # 신고된 LinkedIn 프로필 자동 조회 (기본 꺼짐, 아래 절 참고)
-# export LINKEDIN_ENRICH_API_KEY=...               #   위를 켤 때 필수 (Monid 키). 레포·로그에 남기지 말고 비밀 저장소로 주입
-# export LINKEDIN_ENRICH_DAILY_LIMIT=30            #   하루 조회 상한 (기본 30, 0=제한 없음)
 cargo run --release
 ```
 시작 시 마이그레이션을 적용하고 `RULE_SPECS`의 기본 규칙 25개를 `detection_rules`에 시드합니다(이미 있으면 기존 설정을 보존).
@@ -149,7 +145,6 @@ cargo run --release
 |---|---|---|---|
 | 도메인 등록 기관(RDAP) | 신고의 발신·회사·링크 도메인 조회 (기본 켜짐) | 도메인 이름 | `DOMAIN_CHECKS=false`, 폐쇄망은 `RDAP_RELAY_URL` |
 | 알림 웹훅(Slack/Mattermost) | 높은 등급 평가·최종 판정 (`ALERT_WEBHOOK_URL`을 설정했을 때만) | 알림 문구(`ALERT_DETAIL`로 상세도 조절) | `ALERT_WEBHOOK_URL` 비우기 |
-| LinkedIn 프로필 API(Monid) | `LINKEDIN_ENRICH=true`일 때만 | 신고된 `linkedin.com/in/<slug>/` 주소 하나 | 기본 꺼짐 |
 | 사내 IdP | OIDC 토큰 검증용 공개 키(JWKS) 조회 | 없음(키만 받아 옴) | `OIDC_ISSUER` 비우기 |
 
 ---
@@ -177,29 +172,11 @@ cargo run --release
 
 ---
 
-## LinkedIn 프로필 보충 조회 (`LINKEDIN_ENRICH`, 기본 꺼짐)
-신고에 LinkedIn 프로필 주소(`profile_url`, `linkedin.com/in/...`)가 있으면, 평가 워커가 외부 프로필 API(기본: Monid `sft` 공급자의 `/free/linkedin/enrich`)로 그 공개 프로필을 **한 번** 조회해 `profile_enrichments`에 저장하고, 신고자가 비워 둔 snapshot 항목만 채웁니다.
-- **채우는 항목**: `claimed_title`(현재 직함, 없으면 헤드라인), `claimed_company`, `claimed_location`, `bio_text`, `followers_count`. **신고자가 입력한 값이 항상 우선**합니다. 그래서 예컨대 생성 5일 된 계정이 프로필에 "CTO"를 내걸고 있으면 신고자가 직함을 적지 않았어도 `META_CLAIM_MISMATCH`가 동작합니다.
-- **보내는 것**: 정규화한 `https://www.linkedin.com/in/<slug>/` 하나뿐입니다. 신고 내용·신고자 정보는 보내지 않고, 회사 페이지·게시물·유사 도메인(`lіnkedin.com` 등)·다른 사이트 주소는 조회하지 않습니다. **검색 API는 쓰지 않습니다**(신고되지 않은 계정은 조회하지 않는다는 원칙 유지).
-- **재현성**: 재평가와 규칙 시뮬레이션은 저장된 답만 읽고 다시 호출하지 않습니다. 조회 실패(네트워크·한도·응답 형식)는 경고 로그만 남기고 평가는 그대로 진행하며, 저장된 답이 없으므로 다음 재평가 때 다시 시도합니다.
-- **보관**: 신고의 `retention_until`을 따르며 snapshot과 함께 파기됩니다. 분석가는 `GET /reports/:id`의 `enrichment`에서 출처·조회 시각·원래 값을 봅니다(신고자에게는 보이지 않음).
-- **주의**: 데이터는 LinkedIn 공식 API가 아니라 API 사업자의 제3자 공급자에게서 옵니다. 신고된 프로필 주소가 외부(미국) 사업자에게 전송되고 호출 기록이 남으므로, 켜기 전에 사내 개인정보·법무 검토를 거치세요. 기동 시 켜져 있으면 경고 로그를 남깁니다.
-
-| 환경 변수 | 설명 |
-|---|---|
-| `LINKEDIN_ENRICH` | `true`일 때만 동작 (기본 `false`). 꺼져 있는데 아래 변수가 있으면 기동 거부 |
-| `LINKEDIN_ENRICH_API_KEY` | API 키 (**필수**). `Authorization: Bearer`로 설정한 호스트에만 전송, 리다이렉트는 따르지 않음 |
-| `LINKEDIN_ENRICH_API_URL` | 기본 `https://api.monid.ai`. 폐쇄망에서는 내부 중계 주소(http 허용) |
-| `LINKEDIN_ENRICH_PROVIDER`, `LINKEDIN_ENRICH_ENDPOINT` | 기본 `sft`, `/free/linkedin/enrich`. 다른 공급자는 `POST /v1/discover`·`/v1/inspect`로 확인(입력은 `{"body":{"url":...}}`) |
-| `LINKEDIN_ENRICH_DAILY_LIMIT` | UTC 하루 조회 상한 (기본 30 = Monid 무료 한도, 0 = 제한 없음). 넘으면 조회 없이 평가 |
-
----
-
 ## API 요약 (`/api/v1`)
 | Method | Path | 권한 | 설명 |
 |---|---|---|---|
 | POST | `/reports` | MEMBER+ | 신고 접수 (`?wait_ms=N`, 최대 10000ms 대기 가능. 기본은 비동기 `PENDING`. 동시에 대기하는 요청이 16개를 넘으면 기다리지 않고 바로 `PENDING`. 사용자별 시간당 `REPORTS_PER_HOUR`건 초과 시 `429 TOO_MANY_REQUESTS`). 대화 원문을 `messages`(`[{"direction":"INBOUND"|"OUTBOUND","body":…,"sent_at"?:…}]`, 최대 200개)로 함께 보내면 첫 평가부터 대화 순서 규칙에 반영. 요청 본문은 2MB까지(다른 API는 512KB) |
-| GET | `/reports`, `/reports/:id` | 본인 / ANALYST+ | 신고 상세, 첨부된 대화 원문(`messages`, 순서대로) 및 최신 평가·신호 조회 (비소유 일반 사용자는 404). 분석가 이상에게는 LinkedIn 프로필 보충 조회 결과(`enrichment`, `LINKEDIN_ENRICH` 사용 시)도 함께 보여 줌 |
+| GET | `/reports`, `/reports/:id` | 본인 / ANALYST+ | 신고 상세, 첨부된 대화 원문(`messages`, 순서대로) 및 최신 평가·신호 조회 (비소유 일반 사용자는 404). |
 | POST | `/reports/:id/messages` | 신고 소유자만 | 대화 원문 메시지 추가 (신고와 동일한 보관기간 적용) |
 | POST | `/reports/:id/reassess` | ANALYST+ | 최신 메시지·규칙·IOC 기준으로 재평가 수행 |
 | POST | `/assessments/preview` | ANALYST+ | 저장 없이 규칙 엔진 드라이런 평가 |
