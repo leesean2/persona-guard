@@ -149,11 +149,8 @@
   // when they press the button. By default the form is filled by typing or pasting.
   function applyPage(raw) {
     page = L.prefill(raw);
-    const who = $("who");
-    who.hidden = !page.name; who.textContent = page.name ? page.name + (page.headline ? " · " + page.headline : "") : "";
     if (page.handle && !$("handle").value) $("handle").value = page.handle;
     if (page.profileUrl && !$("profile_url").value) $("profile_url").value = page.profileUrl;
-    if (page.headline && !$("claimed_title").value) $("claimed_title").value = page.headline;
     if (page.selection) {
       const cur = $("messages").value.trim();
       if (!cur.includes(page.selection.trim())) $("messages").value = (cur ? cur + "\n" : "") + page.selection.split(/\r?\n/).map((l) => l.trim()).filter(Boolean).join("\n");
@@ -166,6 +163,7 @@
     const raw = await readTab();
     if (!raw || !raw.onLinkedIn) { say(t("read_nothing"), "err"); return; }
     applyPage(raw);
+    if (!page.profileUrl && !page.selection.trim()) say(t("read_nothing"), "err");
   }
   async function readOn() {
     await chrome.storage.local.set({ screenRead: true });
