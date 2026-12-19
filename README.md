@@ -194,7 +194,7 @@ node --test extension/test/lib.test.js extension/test/sso.test.js   # extension 
 ```
 
 ## Documentation
-The detailed operations manual — quorum rules, alert formats, analyst console, label statistics, on-prem simulation — is in [README.ko.md](README.ko.md). The analyst guide, extension rollout guide and extension notes are available in English (`*.en.md`) and Korean.
+The detailed operations manual — quorum rules, alert formats, analyst console, label statistics, on-prem simulation — is in [README.ko.md](README.ko.md). The analyst guide, extension rollout guide and extension notes are available in English (`*.en.md`) and Korean. A draft legal review of the LinkedIn terms, Korean privacy law and Chrome Web Store policy for each feature (Korean, not legal advice) is in [`docs/legal-review.md`](docs/legal-review.md).
 
 ## Contributing, security and license
 Issues and pull requests are welcome; see [CONTRIBUTING.md](CONTRIBUTING.md). Report security problems privately as described in [SECURITY.md](SECURITY.md), and never put real reports, tokens or keys in issues, tests or fixtures.
