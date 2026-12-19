@@ -6,7 +6,7 @@
 
 An open, self-hostable triage service that helps organizations catch **fake-persona social engineering** — fake recruiters, "coding test" malware lures, spear-phishing, deepfake video-call tricks — *after one of their own people reports it*.
 
-Members report a suspicious outside contact. persona-guard scores the report with **25 explainable rules**, opens a case, and lets a **quorum of human analysts** make the final call, with real-time alerts to Slack or Mattermost. It is a defensive tool: it never looks up accounts nobody reported, and a person always decides.
+Members report a suspicious outside contact. persona-guard scores the report with **25 explainable rules**, opens a case, and lets a **quorum of human analysts** make the final call, with real-time alerts to Slack or Mattermost. It is a defensive tool: it never looks up accounts on its own, and a person always decides.
 
 ---
 
@@ -69,7 +69,7 @@ Targeted attackers increasingly approach employees on LinkedIn and chat apps as 
 - Built for closed networks: RDAP goes through an internal relay, alerts through an internal webhook, and an on-prem simulation (`scripts/onprem-test.sh`) exercises the whole flow with Mattermost.
 
 ## Design principles
-1. **Report-driven only.** There is no API to look up an arbitrary account. Everything starts from a member's report.
+1. **Person-initiated only.** Nothing is looked up on its own: no crawling, no bulk or arbitrary lookup API. Everything starts from a member's report. A planned pre-check will look at the one profile a member explicitly asks about, store nothing and never block; until it ships, only reports are processed.
 2. **Explainable, not magical.** Every signal has a stable code, a weight and a human-readable reason; the score tells analysts what to check first, not what to conclude.
 3. **Humans decide.** Final verdicts come from an analyst quorum, never from the score.
 4. **Minimal data, minimal reach.** Short retention, no passive collection, the browser extension reads only on click, outbound connections are listed below and off unless needed.
