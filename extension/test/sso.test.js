@@ -85,9 +85,10 @@ test("a wrong nonce, an expired token and IdP errors are refused", async () => {
 });
 
 test("policy settings win and SSO needs both issuer and client", () => {
-  assert.deepEqual(L.resolveConfig(null, { server: "https://typed.example.com" }), { server: "https://typed.example.com", serverLocked: false, sso: false, issuer: "", clientId: "", scope: "openid", manualToken: true });
+  assert.deepEqual(L.resolveConfig(null, { server: "https://typed.example.com" }), { server: "https://typed.example.com", serverLocked: false, sso: false, issuer: "", clientId: "", scope: "openid", manualToken: true, screenReading: true });
   const managed = { serverUrl: " https://pg.corp.example ", oidcIssuer: "https://idp.corp.example/realms/corp", oidcClientId: "persona-guard", oidcScope: "openid roles" };
-  assert.deepEqual(L.resolveConfig(managed, { server: "https://typed.example.com" }), { server: "https://pg.corp.example", serverLocked: true, sso: true, issuer: managed.oidcIssuer, clientId: "persona-guard", scope: "openid roles", manualToken: false });
+  assert.deepEqual(L.resolveConfig(managed, { server: "https://typed.example.com" }), { server: "https://pg.corp.example", serverLocked: true, sso: true, issuer: managed.oidcIssuer, clientId: "persona-guard", scope: "openid roles", manualToken: false, screenReading: true });
+  assert.equal(L.resolveConfig({ allowScreenReading: false }, {}).screenReading, false, "the policy can turn screen reading off");
   assert.equal(L.resolveConfig({ ...managed, allowManualToken: true }, {}).manualToken, true);
   assert.equal(L.resolveConfig({ oidcIssuer: "https://idp.corp.example" }, {}).sso, false, "a client id is needed too");
 });

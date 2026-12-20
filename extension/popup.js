@@ -41,6 +41,7 @@
     $("sso-btn").hidden = !cfg.sso;
     const box = $("manual-box");
     box.hidden = !cfg.manualToken;
+    $("read-box").hidden = !cfg.screenReading;
     box.open = !cfg.sso; box.classList.toggle("only", !cfg.sso);
     loginIntro();
   }
@@ -157,6 +158,7 @@
     countMessages(); saveDraft();
   }
   async function readClick() {
+    if (!cfg.screenReading) return;
     const { screenRead } = await chrome.storage.local.get("screenRead");
     if (!screenRead) { $("read-consent").hidden = false; return; }
     const raw = await readTab();
