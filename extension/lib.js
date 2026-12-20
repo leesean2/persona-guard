@@ -58,6 +58,8 @@
     if (fo !== undefined) out.followers_count = fo;
     if (fg !== undefined) out.following_count = fg;
     if (po !== undefined) out.post_count = po;
+    // "YYYY-MM" from the profile's "joined" line: the first of that month is the earliest it can be.
+    if (/^\d{4}-(0[1-9]|1[0-2])$/.test(String(f.joined || ""))) out.account_created_at = f.joined + "-01T00:00:00Z";
     const sd = dom(f.senderEmail), cd = dom(f.companyDomain);
     if (sd) out.sender_email_domain = sd;
     if (cd) { out.claimed_company_domain = cd; out.claimed_company_domain_source = f.companyDomainVerified ? "VERIFIED" : "CONTACT"; }
@@ -77,6 +79,13 @@
     if (fo !== undefined) out.followers = fo;
     if (fg !== undefined) out.following = fg;
     if (po !== undefined) out.posts = po;
+    // LinkedIn's "About this profile" says when the account joined ("가입: 2021년 3월", "Joined March 2021").
+    const months = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
+    let jy, jm;
+    const jk = s.match(/가입[^\d\n]{0,8}(\d{4})\s*년\s*(\d{1,2})\s*월/);
+    const je = s.match(/joined[^\w\n]{0,4}([a-z]{3,9})\.?\s+(\d{4})/i);
+    if (jk) { jy = Number(jk[1]); jm = Number(jk[2]); } else if (je) { jy = Number(je[2]); jm = months.indexOf(je[1].slice(0, 3).toLowerCase()) + 1; }
+    if (jy >= 2003 && jy <= 2100 && jm >= 1 && jm <= 12) out.joined = jy + "-" + String(jm).padStart(2, "0");
     const em = s.match(/[A-Za-z0-9._%+-]+@([A-Za-z0-9.-]+\.[A-Za-z]{2,})/);
     if (em) out.senderEmail = em[1].toLowerCase();
     const link = s.match(/https?:\/\/[^\s)]*linkedin\.com\/in\/[^\s)]+/i);
