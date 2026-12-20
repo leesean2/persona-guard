@@ -10,6 +10,7 @@ All notable changes. Versions follow [Semantic Versioning](https://semver.org/);
 - `docs/legitimate-interest-record.md` reviewed: scope limited to the reported person and third parties, PIPA art. 20 source notice and reporter protection, data that must not be processed and an erase-on-discovery step, pseudonymization and log-retention wording, outsourcing / cross-border transfer, alert-channel limits.
 
 ### Added
+- `tests/engine_eval.rs` and `docs/detection-accuracy.md`: an end-to-end check of the default rules on 34 held-out invented conversations, with the honest result (text alone signals 14/16 attacks and 0/18 honest chats but never reaches HIGH).
 - A responsibilities table (`docs/responsibilities*.md`) and a confirmation tick (facts, site terms, organization rules) before each report.
 - A pre-adoption checklist in the operations guide (section 0): legal basis record, public privacy policy, processors, retention, log retention, alerts, data subject requests. 도입 전 체크리스트.
 - Extension policy `allowScreenReading` (default `true`): with `false` the organization turns screen reading off for everyone. 조직이 화면 읽기를 끌 수 있는 정책.
