@@ -251,7 +251,7 @@ LinkedIn에서 받은 의심스러운 접촉(가짜 리크루터, 코딩 과제�
 | `quorum.agreement.unanimous_rate`, `mean_pairwise_agreement` | 만장일치 라운드 비율, 라운드별 분석가 쌍의 평균 일치도(3:0=1, 2:1=1/3, 1:1:1=0) | 라벨 품질의 상한. 낮으면 가중치보다 판정 기준(가이드)을 먼저 맞춰야 함 |
 | `signal_agreement[].contested_rate` | 같은 라운드에서 같은 신호를 두 명 이상 판단했을 때 `맞음`/`틀림`이 갈린 비율(규칙별) | 갈리는 규칙은 의미가 모호한 규칙입니다. 설명문·가이드 표를 고치거나 규칙을 나눌 후보 |
 
-`GET /labels/export`의 각 행에는 `label_confidence`가 붙습니다: `UNANIMOUS`(전원 일치) · `MAJORITY`(반대표가 있었음) · `NO_MAJORITY`(과반 없음) · `SINGLE`(1표 또는 쿼럼 도입 전 라벨), 그리고 `votes`/`votes_agreeing`, `re_reviewed`. 가중치 검토(`POST /rules/simulate`)와 이후의 학습 모델 검토는 `UNANIMOUS`를 기준 데이터로, `MAJORITY`를 낮은 가중으로 쓰고 `NO_MAJORITY`는 빼는 것을 권합니다. 가중치 조정은 `/stats/labels`의 `progress.ready_for_weight_tuning`(결정 라벨 100건)이 참이 된 뒤에 하세요. 그 전의 조정은 몇 건의 사례에 규칙을 맞추는 일이 됩니다.
+`GET /labels/export`의 각 행에는 `label_confidence`가 붙습니다: `UNANIMOUS`(전원 일치) · `MAJORITY`(반대표가 있었음) · `NO_MAJORITY`(과반 없음) · `SINGLE`(1표 또는 쿼럼 도입 전 라벨), 그리고 `votes`/`votes_agreeing`, `re_reviewed`. 가중치 검토(`POST /rules/simulate`)와 이후의 학습 모델 검토는 `UNANIMOUS`를 기준 데이터로, `MAJORITY`를 낮은 가중으로 쓰고 `NO_MAJORITY`는 빼는 것을 권합니다. 파일럿에서 정확도(정밀도·재현율·규칙별 오탐)를 한 번에 보려면 `scripts/pilot-report.py`와 [파일럿 계획서](docs/pilot-plan.md)를 쓰세요. 가중치 조정은 `/stats/labels`의 `progress.ready_for_weight_tuning`(결정 라벨 100건)이 참이 된 뒤에 하세요. 그 전의 조정은 몇 건의 사례에 규칙을 맞추는 일이 됩니다.
 
 ---
 

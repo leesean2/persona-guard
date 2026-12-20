@@ -10,6 +10,7 @@ All notable changes. Versions follow [Semantic Versioning](https://semver.org/);
 - `docs/legitimate-interest-record.md` reviewed: scope limited to the reported person and third parties, PIPA art. 20 source notice and reporter protection, data that must not be processed and an erase-on-discovery step, pseudonymization and log-retention wording, outsourcing / cross-border transfer, alert-channel limits.
 
 ### Added
+- `scripts/pilot-report.py` (precision, recall, false-positive rate and per-rule accuracy from `GET /labels/export`, optional CSV) and a pilot plan (`docs/pilot-plan.md`).
 - A responsibilities table (`docs/responsibilities*.md`) and a confirmation tick (facts, site terms, organization rules) before each report.
 
 ## 0.2.0 - 2026-12-20
