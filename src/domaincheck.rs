@@ -456,6 +456,9 @@ impl Checker {
     }
 }
 
+/// Registry lookups one call may start. Domains beyond it are left for a later call.
+pub const MAX_LOOKUPS_PER_CALL: usize = 10;
+
 /// Stored answers for `domains` (registered domains, ASCII). With a checker, domains without a
 /// fresh answer are looked up first; without one, only stored answers are returned.
 pub async fn checks_for(
@@ -469,11 +472,19 @@ pub async fn checks_for(
     };
     let now = Utc::now();
     let mut changed = false;
+    let mut looked_up = 0;
     for d in domains {
         let previous = stored.get(d);
         if previous.is_some_and(|c| now - c.checked_at < fresh_for(c.status)) {
             continue;
         }
+        // A message can hold hundreds of distinct links, and a caller chooses them: without a cap
+        // one request would start hundreds of registry lookups. The rest keep their stored answer
+        // (or none) and are looked up by a later call, so the cache still fills up.
+        if looked_up >= MAX_LOOKUPS_PER_CALL {
+            break;
+        }
+        looked_up += 1;
         let kept_previous = previous.is_some_and(|c| c.status != DomainStatus::Unknown);
         store(pool, d, &checker.lookup(d).await, kept_previous).await?;
         changed = true;
