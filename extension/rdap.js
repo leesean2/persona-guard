@@ -13,6 +13,8 @@
     const timer = ctl ? setTimeout(() => ctl.abort(), 8000) : null;
     try {
       const res = await fetchFn(url, { headers: { Accept: "application/rdap+json, application/json" }, signal: ctl && ctl.signal, credentials: "omit", redirect: "follow" });
+      // A redirect must still end on https, never on a plain http or other address.
+      if (res.url && !/^https:\/\//i.test(res.url)) return { status: 0, body: null };
       let body = null; try { body = await res.json(); } catch (_) { /* no body */ }
       return { status: res.status, body };
     } finally { if (timer) clearTimeout(timer); }

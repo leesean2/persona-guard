@@ -68,8 +68,11 @@
 
   // Numbers and addresses found in profile text the person pasted ("팔로워 2,915명", "1,200 followers",
   // an email, a profile link). Nothing is read from the page; the panel shows what was found.
+  // Text analysed on the device is cut to this many characters first: the patterns below scan it
+  // on every keystroke, and a huge paste must not freeze the panel.
+  const MAX_ANALYSED = 50000;
   function findProfileFacts(text) {
-    const s = String(text || "");
+    const s = String(text || "").slice(0, MAX_ANALYSED);
     const n = (v) => { const x = String(v || "").replace(/[,\s]/g, ""); return /^\d{1,9}$/.test(x) ? Number(x) : undefined; };
     const pick = (res) => { for (const re of res) { const m = s.match(re); if (m) { const v = n(m[1] || m[2]); if (v !== undefined) return v; } } return undefined; };
     const out = {};
@@ -97,7 +100,7 @@
   // Request types (and the channel the contact moved to) that the wording of pasted messages points
   // to. Only a suggestion: the person ticks the boxes. Plain keyword matching, runs on the device.
   function suggestTypes(text) {
-    const s = String(text || "");
+    const s = String(text || "").slice(0, MAX_ANALYSED);
     const has = (re) => re.test(s);
     const types = [];
     if (has(/채용|이직|포지션|리크루터|헤드헌|면접|스카우트|recruit|job offer|hiring|position|opportunity|interview/i)) types.push("JOB_OFFER");
