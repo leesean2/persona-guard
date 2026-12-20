@@ -20,6 +20,7 @@ pub mod oidc;
 pub mod provision;
 pub mod queue;
 pub mod quorum;
+pub mod redact;
 pub mod replay;
 pub mod retention;
 pub mod scoring;

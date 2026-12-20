@@ -182,15 +182,17 @@
   }
 
   // What is sent: the form with personal data hidden when the box is ticked (it is, by default).
+  // Resident registration and card numbers are always hidden (no legitimate-interest basis covers
+  // them); the box adds phone numbers and the name part of email addresses. The server hides the
+  // first two again, for reports from other clients.
   function maskedValues() {
     const v = values();
-    if (!$("mask").checked) return v;
-    for (const k of ["messages", "summary", "actionTaken"]) v[k] = L.maskSensitive(v[k]).text;
+    for (const k of ["messages", "summary", "actionTaken"]) v[k] = L.maskSensitive(v[k], !$("mask").checked).text;
     return v;
   }
   function showMask() {
-    const n = ["messages", "summary", "action_taken"].reduce((a, id) => a + L.maskSensitive($(id).value).count, 0);
-    $("mask-count").textContent = $("mask").checked && n ? t("mask_found", n) : "";
+    const n = ["messages", "summary", "action_taken"].reduce((a, id) => a + L.maskSensitive($(id).value, !$("mask").checked).count, 0);
+    $("mask-count").textContent = n ? t("mask_found", n) : "";
   }
   async function submit(ev) {
     ev.preventDefault();

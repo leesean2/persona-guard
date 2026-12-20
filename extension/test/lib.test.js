@@ -211,3 +211,10 @@ test("masking hides ID, phone and card numbers and the start of emails, and keep
   assert.equal(L.maskSensitive("4539 1488 0343 6468").count, 0, "digits that fail the card check stay");
   const t0 = Date.now(); L.maskSensitive("1 ".repeat(100000) + "a@".repeat(100000)); assert.ok(Date.now() - t0 < 1500, "masking a huge paste stays fast");
 });
+
+test("resident registration and card numbers are hidden even with the option off", () => {
+  const r = L.maskSensitive("900101-1234567 4111 1111 1111 1111 010-1234-5678 jane@acme.com", true);
+  assert.equal(r.count, 2);
+  assert.ok(r.text.includes("010-1234-5678") && r.text.includes("jane@acme.com"), r.text);
+  assert.ok(!r.text.includes("1234567 ") && !r.text.includes("4111"), r.text);
+});

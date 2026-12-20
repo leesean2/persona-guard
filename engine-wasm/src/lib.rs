@@ -23,6 +23,9 @@ pub mod i18n;
 #[path = "../../src/domain.rs"]
 pub mod domain;
 
+#[path = "../../src/redact.rs"]
+pub mod redact;
+
 #[path = "../../src/scoring.rs"]
 pub mod scoring;
 
