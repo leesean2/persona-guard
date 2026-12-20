@@ -8,7 +8,7 @@ persona-guard를 실제로 운영할 때 필요한 설치, TLS, 백업, 업그�
 
 ```bash
 export POSTGRES_PASSWORD='<긴 무작위 값>'          # JWT_SECRET(32자 이상) 또는 OIDC_ISSUER/OIDC_AUDIENCE도 필요
-export PERSONA_GUARD_IMAGE=ghcr.io/leesean2/persona-guard:0.1.0
+export PERSONA_GUARD_IMAGE=ghcr.io/leesean2/persona-guard:0.2.0
 docker compose pull app
 docker compose up -d --no-build
 ```
@@ -67,6 +67,8 @@ docker compose exec -T db pg_restore -U persona -d persona_guard_restore --no-ow
 2. 새 `PERSONA_GUARD_IMAGE` 태그를 지정하고 `docker compose pull app && docker compose up -d --no-build`.
 3. 앱이 시작할 때 데이터베이스 마이그레이션을 직접 적용하고, SIGTERM에는 진행 중인 작업을 마무리합니다(최대 25초, compose는 30초 대기).
 4. `/ready`와 시험 신고 한 건으로 확인합니다.
+
+0.1.x에서 0.2.0으로 올릴 때: 앱이 `profile_enrichments` 테이블을 삭제하고(마이그레이션 0015), 첫 시간당 실행부터 `RETENTION_DAYS`가 지난 신고를 가명화합니다(마이그레이션 0016, `src/retention.rs`). 둘 다 되돌릴 수 없으니 먼저 백업하고 복원이 되는지 확인하세요. `LINKEDIN_ENRICH*` 변수는 무시되므로 지워도 됩니다.
 
 되돌리기: 이전 태그로 바꿉니다. 마이그레이션은 자동으로 되돌려지지 않으므로, 스키마가 바뀐 릴리스에서 돌아가야 하면 백업을 복원하세요.
 
