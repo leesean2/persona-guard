@@ -96,7 +96,7 @@ test("page reader: conversation gives only the selected text", () => {
 
 test("page reader: other sites are not read", () => {
   const r = readLinkedInPage(fakeDoc({ h1: "secret" }), loc("https://bank.example.com/in/jane"));
-  assert.deepEqual(r, { onLinkedIn: false, url: "https://bank.example.com/in/jane" });
+  assert.deepEqual(r, { onLinkedIn: false });
   assert.equal(L.prefill(r).handle, "");
   assert.equal(L.prefill(null).onLinkedIn, false);
 });
@@ -189,4 +189,14 @@ test("hardening: huge pasted text is cut before analysis and stays fast; {n} in 
   }
   const I = require("../i18n.js");
   assert.equal(I.t("qc_found", "{1} $& {0}"), "찾은 값: {1} $& {0}");
+});
+
+test("profile facts: hostile long text is handled quickly", () => {
+  for (const s of ["1,".repeat(9999) + "x", "a.".repeat(10000), "a@" + "a.".repeat(10000), "-".repeat(20000) + "@", "http://" + "a".repeat(20000)]) {
+    const t0 = Date.now(); L.findProfileFacts(s); assert.ok(Date.now() - t0 < 300, s.slice(0, 12) + " took " + (Date.now() - t0) + "ms");
+  }
+});
+
+test("carried profile details keep only the email's domain", () => {
+  assert.equal(L.carryFields({ senderEmail: "Talent@Gmail.com" }).senderEmail, "Gmail.com");
 });

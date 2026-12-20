@@ -121,6 +121,8 @@
     const out = {};
     for (const k of ["claimedCompany", "companyDomain", "senderEmail", "followers", "following", "posts", "joined"]) if (m[k] !== undefined && m[k] !== "") out[k] = m[k];
     if (out.companyDomain) out.companyDomainVerified = !!m.companyDomainVerified;
+    // Only the domain is used, so only the domain is kept and shown (not the person's address).
+    if (out.senderEmail) out.senderEmail = String(out.senderEmail).trim().replace(/^.*@/, "");
     return out;
   }
 

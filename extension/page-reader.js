@@ -8,7 +8,7 @@
 function readLinkedInPage(doc = document, loc = location) {
   const host = String(loc.hostname || "").toLowerCase();
   const onLinkedIn = host === "linkedin.com" || host.endsWith(".linkedin.com");
-  if (!onLinkedIn) return { onLinkedIn: false, url: String(loc.href || "") };
+  if (!onLinkedIn) return { onLinkedIn: false }; // nothing about other sites leaves the tab
 
   const sel = typeof doc.getSelection === "function" ? doc.getSelection() : null;
   return {
