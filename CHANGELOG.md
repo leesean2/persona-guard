@@ -5,6 +5,8 @@ All notable changes. Versions follow [Semantic Versioning](https://semver.org/);
 
 ## Unreleased
 
+- Added: masking of personal data before a report is sent (on by default), a legitimate-interest record template, privacy policy drafts, a responsibilities table (`docs/responsibilities*.md`), and a confirmation tick (facts, site terms, organization rules) before each report.
+
 ## 0.2.0 - 2026-12-20
 
 ### Upgrading from 0.1.0 / 0.1.0에서 올릴 때

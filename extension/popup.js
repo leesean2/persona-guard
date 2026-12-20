@@ -195,6 +195,7 @@
   async function submit(ev) {
     ev.preventDefault();
     let body;
+    if (!$("confirm").checked) { say(t("confirm_needed"), "err"); return; }
     try { body = L.buildReport(maskedValues()); } catch (e) { say(e.message, "err"); return; }
     const btn = $("submit"); btn.disabled = true; btn.textContent = t("sending");
     try {
