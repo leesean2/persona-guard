@@ -16,19 +16,27 @@ Only decisive labels count (TRUE_POSITIVE / FALSE_POSITIVE). UNDETERMINED and, b
 NO_MAJORITY labels are left out. Small samples are only indicative: the 95 % intervals show how
 wide the doubt is, and the report says so when fewer than 100 decisive labels exist.
 """
-import argparse, csv, json, math, os, sys, urllib.request
+import argparse, csv, json, math, os, sys, urllib.error, urllib.request
 
 LEVELS = ["LOW", "MEDIUM", "HIGH", "CRITICAL"]
 CONF_ORDER = {"NO_MAJORITY": 0, "SINGLE": 1, "MAJORITY": 2, "UNANIMOUS": 3}
 
 
 def fetch(url, token):
+    base = url.rstrip("/")
+    if not base.endswith("/api/v1"):
+        base += "/api/v1"
     items, after = [], None
     while True:
         q = "/labels/export?limit=1000" + (f"&after={after}" if after else "")
-        req = urllib.request.Request(url.rstrip("/") + q, headers={"Authorization": "Bearer " + token})
-        with urllib.request.urlopen(req, timeout=30) as r:
-            d = json.load(r)
+        req = urllib.request.Request(base + q, headers={"Authorization": "Bearer " + token})
+        try:
+            with urllib.request.urlopen(req, timeout=30) as r:
+                d = json.load(r)
+        except urllib.error.HTTPError as e:
+            sys.exit(f"HTTP {e.code} from {base + q.split('?')[0]} (token valid and ADMIN? base URL right?)")
+        except urllib.error.URLError as e:
+            sys.exit(f"cannot reach {base}: {e.reason}")
         items += d["items"]
         after = d.get("next_after")
         if not after:
@@ -107,7 +115,7 @@ def render(a, total_items):
 def write_csv(items, path):
     cols = ["case_id", "verdict", "label_confidence", "votes", "votes_agreeing", "re_reviewed",
             "closed_on", "review_sampled", "level", "score", "engine_version", "rules"]
-    with open(path, "w", newline="", encoding="utf-8") as f:
+    with open(path, "w", newline="", encoding="utf-8-sig") as f:  # BOM so Excel reads Korean
         w = csv.writer(f)
         w.writerow(cols)
         for i in items:
@@ -135,6 +143,8 @@ def selftest():
 
 
 def main():
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8")  # Windows consoles default to cp949
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("file", nargs="?", help="export JSON saved from GET /labels/export")
     ap.add_argument("--url", help="server base URL; the ADMIN token is read from PG_TOKEN")
