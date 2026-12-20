@@ -15,6 +15,11 @@
 </header>
 <p id="msg" class="msg" hidden role="status"></p>
 
+<div id="personal" class="hint personal" hidden>
+  <p data-i18n="personal_intro">회사 서버 없이도 쓸 수 있습니다. 받은 메시지와 프로필을 붙여 넣으면 이 기기 안에서만 위험 신호를 확인합니다. 아무것도 전송하지 않습니다.</p>
+  <button type="button" class="primary" id="personal-quick" data-i18n="personal_btn">빠른 확인 열기</button>
+  <p class="muted small" data-i18n="personal_org">회사에서 persona-guard 서버 주소를 받았다면 아래에서 연결하면 신고도 할 수 있습니다.</p>
+</div>
 <form id="login" autocomplete="off" hidden>
   <p class="muted" id="login-intro" data-i18n="login_intro">처음 한 번만 연결하면 됩니다. 로그인 정보는 브라우저를 닫으면 사라집니다.</p>
   <label id="server-row"><span data-i18n="server_addr">서버 주소</span>

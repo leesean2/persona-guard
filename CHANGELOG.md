@@ -6,12 +6,14 @@ All notable changes. Versions follow [Semantic Versioning](https://semver.org/);
 ## Unreleased
 
 ### Changed
+- Extension without a company server: the popup leads with the quick check ("빠른 확인 열기"), and the side panel hides "신고하기로 넘기기", so one person can use it alone. Store description updated. 회사 서버 없이 개인이 빠른 확인을 쓸 수 있게 함.
 - Resident registration numbers and payment card numbers are always hidden: the extension masks them even when the masking option is off, and the server replaces them in the summary, action taken, profile bio and messages before storing (reports from the web form and the API included). Phone numbers and email names stay an option (on by default). A card number that runs into the next number is now caught too. 주민등록번호·카드번호는 확장과 서버에서 항상 가림.
 - `docs/legitimate-interest-record.md` reviewed: scope limited to the reported person and third parties, PIPA art. 20 source notice and reporter protection, data that must not be processed and an erase-on-discovery step, pseudonymization and log-retention wording, outsourcing / cross-border transfer, alert-channel limits.
 
 ### Added
 - `tests/engine_eval.rs` and `docs/detection-accuracy.md`: an end-to-end check of the default rules on 34 held-out invented conversations, with the honest result (text alone signals 14/16 attacks and 0/18 honest chats but never reaches HIGH).
 - `scripts/pilot-report.py` (precision, recall, false-positive rate and per-rule accuracy from `GET /labels/export`, optional CSV) and a pilot plan (`docs/pilot-plan.md`).
+- `docs/extension-store.md` (public web-store listing: texts, permission reasons, data-use answers, checks) and `docs/extension-privacy.md` (extension privacy notice, ko/en). 웹 스토어 공개 준비 문서.
 - A responsibilities table (`docs/responsibilities*.md`) and a confirmation tick (facts, site terms, organization rules) before each report.
 - A pre-adoption checklist in the operations guide (section 0): legal basis record, public privacy policy, processors, retention, log retention, alerts, data subject requests. 도입 전 체크리스트.
 - Extension policy `allowScreenReading` (default `true`): with `false` the organization turns screen reading off for everyone. 조직이 화면 읽기를 끌 수 있는 정책.

@@ -108,7 +108,7 @@ src/api/                   REST API (reports · cases · rules · iocs · cluste
 static/report/             구성원 신고 양식 (/report)
 extension/                 LinkedIn 신고 버튼 브라우저 확장 (Chrome/Edge, 기본은 직접 입력·붙여넣기, 화면 읽기는 선택 기능, 회사 SSO 로그인 지원 — extension/README.md, 사내 배포는 docs/extension-deployment.md)
 static/analyst/            분석가 웹 화면 (/analyst — 실시간 자동 갱신, 쿼럼 투표, 신호별 정오 피드백)
-docs/                      분석가 확인 절차(analyst-guide.md), 확장 사내 배포 가이드(extension-deployment.md), 운영 가이드(operations.md), 법무 검토 의견서 초안(legal-review.md)
+docs/                      분석가 확인 절차(analyst-guide.md), 확장 사내 배포 가이드(extension-deployment.md), 운영 가이드(operations.md), 법무 검토 의견서 초안(legal-review.md), 개인용 웹 스토어 공개 준비(extension-store.md)와 확장 개인정보 안내(extension-privacy.md)
 scripts/                   온프레미스 시뮬레이션(onprem-test.sh, RDAP·알림 중계, Mattermost 브리지), 개발 스크립트(dev.sh), 확장 패키징(pack-extension.sh)
 tests/                     단위·스모크(api_smoke)·시퀀스 말뭉치(sequence_corpus)·DB 통합(db_integration, alert_delivery, oidc_flow)
 extension/test/            확장 단위 테스트 (Node 내장 테스트 러너, 의존성 없음)

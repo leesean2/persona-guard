@@ -3,6 +3,6 @@
     "message": "persona-guard report"
   },
   "description": {
-    "message": "Report a suspicious contact received on LinkedIn to persona-guard. Reads the current page only when you click the icon."
+    "message": "Check recruiting and outreach messages for scam warning signs on your device, and report them if your company runs a server."
   }
 }

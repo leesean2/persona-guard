@@ -260,6 +260,7 @@
   async function init() {
     try { windowId = (await chrome.windows.getCurrent()).id; } catch (_) { /* no side panel then */ }
     $("quick").addEventListener("click", openQuick);
+    $("personal-quick").addEventListener("click", openQuick);
     await pickLang();
     $("lang").addEventListener("click", switchLang);
     fillTypes(); countMessages();
@@ -282,6 +283,8 @@
     if (cfg.sso && cfg.server && expired) { // the sign-in ran out: renew without a prompt if the IdP still knows the user
       try { await ssoLogin(false); return; } catch (_) { /* sign in again by hand */ }
     }
+    // No organization server: the quick check is the whole extension for this person.
+    $("personal").hidden = !!cfg.server;
     show("login");
   }
   init();
