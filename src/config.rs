@@ -115,12 +115,11 @@ impl Config {
             _ => crate::notify::VerdictAlerts::default(),
         };
         let verdict_quorum = match std::env::var("VERDICT_QUORUM") {
-            Ok(v) if !v.trim().is_empty() => v
-                .trim()
-                .parse::<u32>()
-                .map_err(|_| crate::quorum::validate(0).unwrap_err())
-                .and_then(crate::quorum::validate)
-                .map_err(anyhow::Error::msg)?,
+            // Not a number counts as 0, which `validate` rejects with the same message.
+            Ok(v) if !v.trim().is_empty() => {
+                crate::quorum::validate(v.trim().parse::<u32>().unwrap_or(0))
+                    .map_err(anyhow::Error::msg)?
+            }
             _ => crate::quorum::DEFAULT_QUORUM,
         };
         let eval_workers = match std::env::var("EVAL_WORKERS") {

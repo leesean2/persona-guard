@@ -27,6 +27,7 @@ All notable changes. Versions follow [Semantic Versioning](https://semver.org/);
 - A score of `-0` no longer appears in assessments.
 
 ### Changed
+- Code cleanup: the popup and the side panel share one small helper file (`extension/ui.js`) instead of two copies, and the `VERDICT_QUORUM` parsing no longer builds an error by calling `validate(0)`. No behaviour change. 코드 정리(동작 변화 없음).
 - Extension hardening after an attack-surface review: pasted text is cut to 50,000 characters before the on-device pattern matching (a huge paste could freeze the panel), `{n}` in pasted text is never expanded by the string formatter, the profile address built from a handle is URL-encoded, server requests refuse redirects and send no cookies, and a registry lookup redirect must stay on https. 확장 공격 표면 점검 후 보강.
 - Quick check: the wording of pasted messages suggests request types and the channel ("제안 적용" button, never ticked by itself); "신고하기로 넘기기" now also carries the company, domains, counts and joined month into the report (shown above the form, removable, sent with the report) so the server scores what the quick check scored. 메시지 표현으로 요청 유형 제안, 신고로 넘길 때 프로필 정보도 함께 전달.
 - Quick check: follower/following/post counts, email and profile link are now found in profile text the person pastes (and shown) instead of typed; a "신고하기로 넘기기" / "Continue to a report" button pre-fills the report form (no description, nothing sent) once the person has seen the result and chooses to report. 프로필 글에서 숫자를 찾아 표시, 확인 후 신고 양식으로 넘기는 버튼.

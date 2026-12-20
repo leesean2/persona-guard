@@ -7,22 +7,10 @@
   const $ = (id) => document.getElementById(id);
   let engine = null, last = null, checks = {};
 
-  function el(tag, props, ...kids) {
-    const n = document.createElement(tag);
-    if (props) for (const [k, v] of Object.entries(props)) { if (k === "text") n.textContent = v; else n.setAttribute(k, v); }
-    for (const k of kids) if (k != null) n.append(k);
-    return n;
-  }
+  const el = PGUI.el;
   function say(text) { const m = $("msg"); m.textContent = text; m.className = "msg err"; m.hidden = false; }
-  function fillTypes() {
-    const keep = new Set([...$("types").querySelectorAll("input:checked")].map((c) => c.value));
-    $("types").textContent = "";
-    for (const [v, label] of L.requestTypes()) {
-      const box = el("input", { type: "checkbox", value: v }); box.checked = keep.has(v);
-      $("types").append(el("label", { class: "check" }, box, " " + label));
-    }
-  }
-  function countMessages() { $("msg-count").textContent = t("msg_count", L.parseMessages($("messages").value).length, L.MAX_MESSAGES); }
+  const fillTypes = () => PGUI.fillTypes(L);
+  const countMessages = () => PGUI.countMessages(L, t);
   // The wording of the pasted messages may point to request types: offered, never ticked by itself.
   let suggested = { types: [], channel: "" };
   function showSuggest() {

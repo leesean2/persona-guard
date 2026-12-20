@@ -20,3 +20,19 @@ for (const [script, page] of [["popup.js", "popup.html"], ["check.js", "check.ht
     assert.deepEqual(missing, []);
   });
 }
+
+test("ui.js (shared by both pages) only uses ids that exist in both, and both pages load it", () => {
+  const ids = [...read("ui.js").matchAll(/byId\("([^"]+)"\)/g)].map((m) => m[1]);
+  for (const page of ["popup.html", "check.html"]) {
+    const html = read(page);
+    for (const id of new Set(ids)) assert.ok(html.includes('id="' + id + '"'), page + " lacks #" + id);
+    assert.ok(html.includes('src="ui.js"'), page + " must load ui.js");
+  }
+});
+
+test("every extension script parses (the page scripts are not loaded by the other tests)", () => {
+  const { execFileSync } = require("node:child_process");
+  for (const f of fs.readdirSync(dir).filter((n) => n.endsWith(".js"))) {
+    execFileSync(process.execPath, ["--check", path.join(dir, f)], { stdio: "pipe" });
+  }
+});
