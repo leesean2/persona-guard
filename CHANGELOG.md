@@ -11,6 +11,8 @@ All notable changes. Versions follow [Semantic Versioning](https://semver.org/);
 
 ### Added
 - A responsibilities table (`docs/responsibilities*.md`) and a confirmation tick (facts, site terms, organization rules) before each report.
+- A pre-adoption checklist in the operations guide (section 0): legal basis record, public privacy policy, processors, retention, log retention, alerts, data subject requests. 도입 전 체크리스트.
+- Extension policy `allowScreenReading` (default `true`): with `false` the organization turns screen reading off for everyone. 조직이 화면 읽기를 끌 수 있는 정책.
 
 ## 0.2.0 - 2026-12-20
 
