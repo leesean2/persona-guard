@@ -94,6 +94,33 @@
     return out;
   }
 
+  // Request types (and the channel the contact moved to) that the wording of pasted messages points
+  // to. Only a suggestion: the person ticks the boxes. Plain keyword matching, runs on the device.
+  function suggestTypes(text) {
+    const s = String(text || "");
+    const has = (re) => re.test(s);
+    const types = [];
+    if (has(/채용|이직|포지션|리크루터|헤드헌|면접|스카우트|recruit|job offer|hiring|position|opportunity|interview/i)) types.push("JOB_OFFER");
+    if (has(/코딩\s*테스트|과제|사전\s*과제|coding (test|challenge)|take[- ]home|assignment/i)) types.push("CODING_TEST");
+    if (has(/git\s+clone|npm\s+(i|install)|pip\s+install|저장소|레포|repository|\brepo\b|다운로드|설치|실행해|\.exe\b|\.zip\b|\.msi\b|download|install|run (it|the)/i)) types.push("FILE_INSTALL");
+    if (has(/https?:\/\/|www\.\S+\.\S+/i)) types.push("LINK_CLICK");
+    if (has(/텔레그램|카카오톡|카톡|왓츠앱|디스코드|위챗|시그널|메신저|telegram|whatsapp|discord|wechat|signal\b|kakao/i)) types.push("CHANNEL_MOVE");
+    if (has(/투자|코인|가상\s*자산|비트코인|crypto|bitcoin|usdt|invest/i)) types.push("INVESTMENT");
+    if (has(/카메라\s*(꺼|끄|없)|화상\s*(없|말고|대신)|음성만|no camera|audio only|without video/i)) types.push("VIDEO_CALL_AVOID");
+    const ch = [[/텔레그램|telegram/i, "TELEGRAM"], [/카카오톡|카톡|kakao/i, "KAKAO"], [/디스코드|discord/i, "DISCORD"]].find(([re]) => re.test(s));
+    return { types, channel: ch ? ch[1] : "" };
+  }
+
+  // Profile facts to carry from the quick check into the report form, merged the way the check used
+  // them (typed values win over what was found in the pasted profile text).
+  function carryFields(f) {
+    const m = Object.assign({}, findProfileFacts(f.profileText), stripEmpty(f));
+    const out = {};
+    for (const k of ["claimedCompany", "companyDomain", "senderEmail", "followers", "following", "posts", "joined"]) if (m[k] !== undefined && m[k] !== "") out[k] = m[k];
+    if (out.companyDomain) out.companyDomainVerified = !!m.companyDomainVerified;
+    return out;
+  }
+
   // The request body of `POST /reports`, or throws an Error with a sentence for the reporter.
   function buildReport(f) {
     const handle = String(f.handle || "").trim();
@@ -197,6 +224,6 @@
     };
   }
 
-  const api = { findProfileFacts, resolveConfig, linkedinProfile, serverOrigin, parseMessages, buildReport, buildCheck, parseIocs, mustStop, explain, prefill, requestTypes, levelLabel, MAX_MESSAGES };
+  const api = { findProfileFacts, suggestTypes, carryFields, profileFields, resolveConfig, linkedinProfile, serverOrigin, parseMessages, buildReport, buildCheck, parseIocs, mustStop, explain, prefill, requestTypes, levelLabel, MAX_MESSAGES };
   if (typeof module === "object" && module.exports) module.exports = api; else root.PGLib = api;
 })(typeof self !== "undefined" ? self : this);

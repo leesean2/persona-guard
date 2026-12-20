@@ -18,6 +18,10 @@
   <label><span data-i18n="messages">받은 메시지</span>
     <textarea id="messages" rows="7" data-i18n-placeholder="messages_ph" placeholder="받은 순서대로 한 줄에 하나씩. 내가 보낸 메시지는 앞에 '나:'를 붙이세요."></textarea></label>
   <p class="muted small" id="msg-count"></p>
+  <p class="muted small" id="suggest" hidden>
+    <span id="suggest-text"></span>
+    <button type="button" id="suggest-apply" class="quiet" data-i18n="qc_suggest_apply">제안 적용</button>
+  </p>
   <label><span data-i18n="claimed_title">프로필에 적힌 직함·소개</span>
     <input id="claimed_title" maxlength="300"></label>
   <label><span data-i18n="qc_company">프로필에 적힌 회사</span>

@@ -29,3 +29,10 @@ test("ui.js (shared by both pages) only uses ids that exist in both, and both pa
     assert.ok(html.includes('src="ui.js"'), page + " must load ui.js");
   }
 });
+
+test("every extension script parses (the page scripts are not loaded by the other tests)", () => {
+  const { execFileSync } = require("node:child_process");
+  for (const f of fs.readdirSync(dir).filter((n) => n.endsWith(".js"))) {
+    execFileSync(process.execPath, ["--check", path.join(dir, f)], { stdio: "pipe" });
+  }
+});

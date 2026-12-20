@@ -163,3 +163,19 @@ test("profile facts: the join date becomes the account's creation month", () => 
   const b = L.buildCheck({ profileText: "가입: 2026년 11월", claimedTitle: "CEO" });
   assert.equal(b.snapshot.account_created_at, "2026-11-01T00:00:00Z");
 });
+
+test("wording in messages suggests request types and a channel, nothing more", () => {
+  const s = L.suggestTypes("좋은 포지션이 있어 연락드립니다. 텔레그램으로 옮겨 주세요. git clone https://git.example/x 후 npm install 실행해 주세요.");
+  for (const c of ["JOB_OFFER", "CHANNEL_MOVE", "FILE_INSTALL", "LINK_CLICK"]) assert.ok(s.types.includes(c), c);
+  assert.equal(s.channel, "TELEGRAM");
+  assert.deepEqual(L.suggestTypes("Thanks for connecting, nice to meet you."), { types: [], channel: "" });
+});
+
+test("details handed to the report form reach the report body the quick check scored", () => {
+  const input = { profileText: "팔로워 12명 가입: 2026년 11월", companyDomain: "acme.com", senderEmail: "x@gmail.com", claimedCompany: "Acme" };
+  const carried = L.carryFields(input);
+  const rep = L.buildReport(Object.assign({ handle: "jane", summary: "s", claimedTitle: "CEO" }, carried));
+  const chk = L.buildCheck(Object.assign({ claimedTitle: "CEO" }, input));
+  assert.deepEqual(rep.snapshot, chk.snapshot);
+  assert.equal(rep.snapshot.account_created_at, "2026-11-01T00:00:00Z");
+});

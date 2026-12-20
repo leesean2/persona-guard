@@ -104,17 +104,27 @@
 
   // ---- form ---------------------------------------------------------------------------------
   const fillTypes = () => PGUI.fillTypes(L);
-  }
   const countMessages = () => PGUI.countMessages(L, t);
+  // Profile details handed over from the quick check (company, domains, counts, joined month). They are
+  // shown above the form and sent with the report, so the server scores what the person saw there.
+  let carried = {};
+  const CARRIED_LABEL = { claimedCompany: "carried_company", companyDomain: "carried_domain", senderEmail: "carried_email", followers: "carried_followers", following: "carried_following", posts: "carried_posts", joined: "carried_joined" };
+  function showCarried() {
+    const parts = Object.keys(CARRIED_LABEL).filter((k) => carried[k] !== undefined && carried[k] !== "").map((k) => t(CARRIED_LABEL[k]) + " " + carried[k]);
+    $("carried-text").textContent = parts.length ? t("carried_note", parts.join(" · ")) : "";
+    $("carried").hidden = !parts.length;
+  }
   function values() {
-    return {
+    return Object.assign({}, carried, {
       handle: $("handle").value, profileUrl: $("profile_url").value, claimedTitle: $("claimed_title").value,
       requestTypes: [...$("types").querySelectorAll("input:checked")].map((c) => c.value),
       attachments: $("attachments").checked, channel: $("channel").value,
       messages: $("messages").value, summary: $("summary").value, actionTaken: $("action_taken").value,
-    };
+      carried,
+    });
   }
   function setValues(v) {
+    carried = (v && v.carried) || {}; showCarried();
     $("handle").value = v.handle || ""; $("profile_url").value = v.profileUrl || ""; $("claimed_title").value = v.claimedTitle || "";
     for (const c of $("types").querySelectorAll("input")) c.checked = (v.requestTypes || []).includes(c.value);
     $("attachments").checked = !!v.attachments; $("channel").value = v.channel || "LINKEDIN";
@@ -247,6 +257,7 @@
     $("report").addEventListener("input", () => { countMessages(); saveDraft(); });
     $("disconnect").addEventListener("click", disconnect);
     $("again").addEventListener("click", openForm);
+    $("carried-drop").addEventListener("click", () => { carried = {}; showCarried(); saveDraft(); });
     await loadConfig(); applyLang();
     const { token: t, tokenExp } = await chrome.storage.session.get(["token", "tokenExp"]);
     const expired = tokenExp && tokenExp * 1000 < Date.now() + 30000;
