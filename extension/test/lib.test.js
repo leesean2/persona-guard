@@ -200,3 +200,14 @@ test("profile facts: hostile long text is handled quickly", () => {
 test("carried profile details keep only the email's domain", () => {
   assert.equal(L.carryFields({ senderEmail: "Talent@Gmail.com" }).senderEmail, "Gmail.com");
 });
+
+test("masking hides ID, phone and card numbers and the start of emails, and keeps what detection needs", () => {
+  const src = "연락처 010-1234-5678, +82 10 9876 5432 / 주민번호 900101-1234567 / 카드 4539 1488 0343 6467 / mail jane.doe@acme-corp.com\nhttps://evil.example/x 텔레그램으로 옮기자 12345678";
+  const r = L.maskSensitive(src);
+  assert.equal(r.count, 5);
+  assert.ok(!/010-1234|9876 5432|900101|4539|jane\.doe/.test(r.text), r.text);
+  assert.ok(/\*\*\*@acme-corp\.com/.test(r.text) && r.text.includes("https://evil.example/x") && r.text.includes("텔레그램으로 옮기자"));
+  assert.ok(r.text.includes("12345678"), "an ordinary number is left alone");
+  assert.equal(L.maskSensitive("4539 1488 0343 6468").count, 0, "digits that fail the card check stay");
+  const t0 = Date.now(); L.maskSensitive("1 ".repeat(100000) + "a@".repeat(100000)); assert.ok(Date.now() - t0 < 1500, "masking a huge paste stays fast");
+});
