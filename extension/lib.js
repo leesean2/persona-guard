@@ -76,9 +76,9 @@
     const n = (v) => { const x = String(v || "").replace(/[,\s]/g, ""); return /^\d{1,9}$/.test(x) ? Number(x) : undefined; };
     const pick = (res) => { for (const re of res) { const m = s.match(re); if (m) { const v = n(m[1] || m[2]); if (v !== undefined) return v; } } return undefined; };
     const out = {};
-    const fo = pick([/팔로워\s*([\d,]+)\s*명?/, /([\d,]+)\s*(?:\+\s*)?(?:followers?|팔로워)/i]);
-    const fg = pick([/팔로잉\s*([\d,]+)\s*명?/, /([\d,]+)\s*following/i]);
-    const po = pick([/게시물\s*([\d,]+)\s*개?/, /([\d,]+)\s*posts?\b/i]);
+    const fo = pick([/팔로워\s{0,3}([\d,]{1,12})\s{0,3}명?/, /([\d,]{1,12})\s{0,3}(?:\+\s{0,3})?(?:followers?|팔로워)/i]);
+    const fg = pick([/팔로잉\s{0,3}([\d,]{1,12})\s{0,3}명?/, /([\d,]{1,12})\s{0,3}following/i]);
+    const po = pick([/게시물\s{0,3}([\d,]{1,12})\s{0,3}개?/, /([\d,]{1,12})\s{0,3}posts?\b/i]);
     if (fo !== undefined) out.followers = fo;
     if (fg !== undefined) out.following = fg;
     if (po !== undefined) out.posts = po;
@@ -89,9 +89,9 @@
     const je = s.match(/joined[^\w\n]{0,4}([a-z]{3,9})\.?\s+(\d{4})/i);
     if (jk) { jy = Number(jk[1]); jm = Number(jk[2]); } else if (je) { jy = Number(je[2]); jm = months.indexOf(je[1].slice(0, 3).toLowerCase()) + 1; }
     if (jy >= 2003 && jy <= 2100 && jm >= 1 && jm <= 12) out.joined = jy + "-" + String(jm).padStart(2, "0");
-    const em = s.match(/[A-Za-z0-9._%+-]+@([A-Za-z0-9.-]+\.[A-Za-z]{2,})/);
+    const em = s.match(/[A-Za-z0-9._%+-]{1,64}@([A-Za-z0-9.-]{1,255}\.[A-Za-z]{2,24})/);
     if (em) out.senderEmail = em[1].toLowerCase();
-    const link = s.match(/https?:\/\/[^\s)]*linkedin\.com\/in\/[^\s)]+/i);
+    const link = s.match(/https?:\/\/[^\s)]{0,200}linkedin\.com\/in\/[^\s)]{1,200}/i);
     const prof = link && linkedinProfile(link[0]);
     if (prof) out.handle = prof.slug;
     return out;
