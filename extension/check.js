@@ -96,6 +96,7 @@
     $("level").dataset.level = a.level; $("level").textContent = L.levelLabel(a.level);
     $("score").textContent = "(" + Math.round(a.score) + "/100)";
     $("stop").hidden = !L.mustStop(a.level);
+    $("watch").hidden = !L.chainSeen(a);
     const sig = $("signals"); sig.textContent = "";
     for (const s of a.signals || []) sig.append(el("li", { text: s.explanation || s.rule }));
     const act = $("actions"); act.textContent = "";

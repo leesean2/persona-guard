@@ -89,3 +89,22 @@ test("a profile alone (no conversation) can raise a signal on the device", async
   assert.ok(a.signals.length > 0, JSON.stringify(a));
   assert.ok(a.signals.some((s) => /^(META|IDENT)_/.test(s.rule)), JSON.stringify(a.signals));
 });
+
+test("a lure chain that stays LOW still gets a notice; HIGH and plain chats do not", () => {
+  const L = require("../lib.js");
+  assert.ok(L.chainSeen({ level: "LOW", signals: [{ rule: "SEQ_GROOMING_TO_PAYLOAD" }] }));
+  assert.ok(L.chainSeen({ level: "MEDIUM", signals: [{ rule: "SEQ_DIRECT_PAYLOAD" }] }));
+  assert.equal(L.chainSeen({ level: "HIGH", signals: [{ rule: "SEQ_DIRECT_PAYLOAD" }] }), false); // the stop notice covers it
+  assert.equal(L.chainSeen({ level: "LOW", signals: [{ rule: "NET_MEETING_LOOKALIKE" }] }), false);
+  assert.equal(L.chainSeen({ level: "LOW", signals: [] }), false);
+  assert.equal(L.chainSeen({ level: "LOW" }), false);
+});
+
+test("text only (no request types): the chain is LOW or MEDIUM, and the notice shows", async () => {
+  const a = (await engine).evaluate(L.buildCheck({
+    messages: "Can we move to Telegram?\nPlease git clone https://bitbucket.org/nova-labs-hiring/assessment then npm install && npm start before the call.",
+  }), "en", NOW);
+  assert.ok(a.signals.some((s) => /^SEQ_/.test(s.rule)), JSON.stringify(a));
+  assert.equal(L.mustStop(a.level), false);
+  assert.ok(L.chainSeen(a));
+});
