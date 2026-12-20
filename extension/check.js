@@ -23,6 +23,21 @@
     }
   }
   function countMessages() { $("msg-count").textContent = t("msg_count", L.parseMessages($("messages").value).length, L.MAX_MESSAGES); }
+  // The wording of the pasted messages may point to request types: offered, never ticked by itself.
+  let suggested = { types: [], channel: "" };
+  function showSuggest() {
+    suggested = L.suggestTypes($("messages").value);
+    const ticked = new Set([...$("types").querySelectorAll("input:checked")].map((c) => c.value));
+    const fresh = suggested.types.filter((c) => !ticked.has(c));
+    const label = Object.fromEntries(L.requestTypes());
+    $("suggest-text").textContent = fresh.length ? t("qc_suggest", fresh.map((c) => label[c]).join(", ")) : "";
+    $("suggest").hidden = !fresh.length;
+  }
+  function applySuggest() {
+    for (const c of $("types").querySelectorAll("input")) if (suggested.types.includes(c.value)) c.checked = true;
+    if (suggested.channel && $("channel").value === "LINKEDIN") $("channel").value = suggested.channel;
+    showSuggest();
+  }
 
   // The person's own indicator list lives on this device only.
   async function loadIocs() {
@@ -74,10 +89,14 @@
     if (!last) return;
     const b = last.body, f = L.findProfileFacts($("profile_text").value);
     const handle = $("handle").value.trim().replace(/^@/, "") || f.handle || "";
+    const carried = L.carryFields({
+      profileText: $("profile_text").value, companyDomain: $("company_domain").value, companyDomainVerified: $("company_domain_verified").checked,
+      senderEmail: $("sender_email").value, claimedCompany: $("claimed_company").value,
+    });
     const v = {
       handle, profileUrl: handle ? "https://www.linkedin.com/in/" + handle + "/" : "", claimedTitle: $("claimed_title").value,
       requestTypes: b.request_types, attachments: b.attachments_received, channel: b.channel,
-      messages: $("messages").value, summary: "", actionTaken: "",
+      messages: $("messages").value, summary: "", actionTaken: "", carried,
     };
     await chrome.storage.session.set({ draft: { at: v.profileUrl || null, v } });
     let opened = false;
@@ -129,7 +148,7 @@
     for (const n of document.querySelectorAll("[data-i18n]")) n.textContent = t(n.dataset.i18n);
     for (const n of document.querySelectorAll("[data-i18n-placeholder]")) n.setAttribute("placeholder", t(n.dataset.i18nPlaceholder));
     $("lang").textContent = t("switch_to");
-    fillTypes(); countMessages();
+    fillTypes(); countMessages(); showSuggest();
     // Explanations come from the engine in one language: score again in the new one.
     if (last && engine) extras().then((x) => render(last.a = engine.evaluate(last.body, I.lang(), undefined, x)));
   }
@@ -144,10 +163,12 @@
     $("rdap").addEventListener("click", rdap);
     $("handoff").addEventListener("click", handoff);
     $("profile_text").addEventListener("input", showFound);
+    $("suggest-apply").addEventListener("click", applySuggest);
+    $("check").addEventListener("input", showSuggest);
     $("ioc-save").addEventListener("click", saveIocs);
     $("ioc-text").value = iocText(await loadIocs());
     $("check").addEventListener("input", countMessages);
-    $("check").addEventListener("reset", () => { setTimeout(() => { countMessages(); showFound(); }, 0); $("result").hidden = true; last = null; checks = {}; $("rdap-result").textContent = ""; });
+    $("check").addEventListener("reset", () => { setTimeout(() => { countMessages(); showFound(); showSuggest(); }, 0); $("result").hidden = true; last = null; checks = {}; $("rdap-result").textContent = ""; });
     applyLang();
   }
   init();
