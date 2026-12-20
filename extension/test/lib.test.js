@@ -153,3 +153,13 @@ test("profile facts are found in pasted text and used by the check", () => {
   assert.equal(b.snapshot.followers_count, 12);
   assert.equal(b.snapshot.following_count, 900);
 });
+
+test("profile facts: the join date becomes the account's creation month", () => {
+  assert.equal(L.findProfileFacts("이 프로필 정보\n가입: 2026년 11월").joined, "2026-11");
+  assert.equal(L.findProfileFacts("About this profile\nJoined March 2021").joined, "2021-03");
+  assert.equal(L.findProfileFacts("Joined Sept. 2019").joined, "2019-09");
+  assert.equal(L.findProfileFacts("가입 1999년 3월").joined, undefined); // before LinkedIn existed
+  assert.equal(L.findProfileFacts("팔로워 12명").joined, undefined);
+  const b = L.buildCheck({ profileText: "가입: 2026년 11월", claimedTitle: "CEO" });
+  assert.equal(b.snapshot.account_created_at, "2026-11-01T00:00:00Z");
+});

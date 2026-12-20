@@ -63,6 +63,7 @@
     if (f.followers !== undefined) parts.push(t("qc_followers") + " " + f.followers);
     if (f.following !== undefined) parts.push(t("qc_following") + " " + f.following);
     if (f.posts !== undefined) parts.push(t("qc_posts") + " " + f.posts);
+    if (f.joined) parts.push(t("qc_joined") + " " + f.joined);
     if (f.senderEmail) parts.push(t("qc_sender_email_short") + " " + f.senderEmail);
     if (f.handle) parts.push(t("qc_handle_short") + " " + f.handle);
     $("found").textContent = $("profile_text").value.trim() ? (parts.length ? t("qc_found", parts.join(" · ")) : t("qc_found_none")) : "";

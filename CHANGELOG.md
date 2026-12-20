@@ -6,6 +6,7 @@ All notable changes. Versions follow [Semantic Versioning](https://semver.org/);
 ## Unreleased
 
 ### Added
+- Quick check: the join date in pasted profile text ("가입: 2021년 3월", "Joined March 2021", from LinkedIn's "About this profile") is found and used as the account's creation month, so the new-account and new-account-senior-title rules work from the profile alone. 붙여 넣은 프로필 글에서 가입 시점을 찾아 신규 계정 규칙에 사용.
 - Extension quick check (0.3.0, popup "빠른 확인"; needs Chrome/Edge 116+): a side panel that scores pasted messages and profile text on the device with the server's rule code built as WebAssembly (`engine-wasm/`, `scripts/build-engine-wasm.sh`); no server, no report, nothing sent or stored. Optional: the person's own threat-indicator list (kept on the device) and a registration-date lookup that sends only domain names to the registries. Steps are worded for one person. 확장 빠른 확인: 붙여 넣은 내용을 서버 없이 기기 안에서 평가.
 - `POST /precheck` (server, members): stateless rule check of one pasted profile or conversation, labels only. No longer used by the popup, kept for integrations.
 
