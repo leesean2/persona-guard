@@ -192,6 +192,8 @@ bash scripts/build-engine-wasm.sh && node --test extension/test/lib.test.js exte
 ## Documentation
 The detailed operations manual — quorum rules, alert formats, analyst console, label statistics, on-prem simulation — is in [README.ko.md](README.ko.md). The analyst guide, extension rollout guide and extension notes are available in English (`*.en.md`) and Korean.
 
+Who is responsible for what (project, adopting organization, reporters, analysts): [docs/responsibilities.en.md](docs/responsibilities.en.md) ([한국어](docs/responsibilities.md)). The project provides self-hosted software only; the adopting organization is the data controller.
+
 ## Contributing, security and license
 Issues and pull requests are welcome; see [CONTRIBUTING.md](CONTRIBUTING.md). Report security problems privately as described in [SECURITY.md](SECURITY.md), and never put real reports, tokens or keys in issues, tests or fixtures.
 

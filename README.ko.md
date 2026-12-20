@@ -216,6 +216,8 @@ LinkedIn에서 받은 의심스러운 접촉(가짜 리크루터, 코딩 과제�
 - **사내 배포**: 관리 정책(`storage.managed`)으로 서버 주소·IdP 정보를 미리 넣고 강제 설치할 수 있어 직원은 "SSO로 로그인" 버튼만 누르면 됩니다. `bash scripts/pack-extension.sh`가 스토어에 올릴 zip을 만들고, 절차는 [`docs/extension-deployment.md`](docs/extension-deployment.md)에 있습니다.
 - 설치(개발자 모드)·사용법·한계는 [`extension/README.md`](extension/README.md)를 보세요.
 
+책임 구분(프로젝트·도입 조직·신고자·분석가)은 [docs/responsibilities.md](docs/responsibilities.md)에 있습니다. 프로젝트는 자체 호스팅용 소프트웨어만 제공하며 개인정보처리자는 도입 조직입니다.
+
 ## 분석가 웹 콘솔 (`/analyst`) 및 쿼럼 투표 (`VERDICT_QUORUM`)
 
 ### 1. 실시간 분석가 화면 (`/analyst`)
