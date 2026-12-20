@@ -65,8 +65,8 @@ export OIDC_AUDIENCE=persona-guard                          # 위 클라이언�
 }
 ```
 - Edge는 `update_url`이 `https://edge.microsoft.com/extensionwebstorebase/v1/crx`이고, 정책 경로가 `Microsoft Edge`입니다.
-- Windows 레지스트리에서는 `HKLM\SOFTWARE\Policies\Google\Chrome\3rdparty\extensions\<확장ID>\policy` 아래에 `serverUrl` 등을 문자열(REG_SZ)로, `allowManualToken`은 DWORD(1/0)로 넣습니다.
-- 사전 설정 항목: `serverUrl`(지정하면 사용자가 바꿀 수 없음), `oidcIssuer`+`oidcClientId`(둘 다 있어야 "SSO로 로그인" 버튼이 나타남), `oidcScope`(기본 `openid`), `allowManualToken`(SSO가 있을 때 토큰 입력란을 보일지, 기본 숨김), `language`(`ko` 또는 `en`: 사용자가 팝업 위쪽 버튼으로 고르기 전의 기본 언어, 비우면 브라우저 언어를 따름).
+- Windows 레지스트리에서는 `HKLM\SOFTWARE\Policies\Google\Chrome\3rdparty\extensions\<확장ID>\policy` 아래에 `serverUrl` 등을 문자열(REG_SZ)로, `allowManualToken`·`allowScreenReading`은 DWORD(1/0)로 넣습니다.
+- 사전 설정 항목: `serverUrl`(지정하면 사용자가 바꿀 수 없음), `oidcIssuer`+`oidcClientId`(둘 다 있어야 "SSO로 로그인" 버튼이 나타남), `oidcScope`(기본 `openid`), `allowManualToken`(SSO가 있을 때 토큰 입력란을 보일지, 기본 숨김), `allowScreenReading`(직원이 화면 읽기를 켤 수 있는지, 기본 허용. 약관·법률 검토 전이면 `false`로 끄세요), `language`(`ko` 또는 `en`: 사용자가 팝업 위쪽 버튼으로 고르기 전의 기본 언어, 비우면 브라우저 언어를 따름).
 
 ## 5. 직원이 보는 흐름
 1. 도구 모음에 **persona-guard 신고** 아이콘이 고정되어 있습니다.

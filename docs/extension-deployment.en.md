@@ -65,8 +65,8 @@ Deploy by management policy so staff never type a server address. Linux example 
 }
 ```
 - On Edge `update_url` is `https://edge.microsoft.com/extensionwebstorebase/v1/crx` and the policy path is `Microsoft Edge`.
-- In the Windows registry use `HKLM\SOFTWARE\Policies\Google\Chrome\3rdparty\extensions\<extension-id>\policy`, strings (REG_SZ) for `serverUrl` etc. and a DWORD (1/0) for `allowManualToken`.
-- Settings: `serverUrl` (locks the field), `oidcIssuer` + `oidcClientId` (both needed for the "Sign in with SSO" button), `oidcScope` (default `openid`), `allowManualToken` (show the token box next to SSO; hidden by default), `language` (`ko` or `en`: the popup's default language until the user picks one with the switch in the header; empty follows the browser language).
+- In the Windows registry use `HKLM\SOFTWARE\Policies\Google\Chrome\3rdparty\extensions\<extension-id>\policy`, strings (REG_SZ) for `serverUrl` etc. and a DWORD (1/0) for `allowManualToken` and `allowScreenReading`.
+- Settings: `serverUrl` (locks the field), `oidcIssuer` + `oidcClientId` (both needed for the "Sign in with SSO" button), `oidcScope` (default `openid`), `allowManualToken` (show the token box next to SSO; hidden by default), `allowScreenReading` (whether people may turn on screen reading; allowed by default, set `false` until the sites' terms have been reviewed), `language` (`ko` or `en`: the popup's default language until the user picks one with the switch in the header; empty follows the browser language).
 
 ## 5. What staff see
 1. The **persona-guard report** icon is pinned to the toolbar.

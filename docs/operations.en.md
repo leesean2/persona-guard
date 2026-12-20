@@ -2,6 +2,24 @@
 
 How to run persona-guard in production: install, TLS, backups, upgrades, key rotation and monitoring. Korean: [operations.md](operations.md). Settings are listed in the [README](../README.md).
 
+## 0. Before you adopt it (legal and operational)
+
+The organization that installs persona-guard is the controller of the personal data in it; the decisions below are its own. This is not legal advice: go through it with your lawyer and data protection officer. Who does what is in the [responsibilities table](responsibilities.en.md). Tick everything before you open the server to real people.
+
+- [ ] **Legal basis on record:** the [legitimate-interest record](legitimate-interest-record.md) (Korean template) is filled in and approved by your DPO. The basis for reporters' and analysts' data is in your employee privacy documents.
+- [ ] **Privacy policy published:** the [privacy policy draft](privacy-policy.en.md) is adapted and published on a page **anyone outside can reach** (your website, a careers page), not only the intranet.
+- [ ] **Processors and transfers:** if you use a cloud host, a managed database or a chat webhook (Slack, Teams), you have a processing agreement, and the policy names the processors and any transfer abroad.
+- [ ] **Retention:** `RETENTION_DAYS` is set to your own period, and backups are not kept longer than that.
+- [ ] **Logs:** you chose how long access and audit logs are kept (at least 1 year in Korea; 2 years for 50,000+ people or for unique identifiers or sensitive data). The proxy and APM do not log request bodies (sections 2 and 6).
+- [ ] **Access:** you decided who gets the analyst role and connected SSO (`OIDC_ISSUER`).
+- [ ] **Alerts:** `ALERT_DETAIL=full` goes only to a security or analyst channel; company-wide warnings describe the scheme and domain patterns without naming anyone.
+- [ ] **Screen reading:** you decided, after reviewing the sites' terms with counsel, whether to allow it; if not, turn it off with the `allowScreenReading: false` policy ([extension deployment](extension-deployment.en.md)).
+- [ ] **Data subject requests:** someone owns access, erasure and objection requests and source notices (PIPA art. 20), with deadlines, and knows when to withhold details to protect the reporter.
+- [ ] **Data that should not be there:** someone erases, and records, sensitive data or account numbers the automatic masking did not catch.
+- [ ] **People are told:** reporters and analysts know to write only facts, include only what is needed, and treat scores as advice ([analyst guide](analyst-guide.en.md)).
+
+Check this list and the record again whenever an upgrade changes what is processed (the "Upgrading" notes in the CHANGELOG).
+
 ## 1. Install from a release image
 
 Releases publish `ghcr.io/leesean2/persona-guard:<version>` (and `latest`). With the repository's `docker-compose.yml`:

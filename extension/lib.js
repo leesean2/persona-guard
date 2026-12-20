@@ -255,6 +255,8 @@
       scope: str(m.oidcScope) || "openid",
       // With SSO the token box stays hidden unless the policy allows it.
       manualToken: oidc ? m.allowManualToken === true : true,
+      // The organization decides whether people may turn on screen reading at all.
+      screenReading: m.allowScreenReading !== false,
     };
   }
 

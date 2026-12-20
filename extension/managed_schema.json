@@ -21,6 +21,11 @@
       "description": "기본값은 'openid'. 역할(그룹) 클레임에 추가 scope가 필요하면 공백으로 구분해 적습니다 (예: openid profile roles).",
       "type": "string"
     },
+    "allowScreenReading": {
+      "title": "화면 읽기 허용",
+      "description": "직원이 '선택한 글 불러오기'(화면 읽기)를 켤 수 있는지 여부. false면 버튼이 보이지 않습니다. 기본값은 허용(직원이 안내를 읽고 직접 켬)입니다.",
+      "type": "boolean"
+    },
     "allowManualToken": {
       "title": "토큰 직접 입력 허용",
       "description": "SSO가 설정된 경우에도 토큰 입력란을 보일지 여부. 기본값은 숨김입니다.",
