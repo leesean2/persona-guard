@@ -9,12 +9,7 @@
   let server = "", token = "", page = null, msgTimer = null;
   let cfg = L.resolveConfig(null, null);
 
-  function el(tag, props, ...kids) {
-    const n = document.createElement(tag);
-    if (props) for (const [k, v] of Object.entries(props)) { if (k === "text") n.textContent = v; else n.setAttribute(k, v); }
-    for (const k of kids) if (k != null) n.append(k);
-    return n;
-  }
+  const el = PGUI.el;
   function say(text, kind) {
     const m = $("msg"); m.textContent = text; m.className = "msg " + (kind || ""); m.hidden = false;
     clearTimeout(msgTimer); if (kind !== "err") msgTimer = setTimeout(() => (m.hidden = true), 6000);
@@ -108,15 +103,9 @@
   }
 
   // ---- form ---------------------------------------------------------------------------------
-  function fillTypes() {
-    const keep = new Set([...$("types").querySelectorAll("input:checked")].map((c) => c.value));
-    $("types").textContent = "";
-    for (const [v, label] of L.requestTypes()) {
-      const box = el("input", { type: "checkbox", value: v }); box.checked = keep.has(v);
-      $("types").append(el("label", { class: "check" }, box, " " + label));
-    }
+  const fillTypes = () => PGUI.fillTypes(L);
   }
-  function countMessages() { $("msg-count").textContent = t("msg_count", L.parseMessages($("messages").value).length, L.MAX_MESSAGES); }
+  const countMessages = () => PGUI.countMessages(L, t);
   function values() {
     return {
       handle: $("handle").value, profileUrl: $("profile_url").value, claimedTitle: $("claimed_title").value,
