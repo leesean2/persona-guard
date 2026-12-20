@@ -91,5 +91,6 @@ The sign-in lives in browser memory only. An expired ID token is renewed silentl
 
 ## Known limits
 - The extension ID exists only after publishing, so IdP registration (step 2) and policy (step 4) come after publishing.
-- If LinkedIn changes its layout, name/headline auto-fill may be empty (profile URL and handle come from the address bar).
+- Screen reading takes only the address and the text the person selected (no name or headline from the page layout). The profile URL and handle come from the address bar.
+- Privacy policy draft for the store listing: `docs/privacy-policy.en.md`.
 - Only Chrome/Edge (Manifest V3) are covered.
