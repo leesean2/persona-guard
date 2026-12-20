@@ -82,7 +82,8 @@
       senderEmail: $("sender_email").value, claimedCompany: $("claimed_company").value,
     });
     const v = {
-      handle, profileUrl: handle ? "https://www.linkedin.com/in/" + encodeURIComponent(handle) + "/" : "", claimedTitle: $("claimed_title").value,
+      // A profile address only for a handle LinkedIn could have (no spaces, slashes, ? or #).
+      handle, profileUrl: ((L.linkedinProfile("https://www.linkedin.com/in/" + encodeURIComponent(handle) + "/") || {}).url) || "", claimedTitle: $("claimed_title").value,
       requestTypes: b.request_types, attachments: b.attachments_received, channel: b.channel,
       messages: $("messages").value, summary: "", actionTaken: "", carried,
     };
