@@ -5,6 +5,10 @@ All notable changes. Versions follow [Semantic Versioning](https://semver.org/);
 
 ## Unreleased
 
+### Changed
+- Resident registration numbers and payment card numbers are always hidden: the extension masks them even when the masking option is off, and the server replaces them in the summary, action taken, profile bio and messages before storing (reports from the web form and the API included). Phone numbers and email names stay an option (on by default). A card number that runs into the next number is now caught too. 주민등록번호·카드번호는 확장과 서버에서 항상 가림.
+- `docs/legitimate-interest-record.md` reviewed: scope limited to the reported person and third parties, PIPA art. 20 source notice and reporter protection, data that must not be processed and an erase-on-discovery step, pseudonymization and log-retention wording, outsourcing / cross-border transfer, alert-channel limits.
+
 ## 0.2.0 - 2026-12-20
 
 ### Upgrading from 0.1.0 / 0.1.0에서 올릴 때
