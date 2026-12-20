@@ -181,10 +181,21 @@
     $("messages").focus();
   }
 
+  // What is sent: the form with personal data hidden when the box is ticked (it is, by default).
+  function maskedValues() {
+    const v = values();
+    if (!$("mask").checked) return v;
+    for (const k of ["messages", "summary", "actionTaken"]) v[k] = L.maskSensitive(v[k]).text;
+    return v;
+  }
+  function showMask() {
+    const n = ["messages", "summary", "action_taken"].reduce((a, id) => a + L.maskSensitive($(id).value).count, 0);
+    $("mask-count").textContent = $("mask").checked && n ? t("mask_found", n) : "";
+  }
   async function submit(ev) {
     ev.preventDefault();
     let body;
-    try { body = L.buildReport(values()); } catch (e) { say(e.message, "err"); return; }
+    try { body = L.buildReport(maskedValues()); } catch (e) { say(e.message, "err"); return; }
     const btn = $("submit"); btn.disabled = true; btn.textContent = t("sending");
     try {
       const r = await api("/reports?wait_ms=" + WAIT_MS, { method: "POST", body: JSON.stringify(body) });
@@ -254,7 +265,8 @@
     $("read-agree").addEventListener("change", () => { $("read-on").disabled = !$("read-agree").checked; });
     $("read-on").addEventListener("click", readOn);
     $("report").addEventListener("reset", () => { setTimeout(() => { countMessages(); saveDraft(); }, 0); });
-    $("report").addEventListener("input", () => { countMessages(); saveDraft(); });
+    $("report").addEventListener("input", () => { countMessages(); showMask(); saveDraft(); });
+    $("mask").addEventListener("change", showMask);
     $("disconnect").addEventListener("click", disconnect);
     $("again").addEventListener("click", openForm);
     $("carried-drop").addEventListener("click", () => { carried = {}; showCarried(); saveDraft(); });

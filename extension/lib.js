@@ -126,6 +126,26 @@
     return out;
   }
 
+  // Hides personal data that detection does not need before a report leaves the device: resident
+  // registration numbers, phone numbers, payment card numbers (Luhn-checked), and the part of an email
+  // address before the "@" (the domain stays: look-alike and mismatch rules use it). Links, domains and
+  // wording stay. Returns the new text and how many things were hidden. Input is cut like the rest.
+  const luhn = (digits) => {
+    let sum = 0, alt = false;
+    for (let i = digits.length - 1; i >= 0; i--) { let d = digits.charCodeAt(i) - 48; if (alt) { d *= 2; if (d > 9) d -= 9; } sum += d; alt = !alt; }
+    return sum % 10 === 0;
+  };
+  function maskSensitive(text) {
+    let n = 0;
+    const hide = (label) => { n++; return label; };
+    let s = String(text || "");
+    s = s.replace(/(?<![\w.-])[A-Za-z0-9._%+-]{1,64}@([A-Za-z0-9.-]{1,255}\.[A-Za-z]{2,24})/g, (m, d) => hide("***@" + d));
+    s = s.replace(/(?<!\d)\d{6}[-\s]?[1-4]\d{6}(?!\d)/g, () => hide(t("mask_rrn")));
+    s = s.replace(/(?<![\d-])(?:\d[ -]?){13,19}(?!\d)/g, (m) => { const d = m.replace(/\D/g, ""); return d.length >= 13 && d.length <= 19 && luhn(d) ? hide(t("mask_card")) : m; });
+    s = s.replace(/(?<![\w])(?:\+82[-.\s]?(?:0?1\d|\d{1,2})|0\d{1,2})[-.\s]?\d{3,4}[-.\s]?\d{4}(?!\d)/g, () => hide(t("mask_phone")));
+    return { text: s, count: n };
+  }
+
   // The request body of `POST /reports`, or throws an Error with a sentence for the reporter.
   function buildReport(f) {
     const handle = String(f.handle || "").trim();
@@ -229,6 +249,6 @@
     };
   }
 
-  const api = { findProfileFacts, suggestTypes, carryFields, profileFields, resolveConfig, linkedinProfile, serverOrigin, parseMessages, buildReport, buildCheck, parseIocs, mustStop, explain, prefill, requestTypes, levelLabel, MAX_MESSAGES };
+  const api = { maskSensitive, findProfileFacts, suggestTypes, carryFields, profileFields, resolveConfig, linkedinProfile, serverOrigin, parseMessages, buildReport, buildCheck, parseIocs, mustStop, explain, prefill, requestTypes, levelLabel, MAX_MESSAGES };
   if (typeof module === "object" && module.exports) module.exports = api; else root.PGLib = api;
 })(typeof self !== "undefined" ? self : this);
