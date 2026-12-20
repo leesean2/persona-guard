@@ -11,6 +11,7 @@ All notable changes. Versions follow [Semantic Versioning](https://semver.org/);
 
 ### Added
 - `tests/engine_eval.rs` and `docs/detection-accuracy.md`: an end-to-end check of the default rules on 34 held-out invented conversations, with the honest result (text alone signals 14/16 attacks and 0/18 honest chats but never reaches HIGH).
+- `scripts/pilot-report.py` (precision, recall, false-positive rate and per-rule accuracy from `GET /labels/export`, optional CSV) and a pilot plan (`docs/pilot-plan.md`).
 - A responsibilities table (`docs/responsibilities*.md`) and a confirmation tick (facts, site terms, organization rules) before each report.
 - A pre-adoption checklist in the operations guide (section 0): legal basis record, public privacy policy, processors, retention, log retention, alerts, data subject requests. 도입 전 체크리스트.
 - Extension policy `allowScreenReading` (default `true`): with `false` the organization turns screen reading off for everyone. 조직이 화면 읽기를 끌 수 있는 정책.
