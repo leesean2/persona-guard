@@ -29,7 +29,7 @@
     let res;
     try {
       res = await fetch(server + "/api/v1" + path, Object.assign(
-        { headers: { Authorization: "Bearer " + token, "Content-Type": "application/json" } }, opts));
+        { headers: { Authorization: "Bearer " + token, "Content-Type": "application/json" }, redirect: "error", credentials: "omit", cache: "no-store" }, opts));
     } catch (_) { throw new Error(t("no_server")); }
     let body = null; try { body = await res.json(); } catch (_) { /* no body */ }
     if (!res.ok) { const e = new Error(L.explain(res.status, body)); e.status = res.status; throw e; }

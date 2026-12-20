@@ -179,3 +179,14 @@ test("details handed to the report form reach the report body the quick check sc
   assert.deepEqual(rep.snapshot, chk.snapshot);
   assert.equal(rep.snapshot.account_created_at, "2026-11-01T00:00:00Z");
 });
+
+test("hardening: huge pasted text is cut before analysis and stays fast; {n} in pasted text is not expanded", () => {
+  const worst = ["a".repeat(400000), "a.".repeat(200000), " www." + "a.".repeat(200000), "1,".repeat(200000), "a@".repeat(200000), "https://" + "a".repeat(400000)];
+  for (const text of worst) {
+    const t0 = Date.now();
+    L.findProfileFacts(text); L.suggestTypes(text);
+    assert.ok(Date.now() - t0 < 500, "analysis of a huge paste must stay fast (" + (Date.now() - t0) + " ms)");
+  }
+  const I = require("../i18n.js");
+  assert.equal(I.t("qc_found", "{1} $& {0}"), "찾은 값: {1} $& {0}");
+});

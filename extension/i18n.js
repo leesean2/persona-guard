@@ -209,8 +209,8 @@
   const lang = () => cur;
   function t(key, ...args) {
     let s = (DICT[cur] && DICT[cur][key]) || DICT.ko[key] || key;
-    args.forEach((a, i) => { s = s.split("{" + i + "}").join(String(a)); });
-    return s;
+    // One pass, so text inside an argument (it can be pasted from a stranger) is never expanded again.
+    return s.replace(/\{(\d+)\}/g, (m, i) => (Number(i) < args.length ? String(args[Number(i)]) : m));
   }
   const api = { t, setLang, lang, norm, DICT };
   if (typeof module === "object" && module.exports) module.exports = api; else root.PGI18N = api;
