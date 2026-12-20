@@ -49,3 +49,5 @@ details.only { padding: 0; border: 0; }
 body.panel { width: auto; min-width: 300px; }
 .stop { padding: 8px 10px; border-radius: 8px; border: 1px solid var(--err); color: var(--err); font-weight: 500; }
 #level[data-level=HIGH], #level[data-level=CRITICAL] { color: var(--err); }
+.personal { display: grid; gap: 8px; margin: 12px 16px 0; }
+.personal[hidden] { display: none; }

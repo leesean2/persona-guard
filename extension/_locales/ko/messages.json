@@ -3,6 +3,6 @@
     "message": "persona-guard 신고"
   },
   "description": {
-    "message": "LinkedIn에서 받은 의심스러운 접촉을 persona-guard에 신고합니다. 아이콘을 누를 때만 현재 화면을 읽습니다."
+    "message": "수상한 채용 제안과 외부 접촉 메시지의 위험 신호를 기기 안에서 확인하고, 회사 서버가 있으면 신고합니다."
   }
 }

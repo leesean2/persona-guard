@@ -151,6 +151,10 @@
     $("check").addEventListener("submit", run);
     $("rdap").addEventListener("click", rdap);
     $("handoff").addEventListener("click", handoff);
+    // Handing off to a report only makes sense with an organization server to send it to.
+    let managed = {}; try { managed = await chrome.storage.managed.get("serverUrl"); } catch (_) { /* no policy */ }
+    const saved = await chrome.storage.local.get("server");
+    $("handoff-row").hidden = !L.resolveConfig(managed, saved).server;
     $("profile_text").addEventListener("input", showFound);
     $("suggest-apply").addEventListener("click", applySuggest);
     $("check").addEventListener("input", showSuggest);
