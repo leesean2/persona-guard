@@ -217,7 +217,9 @@ impl NewMessage {
                 "direction must be INBOUND or OUTBOUND",
             ));
         }
-        check_text_bounds(&self.body, "body", 1, 10_000)
+        check_text_bounds(&self.body, "body", 1, 10_000)?;
+        self.body = crate::redact::redact(&self.body);
+        Ok(())
     }
 }
 
@@ -363,6 +365,11 @@ impl CreateReport {
             .take()
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty());
+        // Resident registration and card numbers are never stored, whichever client sent them.
+        use crate::redact::redact;
+        self.summary = redact(&self.summary);
+        self.action_taken = self.action_taken.as_deref().map(redact);
+        self.snapshot.bio_text = self.snapshot.bio_text.as_deref().map(redact);
         self.snapshot.profile_image_hash = self
             .snapshot
             .profile_image_hash
