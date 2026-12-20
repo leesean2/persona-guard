@@ -6,6 +6,7 @@ All notable changes. Versions follow [Semantic Versioning](https://semver.org/);
 ## Unreleased
 
 ### Changed
+- Internal: large modules split without behaviour change (`detection/mod.rs` into `context.rs`, `specs.rs`, `tests.rs`; tests of `notify`, `oidc`, `domaincheck`, `detection/sequence` moved out; the verdict handler moved to `api/cases/verdict.rs`).
 - A single request now starts at most 10 registry (RDAP) lookups (`domaincheck::MAX_LOOKUPS_PER_CALL`). A message can hold hundreds of distinct links and any signed-in reporter can call `/precheck`; the remaining domains are looked up by later calls. 한 요청이 시작하는 도메인 등록 조회를 10건으로 제한.
 - Extension without a company server: the popup leads with the quick check ("빠른 확인 열기"), and the side panel hides "신고하기로 넘기기", so one person can use it alone. Store description updated. 회사 서버 없이 개인이 빠른 확인을 쓸 수 있게 함.
 - Resident registration numbers and payment card numbers are always hidden: the extension masks them even when the masking option is off, and the server replaces them in the summary, action taken, profile bio and messages before storing (reports from the web form and the API included). Phone numbers and email names stay an option (on by default). A card number that runs into the next number is now caught too. 주민등록번호·카드번호는 확장과 서버에서 항상 가림.
