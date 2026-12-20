@@ -8,7 +8,7 @@ Releases publish `ghcr.io/leesean2/persona-guard:<version>` (and `latest`). With
 
 ```bash
 export POSTGRES_PASSWORD='<long random>'          # also JWT_SECRET (32+ chars) or OIDC_ISSUER/OIDC_AUDIENCE
-export PERSONA_GUARD_IMAGE=ghcr.io/leesean2/persona-guard:0.1.0
+export PERSONA_GUARD_IMAGE=ghcr.io/leesean2/persona-guard:0.2.0
 docker compose pull app
 docker compose up -d --no-build
 ```
@@ -67,6 +67,8 @@ To restore for real: stop `app`, drop and recreate `persona_guard`, `pg_restore`
 2. Set the new `PERSONA_GUARD_IMAGE` tag, then `docker compose pull app && docker compose up -d --no-build`.
 3. The app applies database migrations itself on start and drains in-flight work on SIGTERM (up to 25 s; compose waits 30 s).
 4. Check `/ready` (database reachable) and a test report.
+
+Upgrading from 0.1.x to 0.2.0: the app drops the `profile_enrichments` table (migration 0015) and, from its first hourly run, pseudonymizes reports older than `RETENTION_DAYS` (migration 0016, `src/retention.rs`). Neither can be undone, so take the backup first and check it restores. The `LINKEDIN_ENRICH*` variables are ignored and can be removed.
 
 Rollback: put the previous tag back. A migration is not undone automatically, so restore the backup if a release changed the schema and you must go back.
 

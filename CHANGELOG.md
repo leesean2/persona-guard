@@ -5,6 +5,15 @@ All notable changes. Versions follow [Semantic Versioning](https://semver.org/);
 
 ## Unreleased
 
+## 0.2.0 - 2026-12-20
+
+### Upgrading from 0.1.0 / 0.1.0에서 올릴 때
+- **Back up first. / 먼저 백업하세요.** Two migrations run on start and cannot be undone: `0015` drops the `profile_enrichments` table (the optional profile enrichment was removed); `0016` adds `reports.anonymized_at`. 시작할 때 마이그레이션 두 개가 적용되며 되돌릴 수 없습니다. `0015`는 `profile_enrichments` 테이블을 삭제하고(프로필 보강 기능 제거), `0016`은 `reports.anonymized_at` 칼럼을 더합니다.
+- **Pseudonymization starts at the first run. / 첫 실행부터 가명화가 시작됩니다.** The hourly retention job now also pseudonymizes reports older than `RETENTION_DAYS` (free text, rule explanations that quote handles or links, and the account handle once all its reports are past retention). Old reports are treated at the first run after the upgrade, and this cannot be undone; restore from the backup to get the original text back. 시간당 보존 작업이 `RETENTION_DAYS`가 지난 신고를 가명화합니다(자유 서술, 계정 핸들·링크를 인용한 규칙 설명, 모든 신고가 기간을 넘긴 계정의 핸들). 업그레이드 뒤 첫 실행에서 옛 신고도 처리되며 되돌릴 수 없습니다.
+- `LINKEDIN_ENRICH*` settings are ignored now and can be removed from your environment. `LINKEDIN_ENRICH*` 설정은 무시되므로 환경에서 지워도 됩니다.
+- **Extension 0.3.0:** needs Chrome or Edge 116+; screen reading is off by default and turned on by each person after a notice; the quick check (side panel) works without a server. Push the new extension through your policy. 확장 0.3.0은 Chrome/Edge 116 이상이 필요하고, 화면 읽기는 기본 꺼짐이며 사용자가 안내를 읽고 켭니다. 빠른 확인(사이드 패널)은 서버 없이 동작합니다.
+- Make sure the reverse proxy and any APM do not log request bodies (see the operations guide). 리버스 프록시와 APM이 요청 본문을 기록하지 않는지 확인하세요(운영 가이드 참고).
+
 ### Added
 - Quick check: the join date in pasted profile text ("가입: 2021년 3월", "Joined March 2021", from LinkedIn's "About this profile") is found and used as the account's creation month, so the new-account and new-account-senior-title rules work from the profile alone. 붙여 넣은 프로필 글에서 가입 시점을 찾아 신규 계정 규칙에 사용.
 - Extension quick check (0.3.0, popup "빠른 확인"; needs Chrome/Edge 116+): a side panel that scores pasted messages and profile text on the device with the server's rule code built as WebAssembly (`engine-wasm/`, `scripts/build-engine-wasm.sh`); no server, no report, nothing sent or stored. Optional: the person's own threat-indicator list (kept on the device) and a registration-date lookup that sends only domain names to the registries. Steps are worded for one person. 확장 빠른 확인: 붙여 넣은 내용을 서버 없이 기기 안에서 평가.
