@@ -15,18 +15,31 @@ All notable changes. Versions follow [Semantic Versioning](https://semver.org/);
 - Make sure the reverse proxy and any APM do not log request bodies (see the operations guide). 리버스 프록시와 APM이 요청 본문을 기록하지 않는지 확인하세요(운영 가이드 참고).
 
 ### Added
-- Quick check: the join date in pasted profile text ("가입: 2021년 3월", "Joined March 2021", from LinkedIn's "About this profile") is found and used as the account's creation month, so the new-account and new-account-senior-title rules work from the profile alone. 붙여 넣은 프로필 글에서 가입 시점을 찾아 신규 계정 규칙에 사용.
-- Extension quick check (0.3.0, popup "빠른 확인"; needs Chrome/Edge 116+): a side panel that scores pasted messages and profile text on the device with the server's rule code built as WebAssembly (`engine-wasm/`, `scripts/build-engine-wasm.sh`); no server, no report, nothing sent or stored. Optional: the person's own threat-indicator list (kept on the device) and a registration-date lookup that sends only domain names to the registries. Steps are worded for one person. 확장 빠른 확인: 붙여 넣은 내용을 서버 없이 기기 안에서 평가.
-- `POST /precheck` (server, members): stateless rule check of one pasted profile or conversation, labels only. No longer used by the popup, kept for integrations.
+- **Quick check** (extension, side panel; Chrome/Edge 116+): scores pasted messages and profile details on the device with the server's own rule code built as WebAssembly (`engine-wasm/`, `scripts/build-engine-wasm.sh`). Nothing is sent to a server or stored. 확장 빠른 확인: 붙여 넣은 내용을 서버 없이 기기 안에서 평가.
+  - Profile-only check: optional account, company domain, email domain; follower/following/post counts, email, profile link and the join month are found in pasted profile text and shown (not typed). 대화 없이 프로필만으로 점검.
+  - The wording of the messages suggests request types and the channel ("제안 적용"; never ticked by itself). 메시지 표현에서 요청 유형 제안.
+  - Optional: your own threat-indicator list (kept on the device) and a registration-date lookup that sends only domain names to the registries. 내 위협 지표 목록, 도메인 등록일 조회(도메인 이름만 전송).
+  - "신고하기로 넘기기" / "Continue to a report" pre-fills the report form after the person has seen the result, including the profile details (shown above the form, removable). The description stays required: nobody is filed on a profile alone. 확인한 뒤 신고 양식으로 넘기기. 상황 설명은 필수.
+  - Wording of the recommended steps is for one person.
+- `POST /precheck` (server, members): stateless rule check of one pasted profile or conversation, labels only. Not used by the extension, kept for integrations.
+- Pseudonymization after `RETENTION_DAYS` (migration 0016): the reporter's write-up, rule explanations that quote the handle or links, and the reported handle and profile URL; rule codes, scores and verdicts stay. 보존 기간 뒤 가명화.
+- Legal brief `docs/legal-review.md` (not legal advice) and profile-check design `docs/profile-check-design.md`.
 
+### Changed
+- **Screen reading** in the report form is off by default; a person turns it on once after a notice about the website's terms. It now returns only the page address and the text the person selected, no longer names or titles scraped from the page layout (that stopped working on current LinkedIn pages and carried terms risk). Button: "선택한 글 불러오기" / "Load selected text". 화면 읽기: 기본 꺼짐, 주소와 선택한 글만.
+- **Removed** the optional LinkedIn profile enrichment (Monid, `LINKEDIN_ENRICH*`) after legal review; the `profile_enrichments` table is dropped (migration 0015) and the variables are ignored. 외부 프로필 API 보강 기능 제거.
+- Extension hardening after an attack-surface review: pasted text is cut to 50,000 characters and the patterns are bounded (a huge paste could freeze the panel), `{n}` in pasted text is never expanded, handles are URL-encoded in profile addresses, server requests refuse redirects and send no cookies, registry redirects must stay on https, the carried email keeps only its domain. 확장 공격 표면 점검 후 보강.
+- Code cleanup: the popup and the side panel share `extension/ui.js`; `VERDICT_QUORUM` parsing simplified; a test checks every extension script parses. 코드 정리(동작 변화 없음).
+
+## 0.1.0 - 2026-12-19
+
+### Added
 - Report-driven review service: 25 explainable rules, evaluation queue, analyst quorum voting, alert webhook and final-verdict alerts, audit log, labeled-data export. 신고 기반 검토 서비스.
 - Browser extension (Manifest V3) with a report button and company SSO (OIDC + PKCE), enterprise policy kit.
 - Korean and English everywhere: server text (`APP_LANG`), report form and analyst console (language switch), extension popup. 서버 문구·웹 화면·확장 팝업 한/영 지원.
 - Bilingual README, analyst guide, extension deployment guide, operations guide; Apache-2.0 license, SECURITY, CONTRIBUTING.
 - Release workflow publishing the container image to GHCR and the extension zip to GitHub Releases; issue and pull request templates.
-
 - `GET /metrics` (Prometheus), enabled by `METRICS_TOKEN`; off by default.
-
 - Release image can include linux/arm64 (repository variable `RELEASE_ARM64=true`).
 - Browser UI tests (Playwright) in CI: report form, analyst console, language switch, hostile markup.
 
@@ -34,14 +47,3 @@ All notable changes. Versions follow [Semantic Versioning](https://semver.org/);
 - `/analyst/` and `/report/` with a trailing slash no longer return 404.
 - Malformed request bodies return the JSON error envelope (400) instead of plain text.
 - A score of `-0` no longer appears in assessments.
-
-### Changed
-- Code cleanup: the popup and the side panel share one small helper file (`extension/ui.js`) instead of two copies, and the `VERDICT_QUORUM` parsing no longer builds an error by calling `validate(0)`. No behaviour change. 코드 정리(동작 변화 없음).
-- Extension hardening after an attack-surface review: pasted text is cut to 50,000 characters before the on-device pattern matching (a huge paste could freeze the panel), `{n}` in pasted text is never expanded by the string formatter, the profile address built from a handle is URL-encoded, server requests refuse redirects and send no cookies, and a registry lookup redirect must stay on https. 확장 공격 표면 점검 후 보강.
-- Quick check: the wording of pasted messages suggests request types and the channel ("제안 적용" button, never ticked by itself); "신고하기로 넘기기" now also carries the company, domains, counts and joined month into the report (shown above the form, removable, sent with the report) so the server scores what the quick check scored. 메시지 표현으로 요청 유형 제안, 신고로 넘길 때 프로필 정보도 함께 전달.
-- Quick check: follower/following/post counts, email and profile link are now found in profile text the person pastes (and shown) instead of typed; a "신고하기로 넘기기" / "Continue to a report" button pre-fills the report form (no description, nothing sent) once the person has seen the result and chooses to report. 프로필 글에서 숫자를 찾아 표시, 확인 후 신고 양식으로 넘기는 버튼.
-- Extension quick check: optional profile details (contact's account, company's official domain, email they wrote from, follower/following/post counts) so a profile can be checked without any conversation, on the device only. The report form is unchanged: it still needs a description of what happened, so nobody is filed on a profile alone. 대화 없이 프로필만 기기 안에서 점검, 신고는 사건 설명 필수 유지.
-- Extension screen reading now returns only the page address and the text the person selected; it no longer scrapes names or titles from the page layout (it stopped working on current LinkedIn pages, and the narrower read lowers terms-of-service risk). Button renamed "선택한 글 불러오기" / "Load selected text". 화면 읽기는 주소와 직접 선택한 글만.
-- **Removed** the optional LinkedIn profile enrichment (Monid, `LINKEDIN_ENRICH*`) after legal review; the `profile_enrichments` table is dropped (migration 0015). The variables are now ignored. 외부 프로필 API 보강 기능을 법률 검토에 따라 제거(환경 변수는 무시됨).
-- After `RETENTION_DAYS` the reporter's write-up, quoting rule explanations, and the reported handle and profile URL are pseudonymized (migration 0016); rule codes, scores and verdicts stay. 보존 기간 뒤 가명화.
-- Extension: the report form no longer reads the page by default. "Load from this page" is an option the person turns on after a notice about the website's terms, and it reads only when the button is pressed. 확장: 화면 읽기는 기본 꺼짐, 사용자가 안내문을 보고 켜는 선택 기능.
