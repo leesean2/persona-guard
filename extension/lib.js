@@ -213,6 +213,10 @@
   }
   // From HIGH up the side panel tells the user to stop before trusting the contact.
   const mustStop = (level) => level === "HIGH" || level === "CRITICAL";
+  // Text alone seldom reaches HIGH (the strongest text rule is worth 20 of 100), so a lure shaped like
+  // "move to another app, then run something" can still read LOW. Show a notice for it anyway.
+  const SEQUENCE_RULES = ["SEQ_GROOMING_TO_PAYLOAD", "SEQ_DIRECT_PAYLOAD"];
+  const chainSeen = (a) => !mustStop(a.level) && (a.signals || []).some((s) => SEQUENCE_RULES.includes(s.rule));
 
   // Server messages (English) a reporter can act on, in the popup's language.
   function explain(status, body) {
@@ -260,6 +264,6 @@
     };
   }
 
-  const api = { maskSensitive, findProfileFacts, suggestTypes, carryFields, profileFields, resolveConfig, linkedinProfile, serverOrigin, parseMessages, buildReport, buildCheck, parseIocs, mustStop, explain, prefill, requestTypes, levelLabel, MAX_MESSAGES };
+  const api = { maskSensitive, findProfileFacts, suggestTypes, carryFields, profileFields, resolveConfig, linkedinProfile, serverOrigin, parseMessages, buildReport, buildCheck, parseIocs, mustStop, chainSeen, explain, prefill, requestTypes, levelLabel, MAX_MESSAGES };
   if (typeof module === "object" && module.exports) module.exports = api; else root.PGLib = api;
 })(typeof self !== "undefined" ? self : this);
