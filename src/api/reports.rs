@@ -340,6 +340,58 @@ pub async fn preview(
     Ok(Json(AssessmentOut::from_eval(None, &eval)))
 }
 
+/// Pre-checks one user may run per minute. `/precheck` stores nothing, so the report limit does not
+/// cover it, yet each call can start registry lookups and run the whole rule set.
+const PRECHECK_PER_MINUTE: usize = 30;
+
+type Seen = std::collections::HashMap<Uuid, std::collections::VecDeque<std::time::Instant>>;
+
+/// Sliding-window counter per user, in memory (one process; a restart resets it, which is fine for
+/// an abuse brake).
+struct Limiter {
+    window: std::time::Duration,
+    max: usize,
+    seen: std::sync::Mutex<Seen>,
+}
+
+impl Limiter {
+    fn new(window: std::time::Duration, max: usize) -> Self {
+        Self {
+            window,
+            max,
+            seen: Default::default(),
+        }
+    }
+
+    fn allow(&self, user: Uuid, now: std::time::Instant) -> bool {
+        let mut seen = self.seen.lock().unwrap_or_else(|e| e.into_inner());
+        if seen.len() > 10_000 {
+            // Bound the map: drop users with nothing left in the window.
+            seen.retain(|_, q| {
+                q.back()
+                    .is_some_and(|t| now.duration_since(*t) < self.window)
+            });
+        }
+        let q = seen.entry(user).or_default();
+        while q
+            .front()
+            .is_some_and(|t| now.duration_since(*t) >= self.window)
+        {
+            q.pop_front();
+        }
+        if q.len() >= self.max {
+            return false;
+        }
+        q.push_back(now);
+        true
+    }
+}
+
+fn precheck_limiter() -> &'static Limiter {
+    static L: std::sync::OnceLock<Limiter> = std::sync::OnceLock::new();
+    L.get_or_init(|| Limiter::new(std::time::Duration::from_secs(60), PRECHECK_PER_MINUTE))
+}
+
 /// `POST /precheck` — a member asks about one profile or conversation they pasted themselves.
 /// Same rules as the preview, but stateless and member-safe: nothing is stored (no report, no
 /// audit row, no job), no cross-report lookup (shared image hashes) is made, and each signal is
@@ -347,9 +399,14 @@ pub async fn preview(
 /// The answer is advice only: it never blocks anything.
 pub async fn precheck(
     State(st): State<AppState>,
-    Auth(_claims): Auth,
+    Auth(claims): Auth,
     ApiJson(mut body): ApiJson<CreateReport>,
 ) -> Result<Json<Value>, AppError> {
+    if !precheck_limiter().allow(claims.sub, std::time::Instant::now()) {
+        return Err(AppError::TooManyRequests(format!(
+            "at most {PRECHECK_PER_MINUTE} pre-checks per minute; try again shortly"
+        )));
+    }
     body.normalize()?;
     let handle = normalize_handle(&body.handle);
     let urls = body.all_urls();
@@ -695,4 +752,25 @@ pub async fn list(
         })
         .collect::<Result<Vec<_>, _>>()?;
     Ok(Json(json!({ "items": items })))
+}
+
+#[cfg(test)]
+mod limiter_tests {
+    use super::*;
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn allows_up_to_the_limit_per_user_then_recovers() {
+        let l = Limiter::new(Duration::from_secs(60), 3);
+        let (a, b) = (Uuid::new_v4(), Uuid::new_v4());
+        let t0 = Instant::now();
+        assert!(l.allow(a, t0) && l.allow(a, t0) && l.allow(a, t0));
+        assert!(!l.allow(a, t0), "fourth call in the window is refused");
+        assert!(l.allow(b, t0), "another user is not affected");
+        assert!(!l.allow(a, t0 + Duration::from_secs(59)));
+        assert!(
+            l.allow(a, t0 + Duration::from_secs(61)),
+            "the window slides"
+        );
+    }
 }
