@@ -26,7 +26,7 @@ persona-guard를 설치해 쓰는 조직이 개인정보처리자이며, 아래 
 
 ```bash
 export POSTGRES_PASSWORD='<긴 무작위 값>'          # JWT_SECRET(32자 이상) 또는 OIDC_ISSUER/OIDC_AUDIENCE도 필요
-export PERSONA_GUARD_IMAGE=ghcr.io/leesean2/persona-guard:0.2.0
+export PERSONA_GUARD_IMAGE=ghcr.io/leesean2/persona-guard:0.3.0
 docker compose pull app
 docker compose up -d --no-build
 ```
