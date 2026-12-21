@@ -229,7 +229,7 @@ pub const RULE_SPECS: &[RuleSpec] = &[
         code: "SEQ_DIRECT_PAYLOAD",
         category: "BEHAVIOR",
         description: "Hiring contact asks to run/install something without moving to another channel first",
-        explanation_template: "다른 채널로 옮기지 않고 채용 맥락에서 바로 실행·설치를 요청 ({n}번째 메시지)",
+        explanation_template: "다른 채널로 옮기지 않고 채용·화상 회의 맥락에서 바로 실행·설치를 요청 ({n}번째 메시지)",
         // Half of SEQ_GROOMING_TO_PAYLOAD: honest take-homes have this exact shape, and there is
         // no channel move to corroborate it. It lifts a quiet report into review, never alone
         // into an alert.

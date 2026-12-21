@@ -672,6 +672,10 @@ const HIRING: &[&str] = &[
     "assessment",
     "coding test",
     "coding challenge",
+    "coding exercise",
+    "technical exercise",
+    "skills test",
+    "trial task",
     "technical test",
     "shortlisted",
     "your application",
@@ -690,6 +694,43 @@ const HIRING: &[&str] = &[
     "스카우트",
     "입사",
     "연봉",
+];
+
+/// Words of a video-call "technical problem" lure: the interview room says the camera or
+/// microphone is blocked, and the "fix" is a command to paste into a terminal. No hiring word is
+/// needed in that lure; the trouble story is the context. Only used together with
+/// [`SHELL_PASTE`] in the payload message itself.
+const MEETING_TROUBLE: &[&str] = &[
+    "microphone",
+    "camera",
+    "audio",
+    "video room",
+    "meeting room",
+    "join the call",
+    "join the meeting",
+    "can't join",
+    "cannot join",
+    "screen sharing",
+    "마이크",
+    "카메라",
+    "화상",
+    "회의실",
+    "접속이 안",
+];
+
+/// A command that downloads and runs code. Stricter than [`PAYLOAD_STRONG`] (a `.zip` is not a
+/// command, "open a terminal" alone may be a harmless diagnostic): this decides whether the
+/// video-call story counts as context.
+const SHELL_PASTE: &[&str] = &[
+    "curl ",
+    "wget ",
+    "| sh",
+    "| bash",
+    "powershell",
+    "iex",
+    "iwr",
+    "invoke-expression",
+    "invoke-webrequest",
 ];
 
 /// Request types a reporter ticks for a hiring or paid-work lure.
@@ -729,11 +770,27 @@ pub fn direct_payload(
         .enumerate()
         .filter(|(_, m)| m.inbound)
         .find(|(_, m)| contains_any(&fold(&m.body), HIRING))
-        .map(|(i, _)| i);
+        .map(|(i, _)| i)
+        .or_else(|| meeting_trouble_at(messages, payload_at));
     (hiring_from_request || hiring_at.is_some()).then_some(DirectPayload {
         payload_at,
         hiring_at,
     })
+}
+
+/// The inbound message that tells the video-call "technical problem" story, when the payload
+/// message is a shell command to paste. `None` for a plain command shared between colleagues.
+fn meeting_trouble_at(messages: &[ContextMessage], payload_at: usize) -> Option<usize> {
+    let payload = messages.get(payload_at)?;
+    if !payload.inbound || !contains_any(&fold(&payload.body), SHELL_PASTE) {
+        return None;
+    }
+    messages
+        .iter()
+        .enumerate()
+        .filter(|(_, m)| m.inbound)
+        .find(|(_, m)| contains_any(&fold(&m.body), MEETING_TROUBLE))
+        .map(|(i, _)| i)
 }
 
 pub struct DirectPayloadRequest;
@@ -752,8 +809,8 @@ impl Rule for DirectPayloadRequest {
         let hit = direct_payload(ctx.messages, by_request, &trusted)?;
         Some(Hit {
             explanation: crate::tr!(
-                "다른 채널로 옮기지 않고 채용 맥락에서 바로 실행·설치를 요청 ({}번째 메시지)",
-                "Asks to run/install directly in a hiring context without moving channels (message #{})",
+                "다른 채널로 옮기지 않고 채용·화상 회의 맥락에서 바로 실행·설치를 요청 ({}번째 메시지)",
+                "Asks to run/install directly in a hiring or video-call context without moving channels (message #{})",
                 hit.payload_at + 1
             ),
             evidence: json!({

@@ -54,7 +54,7 @@ persona-guard는 신고된 외부 접촉을 **설명 가능한 신호**로 점�
 | `REQ_ACTION_DURING_CALL` | 15 | 화상 통화 중(또는 직후)에 설치·원격 제어·링크를 요구 | 근거의 `requests`, `screen_shared`. 통화 상대를 공식 연락처로 따로 확인 |
 | `REQ_UNSCHEDULED_CALL` | 10 | 예고 없이·급하게 통화를 요구 | 단독으로는 약함. 다른 요구와 함께 볼 것 |
 | `SEQ_GROOMING_TO_PAYLOAD` | 20 | 대화가 다른 채널로 옮겨간 뒤 실행·설치·내려받기를 요청 | 근거의 `stages`·`message_positions`로 해당 메시지를 직접 읽기 |
-| `SEQ_DIRECT_PAYLOAD` | 10 | 채널 이동 없이 채용 맥락에서 바로 실행·설치를 요청(LinkedIn·InMail·가짜 회의 페이지 안에서 끝나는 미끼) | 근거의 `payload_position`의 메시지, `hiring_context`가 `MESSAGE`인지 `REQUEST_TYPE`(신고자 선택)인지 |
+| `SEQ_DIRECT_PAYLOAD` | 10 | 채널 이동 없이 채용 또는 화상 회의 접속 문제 맥락에서 바로 실행·설치를 요청(LinkedIn·InMail·가짜 회의 페이지 안에서 끝나는 미끼, 회의 접속 문제를 핑계로 터미널 명령을 붙여 넣게 하는 수법) | 근거의 `payload_position`의 메시지, `hiring_context`가 `MESSAGE`인지 `REQUEST_TYPE`(신고자 선택)인지 |
 
 `SEQ_GROOMING_TO_PAYLOAD`는 "저장소를 clone해서 실행하는 과제"처럼 **진짜 회사도 하는 요청**에서도 발동합니다(검증 세트의 진짜처럼 보이는 과제는 모두 발동). 이 규칙만으로 가짜라고 판단하지 말고, 신원 신호와 아래 확인 절차로 판단하세요.
 
