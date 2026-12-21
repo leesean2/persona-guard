@@ -6,6 +6,7 @@ All notable changes. Versions follow [Semantic Versioning](https://semver.org/);
 ## Unreleased
 
 ### Changed
+- `POST /precheck` is limited to 30 calls per minute per user (HTTP 429), in addition to the cap of 10 registry lookups per request. The endpoint stores nothing, so the report limit did not cover it. `/precheck`는 사용자당 분당 30회로 제한.
 - Internal: large modules split without behaviour change (`detection/mod.rs` into `context.rs`, `specs.rs`, `tests.rs`; tests of `notify`, `oidc`, `domaincheck`, `detection/sequence` moved out; the verdict handler moved to `api/cases/verdict.rs`).
 - A single request now starts at most 10 registry (RDAP) lookups (`domaincheck::MAX_LOOKUPS_PER_CALL`). A message can hold hundreds of distinct links and any signed-in reporter can call `/precheck`; the remaining domains are looked up by later calls. 한 요청이 시작하는 도메인 등록 조회를 10건으로 제한.
 - Extension without a company server: the popup leads with the quick check ("빠른 확인 열기"), and the side panel hides "신고하기로 넘기기", so one person can use it alone. Store description updated. 회사 서버 없이 개인이 빠른 확인을 쓸 수 있게 함.
