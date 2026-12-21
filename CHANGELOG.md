@@ -6,6 +6,7 @@ All notable changes. Versions follow [Semantic Versioning](https://semver.org/);
 ## Unreleased
 
 ### Changed
+- `SEQ_DIRECT_PAYLOAD` now also fires when a video-call trouble story (camera, microphone, cannot join) is followed by a download-and-run command (curl, wget, PowerShell iex, `| bash`), and "technical exercise", "coding exercise", "skills test" and "trial task" count as hiring words. On the 34 evaluation conversations the rules now signal 16/16 attacks and 0/18 honest chats; on 8 fresh probes 3/4 and 1/4 (see `docs/detection-accuracy.md`). 화상 회의 접속 문제를 핑계로 한 명령 붙여넣기 수법을 탐지.
 - Internal: large modules split without behaviour change (`detection/mod.rs` into `context.rs`, `specs.rs`, `tests.rs`; tests of `notify`, `oidc`, `domaincheck`, `detection/sequence` moved out; the verdict handler moved to `api/cases/verdict.rs`).
 - A single request now starts at most 10 registry (RDAP) lookups (`domaincheck::MAX_LOOKUPS_PER_CALL`). A message can hold hundreds of distinct links and any signed-in reporter can call `/precheck`; the remaining domains are looked up by later calls. 한 요청이 시작하는 도메인 등록 조회를 10건으로 제한.
 - Extension without a company server: the popup leads with the quick check ("빠른 확인 열기"), and the side panel hides "신고하기로 넘기기", so one person can use it alone. Store description updated. 회사 서버 없이 개인이 빠른 확인을 쓸 수 있게 함.

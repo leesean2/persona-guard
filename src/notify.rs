@@ -165,8 +165,8 @@ pub fn rule_label(code: &str) -> &'static str {
             "Conversation flow: build rapport, then ask to run a file/link"
         ),
         "SEQ_DIRECT_PAYLOAD" => crate::tr!(
-            "채널 이동 없이 채용 맥락에서 바로 실행·설치 요구",
-            "Asks to run/install directly in a hiring context without moving channels"
+            "채널 이동 없이 채용·화상 회의 맥락에서 바로 실행·설치 요구",
+            "Asks to run/install directly in a hiring or video-call context without moving channels"
         ),
         _ => crate::tr!("기타 탐지 규칙", "Other detection rule"),
     }

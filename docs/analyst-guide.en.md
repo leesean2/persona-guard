@@ -49,7 +49,7 @@ Split signals into **is the person fake** (identity) and **is the request danger
 | `REQ_ACTION_DURING_CALL` | 15 | Install/remote control/link demanded during or right after a video call | evidence `requests`, `screen_shared`; verify the caller via official contacts |
 | `REQ_UNSCHEDULED_CALL` | 10 | Unannounced or urgent call | weak alone; read with other demands |
 | `SEQ_GROOMING_TO_PAYLOAD` | 20 | After moving channels, asked to run/install/download | read the messages at evidence `stages` / `message_positions` |
-| `SEQ_DIRECT_PAYLOAD` | 10 | Run/install requested directly in a hiring context without a channel move (lures that stay inside LinkedIn, InMail or a fake meeting page) | message at `payload_position`; is `hiring_context` `MESSAGE` or `REQUEST_TYPE` (reporter's choice) |
+| `SEQ_DIRECT_PAYLOAD` | 10 | Run/install requested directly in a hiring or video-call-trouble context without a channel move (lures that stay inside LinkedIn, InMail or a fake meeting page, and "fix your camera by pasting this terminal command" lures) | message at `payload_position`; is `hiring_context` `MESSAGE` or `REQUEST_TYPE` (reporter's choice) |
 
 `SEQ_GROOMING_TO_PAYLOAD` also fires for **requests genuine companies make**, such as "clone this repo and run it" (every genuine-looking task in the validation set fires it). Do not call a case fake from this rule alone; combine it with identity signals and the checks below.
 
