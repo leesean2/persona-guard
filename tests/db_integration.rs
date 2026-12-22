@@ -2359,3 +2359,242 @@ async fn precheck_is_open_to_members_stores_nothing_and_hides_evidence(pool: PgP
     let (code, _) = call(&app, Method::POST, "/precheck", "", Some(json!({}))).await;
     assert_eq!(code, StatusCode::UNAUTHORIZED);
 }
+
+/// Everyone in a voting round judges the same assessment: a queued re-evaluation (here one that a
+/// late registry answer would add) waits until the round is over instead of replacing it.
+#[sqlx::test(migrations = "./migrations")]
+async fn queued_re_evaluation_waits_while_the_case_is_being_voted_on(pool: PgPool) {
+    db::seed_rules(&pool).await.unwrap();
+    let mut st = state(pool);
+    st.verdict_quorum = 3;
+    let app = api::router(st.clone());
+    let reporter = Uuid::new_v4();
+    let (report, _) = create_report(&app, &st, reporter, "@voted", "abab0000abab0000").await;
+    let case: Uuid = sqlx::query_scalar("SELECT id FROM cases WHERE report_id = $1")
+        .bind(report)
+        .fetch_one(&st.pool)
+        .await
+        .unwrap();
+    let assessments = || async {
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM assessments WHERE report_id = $1")
+            .bind(report)
+            .fetch_one(&st.pool)
+            .await
+            .unwrap()
+    };
+    let vote = |analyst: Uuid| {
+        let app = app.clone();
+        async move {
+            let (code, b) = call(
+                &app,
+                Method::POST,
+                &format!("/cases/{case}/verdict"),
+                &bearer(analyst, Role::Analyst),
+                Some(json!({ "verdict": "TRUE_POSITIVE", "note": "ID 900101-1234567" })),
+            )
+            .await;
+            assert_eq!(code, StatusCode::OK, "{b}");
+        }
+    };
+
+    // The first evaluation is never held back, even when somebody votes before it ran.
+    vote(Uuid::new_v4()).await;
+    assert!(queue::run_one(&st).await.unwrap());
+    assert_eq!(assessments().await, 1);
+    let note: String = sqlx::query_scalar("SELECT note FROM case_votes")
+        .fetch_one(&st.pool)
+        .await
+        .unwrap();
+    assert!(!note.contains("1234567"), "ID numbers are hidden: {note}");
+
+    // A second one is, and waiting does not use up its attempts.
+    assert!(queue::enqueue_if_idle(&st.pool, report).await.unwrap());
+    assert!(queue::run_one(&st).await.unwrap());
+    assert_eq!(
+        assessments().await,
+        1,
+        "same assessment for the whole round"
+    );
+    let (attempts, later): (i32, bool) = sqlx::query_as(
+        "SELECT attempts, run_after > now() FROM evaluation_jobs
+         WHERE report_id = $1 AND status = 'PENDING'",
+    )
+    .bind(report)
+    .fetch_one(&st.pool)
+    .await
+    .unwrap();
+    assert_eq!((attempts, later), (0, true));
+
+    // The second equal vote closes the case; the waiting job then runs.
+    vote(Uuid::new_v4()).await;
+    sqlx::query("UPDATE evaluation_jobs SET run_after = now()")
+        .execute(&st.pool)
+        .await
+        .unwrap();
+    assert!(queue::run_one(&st).await.unwrap());
+    assert_eq!(assessments().await, 2);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn late_messages_follow_the_retention_clock_of_their_report(pool: PgPool) {
+    let (st, app) = setup(pool).await;
+    let reporter = Uuid::new_v4();
+    let (report, _) = create_report(&app, &st, reporter, "@late", "cdcd0000cdcd0000").await;
+    let add = || {
+        let app = app.clone();
+        async move {
+            call(
+                &app,
+                Method::POST,
+                &format!("/reports/{report}/messages"),
+                &bearer(reporter, Role::Member),
+                Some(json!({ "body": "one more message" })),
+            )
+            .await
+        }
+    };
+    let expire_in = |days: i32| {
+        sqlx::query(
+            "UPDATE reports SET retention_until = now() + make_interval(days => $2) WHERE id = $1",
+        )
+        .bind(report)
+        .bind(days)
+        .execute(&st.pool)
+    };
+
+    expire_in(3).await.unwrap();
+    let (code, b) = add().await;
+    assert_eq!(code, StatusCode::CREATED, "{b}");
+    let same: bool = sqlx::query_scalar(
+        "SELECT m.retention_until = r.retention_until
+         FROM report_messages m JOIN reports r ON r.id = m.report_id",
+    )
+    .fetch_one(&st.pool)
+    .await
+    .unwrap();
+    assert!(same, "a late message is not kept longer than its report");
+
+    expire_in(-1).await.unwrap();
+    let (code, b) = add().await;
+    assert_eq!(code, StatusCode::CONFLICT, "{b}");
+}
+
+/// A real account can be called `removed-...`; only the exact stand-in handle counts as treated.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_handle_that_looks_like_a_pseudonym_is_still_pseudonymized(pool: PgPool) {
+    let (st, app) = setup(pool).await;
+    let handle = "removed-by-choice";
+    create_report(&app, &st, Uuid::new_v4(), handle, "efef0000efef0000").await;
+    sqlx::query("UPDATE reports SET retention_until = now() - interval '1 day'")
+        .execute(&st.pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        retention::pseudonymize_expired(&st.pool).await.unwrap(),
+        (1, 1)
+    );
+    let stored: String = sqlx::query_scalar("SELECT handle FROM external_accounts")
+        .fetch_one(&st.pool)
+        .await
+        .unwrap();
+    assert_ne!(stored, handle);
+    assert_eq!(
+        retention::pseudonymize_expired(&st.pool).await.unwrap(),
+        (0, 0),
+        "treated once"
+    );
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn impossible_dates_are_a_client_error_and_profile_fields_hide_id_numbers(pool: PgPool) {
+    let (st, app) = setup(pool).await;
+    let me = bearer(Uuid::new_v4(), Role::Member);
+    let far = "+262000-01-01T00:00:00Z";
+    for (field, value) in [
+        ("first_contact_at", json!(far)),
+        ("snapshot", json!({ "account_created_at": far })),
+        ("messages", json!([{ "body": "hi", "sent_at": far }])),
+    ] {
+        let mut body = report_body("@dates", "0101010101010101");
+        body[field] = value;
+        let (code, b) = call(&app, Method::POST, "/reports", &me, Some(body)).await;
+        assert_eq!(code, StatusCode::BAD_REQUEST, "{field}: {b}");
+    }
+    let (code, b) = call(
+        &app,
+        Method::POST,
+        "/iocs",
+        &bearer(Uuid::new_v4(), Role::Analyst),
+        Some(
+            json!({ "type": "DOMAIN", "value": "evil.example", "source": "t", "expires_at": far }),
+        ),
+    )
+    .await;
+    assert_eq!(code, StatusCode::BAD_REQUEST, "{b}");
+
+    let mut body = report_body("@ids", "0202020202020202");
+    body["snapshot"]["claimed_title"] = json!("CTO 900101-1234567");
+    body["snapshot"]["claimed_location"] = json!("Seoul 900101-5234567");
+    let (code, b) = call(&app, Method::POST, "/reports", &me, Some(body)).await;
+    assert_eq!(code, StatusCode::CREATED, "{b}");
+    let (title, location): (String, String) =
+        sqlx::query_as("SELECT claimed_title, claimed_location FROM account_snapshots")
+            .fetch_one(&st.pool)
+            .await
+            .unwrap();
+    assert!(
+        !title.contains("1234567") && !location.contains("5234567"),
+        "{title} / {location}"
+    );
+}
+
+/// Several slow registries cost one wait, and a dead bootstrap host is asked once, not per domain.
+#[sqlx::test(migrations = "./migrations")]
+async fn registry_lookups_run_together_and_remember_a_failed_bootstrap(pool: PgPool) {
+    use axum::routing::get;
+    use persona_guard::domaincheck::{checks_for, Checker};
+    use std::sync::{atomic::AtomicUsize, atomic::Ordering, Arc};
+    use std::time::{Duration, Instant};
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let rdap = format!("{base}/rdap/");
+    let failures = Arc::new(AtomicUsize::new(0));
+    let seen = failures.clone();
+    let fake = Router::new()
+        .route(
+            "/dns.json",
+            get(move || async move { axum::Json(json!({ "services": [[["com"], [rdap]]] })) }),
+        )
+        .route(
+            "/down.json",
+            get(move || async move {
+                seen.fetch_add(1, Ordering::SeqCst);
+                StatusCode::SERVICE_UNAVAILABLE
+            }),
+        )
+        .route(
+            "/rdap/domain/{domain}",
+            get(|| async {
+                tokio::time::sleep(Duration::from_millis(400)).await;
+                StatusCode::NOT_FOUND
+            }),
+        );
+    tokio::spawn(async move { axum::serve(listener, fake).await.unwrap() });
+
+    let names = |p: &str| (0..8).map(|i| format!("{p}{i}.com")).collect::<Vec<_>>();
+    let slow = Checker::insecure_for_tests(format!("{base}/dns.json"));
+    let t0 = Instant::now();
+    let checks = checks_for(&pool, Some(&slow), &names("slow"))
+        .await
+        .unwrap();
+    assert_eq!(checks.len(), 8);
+    // One after the other would take 3.2 s.
+    assert!(t0.elapsed() < Duration::from_secs(2), "{:?}", t0.elapsed());
+
+    let down = Checker::insecure_for_tests(format!("{base}/down.json"));
+    checks_for(&pool, Some(&down), &names("down"))
+        .await
+        .unwrap();
+    assert_eq!(failures.load(Ordering::SeqCst), 1);
+}

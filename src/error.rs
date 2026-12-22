@@ -92,7 +92,12 @@ impl IntoResponse for AppError {
 /// `{"error": {"code", "message"}}` envelope as every other error (axum's own rejection is plain
 /// text, which clients such as the browser extension cannot show). The status code is kept: 400
 /// for a malformed or mistyped body, 413 for a body over the limit, 415 for a wrong content type.
+/// A body that is not complete within [`BODY_TIMEOUT`] is answered with 408, so a client that
+/// sends one byte at a time cannot hold connections open.
 pub struct ApiJson<T>(pub T);
+
+/// Time a client has to send its request body (at most 2 MB).
+const BODY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
 
 impl<S, T> FromRequest<S> for ApiJson<T>
 where
@@ -102,9 +107,17 @@ where
     type Rejection = Response;
 
     async fn from_request(req: Request, state: &S) -> Result<Self, Self::Rejection> {
-        match Json::<T>::from_request(req, state).await {
-            Ok(Json(value)) => Ok(Self(value)),
-            Err(rejection) => Err(json_rejection_response(&rejection)),
+        match tokio::time::timeout(BODY_TIMEOUT, Json::<T>::from_request(req, state)).await {
+            Ok(Ok(Json(value))) => Ok(Self(value)),
+            Ok(Err(rejection)) => Err(json_rejection_response(&rejection)),
+            Err(_) => Err((
+                StatusCode::REQUEST_TIMEOUT,
+                Json(json!({ "error": {
+                    "code": "REQUEST_TIMEOUT",
+                    "message": "the request body did not arrive in time",
+                } })),
+            )
+                .into_response()),
         }
     }
 }

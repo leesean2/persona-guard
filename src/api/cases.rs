@@ -15,6 +15,7 @@ use crate::{
     domain::{check_text_bounds, RiskLevel, Role},
     error::{ApiJson, AppError},
     quorum::{self, Tally},
+    redact::redact,
     AppState,
 };
 
@@ -502,6 +503,7 @@ pub async fn comment(
     claims.role.require(Role::Analyst)?;
     let text = body.body.trim();
     check_text_bounds(text, "comment", 1, 5000)?;
+    let text = redact(text);
     let event_id: Uuid = sqlx::query_scalar(
         "INSERT INTO case_events (case_id, actor_id, event_type, body)
          SELECT id, $2, 'COMMENT', $3 FROM cases WHERE id = $1

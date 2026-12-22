@@ -29,6 +29,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Utc};
+use futures_util::future::join_all;
 use serde_json::Value;
 use sqlx::PgPool;
 use tokio::sync::Mutex;
@@ -42,6 +43,9 @@ use crate::{db, queue, AppState};
 
 pub const DEFAULT_BOOTSTRAP_URL: &str = "https://data.iana.org/rdap/dns.json";
 const BOOTSTRAP_TTL: Duration = Duration::from_secs(24 * 3600);
+/// After a failed bootstrap download the next one waits this long. Without it every domain of a
+/// report would sit through the same timeout again while the network is down.
+const BOOTSTRAP_RETRY: Duration = Duration::from_secs(30);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 /// Whole request; registries usually answer within a second or two.
 const TIMEOUT: Duration = Duration::from_secs(10);
@@ -299,9 +303,16 @@ pub struct Checker {
     bootstrap_url: String,
     /// Production rules: https only, [`url_allowed`] and [`PublicOnlyResolver`].
     strict: bool,
-    bootstrap: Mutex<Option<(Instant, Arc<Bootstrap>)>>,
+    bootstrap: Mutex<BootstrapCache>,
     /// Relay mode: the configured relay base url, the only host ever contacted.
     relay: Option<String>,
+}
+
+#[derive(Default)]
+struct BootstrapCache {
+    good: Option<(Instant, Arc<Bootstrap>)>,
+    /// When the last download failed, and why; cleared by a success.
+    failed: Option<(Instant, String)>,
 }
 
 impl Checker {
@@ -331,7 +342,7 @@ impl Checker {
             http,
             bootstrap_url: String::new(),
             strict: false,
-            bootstrap: Mutex::new(None),
+            bootstrap: Mutex::default(),
             relay: Some(relay_url.into()),
         }
     }
@@ -362,7 +373,7 @@ impl Checker {
             http: builder.build().expect("static reqwest configuration"),
             bootstrap_url,
             strict,
-            bootstrap: Mutex::new(None),
+            bootstrap: Mutex::default(),
             relay: None,
         }
     }
@@ -403,19 +414,44 @@ impl Checker {
     }
 
     async fn bootstrap(&self) -> Result<Arc<Bootstrap>, String> {
-        let mut cached = self.bootstrap.lock().await;
-        if let Some((at, b)) = cached.as_ref() {
+        // Held during the download on purpose: concurrent lookups wait for one download.
+        let mut cache = self.bootstrap.lock().await;
+        if let Some((at, b)) = &cache.good {
             if at.elapsed() < BOOTSTRAP_TTL {
                 return Ok(b.clone());
             }
         }
-        let b = match self.get_json(&self.bootstrap_url).await? {
-            (200, Some(v)) => Bootstrap::parse(&v).ok_or("unexpected bootstrap format")?,
-            (code, _) => return Err(format!("bootstrap http {code}")),
+        let error = match &cache.failed {
+            Some((at, e)) if at.elapsed() < BOOTSTRAP_RETRY => e.clone(),
+            _ => match self.download_bootstrap().await {
+                Ok(b) => {
+                    let b = Arc::new(b);
+                    *cache = BootstrapCache {
+                        good: Some((Instant::now(), b.clone())),
+                        failed: None,
+                    };
+                    return Ok(b);
+                }
+                Err(e) => {
+                    cache.failed = Some((Instant::now(), e.clone()));
+                    e
+                }
+            },
         };
-        let b = Arc::new(b);
-        *cached = Some((Instant::now(), b.clone()));
-        Ok(b)
+        // The list changes rarely: yesterday's copy is better than no answer.
+        match &cache.good {
+            Some((_, old)) => Ok(old.clone()),
+            None => Err(error),
+        }
+    }
+
+    async fn download_bootstrap(&self) -> Result<Bootstrap, String> {
+        match self.get_json(&self.bootstrap_url).await? {
+            (200, Some(v)) => {
+                Bootstrap::parse(&v).ok_or_else(|| "unexpected bootstrap format".to_string())
+            }
+            (code, _) => Err(format!("bootstrap http {code}")),
+        }
     }
 
     /// Asks the registry about one registered domain (ASCII, e.g. `acme.co.kr`).
@@ -471,29 +507,30 @@ pub async fn checks_for(
         return Ok(stored);
     };
     let now = Utc::now();
-    let mut changed = false;
-    let mut looked_up = 0;
-    for d in domains {
-        let previous = stored.get(d);
-        if previous.is_some_and(|c| now - c.checked_at < fresh_for(c.status)) {
-            continue;
-        }
-        // A message can hold hundreds of distinct links, and a caller chooses them: without a cap
-        // one request would start hundreds of registry lookups. The rest keep their stored answer
-        // (or none) and are looked up by a later call, so the cache still fills up.
-        if looked_up >= MAX_LOOKUPS_PER_CALL {
-            break;
-        }
-        looked_up += 1;
-        let kept_previous = previous.is_some_and(|c| c.status != DomainStatus::Unknown);
-        store(pool, d, &checker.lookup(d).await, kept_previous).await?;
-        changed = true;
+    // A message can hold hundreds of distinct links, and a caller chooses them: without a cap
+    // one request would start hundreds of registry lookups. The rest keep their stored answer
+    // (or none) and are looked up by a later call, so the cache still fills up.
+    let due: Vec<&String> = domains
+        .iter()
+        .filter(|d| {
+            !stored
+                .get(*d)
+                .is_some_and(|c| now - c.checked_at < fresh_for(c.status))
+        })
+        .take(MAX_LOOKUPS_PER_CALL)
+        .collect();
+    if due.is_empty() {
+        return Ok(stored);
     }
-    if changed {
-        db::load_domain_checks(pool, domains).await
-    } else {
-        Ok(stored)
+    // All at once: a request waits for the slowest registry, not for the sum of ten timeouts.
+    let answers = join_all(due.iter().map(|d| checker.lookup(d))).await;
+    for (d, answer) in due.into_iter().zip(&answers) {
+        let known = stored
+            .get(d)
+            .is_some_and(|c| c.status != DomainStatus::Unknown);
+        store(pool, d, answer, known).await?;
     }
+    db::load_domain_checks(pool, domains).await
 }
 
 /// Writes one lookup result. A failed lookup never replaces a known answer

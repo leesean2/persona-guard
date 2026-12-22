@@ -1,6 +1,6 @@
 use serde_json::json;
 
-use super::lookalike::{classify, display_host, Kind, Params};
+use super::lookalike::{display_host, Index, Kind, Params};
 use super::sequence::TRUSTED_HOSTS;
 use super::{Hit, HostSource, Rule, RuleConfig, RuleContext};
 
@@ -102,28 +102,32 @@ impl Rule for DomainLookalike {
         let params = lookalike_params(cfg);
         let allow = cfg.param_domains("allow_domains");
 
-        // Sorted so the reported pairing never depends on hash-set iteration order.
-        let mut iocs: Vec<String> = ctx.iocs.domains.iter().map(|d| display_host(d)).collect();
-        iocs.sort();
         let mut hosts: Vec<(String, HostSource)> = ctx
             .hosts()
             .into_iter()
             // An exact IOC match is the other rule's (critical) finding.
             .filter(|(h, _)| ctx.iocs.match_domain(h).is_none())
             .map(|(h, src)| (display_host(&h), src))
+            .filter(|(shown, _)| !is_allowed(shown, &allow))
             .collect();
+        if hosts.is_empty() {
+            return None;
+        }
         hosts.sort();
         hosts.dedup();
+        // Sorted so the reported pairing never depends on hash-set iteration order.
+        let mut iocs: Vec<String> = ctx.iocs.domains.iter().map(|d| display_host(d)).collect();
+        iocs.sort();
+        let index = Index::new(&iocs, params);
 
-        let mut found: Vec<(String, String, Kind, HostSource)> = Vec::new();
-        for (shown, src) in hosts.iter().filter(|(shown, _)| !is_allowed(shown, &allow)) {
-            if let Some((ioc, kind)) = iocs
-                .iter()
-                .find_map(|ioc| classify(shown, ioc, &params).map(|k| (ioc, k)))
-            {
-                found.push((shown.clone(), ioc.clone(), kind, *src));
-            }
-        }
+        let found: Vec<(String, String, Kind, HostSource)> = hosts
+            .into_iter()
+            .filter_map(|(shown, src)| {
+                index
+                    .find(&shown)
+                    .map(|(ioc, kind)| (shown, ioc.to_string(), kind, src))
+            })
+            .collect();
         let (host, ioc, kind, src) = found.first()?;
         Some(Hit {
             explanation: crate::tr!(

@@ -1025,6 +1025,7 @@ dependencies = [
  "anyhow",
  "axum",
  "chrono",
+ "futures-util",
  "hmac",
  "http-body-util",
  "idna",

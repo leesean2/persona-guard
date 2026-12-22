@@ -13,7 +13,7 @@ use crate::{
     auth::Auth,
     db,
     detection::{host_of, is_ip_host},
-    domain::{check_text_bounds, normalize_handle, Role},
+    domain::{check_text_bounds, check_time, normalize_handle, Role},
     error::{ApiJson, AppError},
     AppState,
 };
@@ -84,6 +84,7 @@ fn validate(i: &IocInput) -> Result<String, AppError> {
             "confidence must be between 0 and 100",
         ));
     }
+    check_time(i.expires_at, "expires_at")?;
     normalize_ioc(&i.kind, &i.value)
 }
 

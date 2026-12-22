@@ -470,7 +470,8 @@ async fn insert_message(
 }
 
 /// `POST /reports/:id/messages` — the reporter may attach raw message text (optional, sensitive).
-/// Kept on the same retention clock as the report; non-owners get 404, analysts included.
+/// Kept on the same retention clock as the report, so a report past its retention period (whose
+/// text is already deleted) takes no new messages: 409. Non-owners get 404, analysts included.
 pub async fn add_message(
     State(st): State<AppState>,
     Auth(claims): Auth,
@@ -481,14 +482,22 @@ pub async fn add_message(
 
     let mut tx = st.pool.begin().await?;
     // Lock the report row so concurrent posts cannot slip past the per-report cap.
-    let (owner, account_id): (Uuid, Uuid) =
-        sqlx::query_as("SELECT reporter_id, account_id FROM reports WHERE id = $1 FOR UPDATE")
-            .bind(id)
-            .fetch_optional(&mut *tx)
-            .await?
-            .ok_or(AppError::NotFound)?;
+    type Row = (Uuid, Uuid, Option<chrono::DateTime<Utc>>, bool);
+    let (owner, account_id, retention_until, anonymized): Row = sqlx::query_as(
+        "SELECT reporter_id, account_id, retention_until, anonymized_at IS NOT NULL
+         FROM reports WHERE id = $1 FOR UPDATE",
+    )
+    .bind(id)
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or(AppError::NotFound)?;
     if owner != claims.sub {
         return Err(AppError::NotFound);
+    }
+    if anonymized || retention_until.is_some_and(|t| t < Utc::now()) {
+        return Err(AppError::conflict(
+            "the report is past its retention period; file a new report instead",
+        ));
     }
     let existing: i64 =
         sqlx::query_scalar("SELECT count(*) FROM report_messages WHERE report_id = $1")
@@ -501,13 +510,10 @@ pub async fn add_message(
         ));
     }
 
-    let (message_id, urls) = insert_message(
-        &mut *tx,
-        id,
-        &body,
-        Utc::now() + Duration::days(st.retention_days),
-    )
-    .await?;
+    // Reports from before the column existed have no date of their own.
+    let retention_until =
+        retention_until.unwrap_or_else(|| Utc::now() + Duration::days(st.retention_days));
+    let (message_id, urls) = insert_message(&mut *tx, id, &body, retention_until).await?;
     tx.commit().await?;
     // A new inbound template may link this account to others; the assessment itself only
     // changes when an analyst reassesses.

@@ -1,4 +1,4 @@
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, Datelike, Utc};
 use serde::{Deserialize, Serialize};
 
 use crate::error::AppError;
@@ -218,6 +218,7 @@ impl NewMessage {
             ));
         }
         check_text_bounds(&self.body, "body", 1, 10_000)?;
+        check_time(self.sent_at, "sent_at")?;
         self.body = crate::redact::redact(&self.body);
         Ok(())
     }
@@ -257,8 +258,22 @@ pub(crate) fn check_text_bounds(
     Ok(())
 }
 
+/// Refuses dates no real event has. Parsing accepts years the database cannot store, which would
+/// otherwise surface as an internal error.
+pub(crate) fn check_time(t: Option<DateTime<Utc>>, field: &str) -> Result<(), AppError> {
+    if t.is_some_and(|t| !(1900..=9999).contains(&t.year())) {
+        return Err(AppError::bad_request(format!("{field} is out of range")));
+    }
+    Ok(())
+}
+
 impl CreateReport {
     pub fn validate(&self) -> Result<(), AppError> {
+        check_time(self.first_contact_at, "first_contact_at")?;
+        check_time(
+            self.snapshot.account_created_at,
+            "snapshot.account_created_at",
+        )?;
         check_text_bounds(&self.handle, "handle", 1, 300)?;
         if self.handle.chars().any(char::is_control) {
             return Err(AppError::bad_request("handle contains invalid characters"));
@@ -369,7 +384,14 @@ impl CreateReport {
         use crate::redact::redact;
         self.summary = redact(&self.summary);
         self.action_taken = self.action_taken.as_deref().map(redact);
-        self.snapshot.bio_text = self.snapshot.bio_text.as_deref().map(redact);
+        for field in [
+            &mut self.snapshot.bio_text,
+            &mut self.snapshot.claimed_company,
+            &mut self.snapshot.claimed_title,
+            &mut self.snapshot.claimed_location,
+        ] {
+            *field = field.as_deref().map(redact);
+        }
         self.snapshot.profile_image_hash = self
             .snapshot
             .profile_image_hash
