@@ -5,6 +5,12 @@ All notable changes. Versions follow [Semantic Versioning](https://semver.org/);
 
 ## Unreleased
 
+## 0.3.1 - 2026-12-22
+
+### Upgrading from 0.3.0 / 0.3.0에서 올릴 때
+- No database migrations and no new settings: replace the image (`ghcr.io/leesean2/persona-guard:0.3.1`) and restart. A backup first is still good practice: the first retention run also pseudonymizes expired accounts whose handle starts with `removed-`, which cannot be undone. 마이그레이션과 새 설정이 없으니 이미지를 바꾸고 다시 시작하면 됩니다. 핸들이 `removed-`로 시작하는 기한 지난 계정이 첫 보존 작업에서 가명화되며 되돌릴 수 없으니 먼저 백업하세요.
+- **Extension 0.4.1:** stricter sign-in requests and hiding of foreign registration numbers. 로그인 요청 강화와 외국인등록번호 가리기가 들어 있습니다.
+
 ### Security / 보안
 - **One request could occupy a CPU core for many seconds.** Every link of a report or `/precheck` was compared with every threat indicator: 5,000 links (90 KB) against 5,000 indicators took 29 s in a release build on the test machine. The comparison now uses an index with the same results (checked against the old method in a randomized test) and takes about 0.1 s. 링크가 많은 요청 하나가 CPU를 오래 점유하던 문제를 고쳤습니다(결과는 같습니다).
 - Registry (RDAP) lookups of one request run at the same time instead of one after another, and a failed download of IANA's service list is remembered for 30 seconds (an older copy is used meanwhile). A network outage no longer multiplies the wait by the number of domains. 도메인 조회를 동시에 실행하고, 실패를 30초간 기억합니다.
