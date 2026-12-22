@@ -25,6 +25,8 @@ use crate::{cluster, db, detection::Engine, domain::RiskLevel, notify, replay, A
 pub const STALE_AFTER_SECS: f64 = 300.0;
 const IDLE_POLL: Duration = Duration::from_secs(2);
 const MAX_BACKOFF_SECS: f64 = 300.0;
+/// How long a re-evaluation waits before it looks again whether the vote on the case is over.
+const VOTING_RETRY_SECS: f64 = 600.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum JobStatus {
@@ -151,7 +153,55 @@ async fn release_failed(
         .unwrap_or(JobStatus::Failed))
 }
 
+/// Is the report's case being voted on, with an assessment to judge already in place? Everyone in
+/// a round judges the same assessment and their per-signal feedback refers to it, so it must not
+/// be replaced mid-round (`POST /reports/:id/reassess` refuses for the same reason). A report
+/// without any assessment yet is always evaluated. With a transaction, call [`lock_case`] first.
+async fn voting_on_assessment(
+    e: impl PgExecutor<'_>,
+    report_id: Uuid,
+) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM cases c
+                        JOIN case_votes v ON v.case_id = c.id AND v.round = c.review_round
+                        WHERE c.report_id = $1 AND c.status <> 'CLOSED')
+            AND EXISTS (SELECT 1 FROM assessments WHERE report_id = $1)",
+    )
+    .bind(report_id)
+    .fetch_one(e)
+    .await
+}
+
+/// Keeps votes out until the transaction ends (voting locks the same row).
+async fn lock_case(e: impl PgExecutor<'_>, report_id: Uuid) -> Result<(), sqlx::Error> {
+    sqlx::query("SELECT 1 FROM cases WHERE report_id = $1 FOR UPDATE")
+        .bind(report_id)
+        .execute(e)
+        .await?;
+    Ok(())
+}
+
+/// Puts the job back until the vote is over. Waiting is not a failed attempt.
+async fn postpone(pool: &PgPool, job: &Claimed) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "UPDATE evaluation_jobs
+         SET status = 'PENDING', attempts = greatest(attempts - 1, 0), locked_at = NULL,
+             run_after = now() + make_interval(secs => $3::float8)
+         WHERE id = $1 AND status = 'RUNNING' AND locked_at = $2",
+    )
+    .bind(job.id)
+    .bind(job.locked_at)
+    .bind(VOTING_RETRY_SECS)
+    .execute(pool)
+    .await?;
+    tracing::info!(job = %job.id, "case is being voted on, re-evaluation postponed");
+    Ok(())
+}
+
 async fn process(st: &AppState, job: &Claimed) -> anyhow::Result<()> {
+    if voting_on_assessment(&st.pool, job.report_id).await? {
+        return Ok(postpone(&st.pool, job).await?);
+    }
     let mut inputs = replay::load_inputs(&st.pool, job.report_id)
         .await?
         .ok_or_else(|| anyhow!("report no longer exists"))?;
@@ -166,6 +216,12 @@ async fn process(st: &AppState, job: &Claimed) -> anyhow::Result<()> {
     let eval = replay::evaluate(&engine, &inputs, &iocs, reuse);
 
     let mut tx = st.pool.begin().await?;
+    // Again under the row lock: the first vote may have arrived during the registry lookups.
+    lock_case(&mut *tx, job.report_id).await?;
+    if voting_on_assessment(&mut *tx, job.report_id).await? {
+        tx.rollback().await?;
+        return Ok(postpone(&st.pool, job).await?);
+    }
     // A report can be evaluated more than once (a registry answer arrived later, an admin retried
     // the job). Alert only when it *reaches* the alert level: if the previous assessment already
     // alerted, the analysts know, and a second webhook for the same report is noise. Read before

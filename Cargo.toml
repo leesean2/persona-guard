@@ -24,6 +24,8 @@ chrono = { version = "0.4", features = ["serde"] }
 # HMAC-SHA256 for the HS256-only jsonwebtoken backend (src/jwt_crypto.rs). Both are already in the
 # build through sqlx-postgres (SCRAM auth); keep these versions in step with it so no second copy
 # is compiled (sqlx 0.9 uses hmac 0.13 / sha2 0.11).
+# join_all for concurrent registry lookups. Already built through axum, reqwest and sqlx.
+futures-util = { version = "0.3", default-features = false, features = ["alloc"] }
 hmac = "0.13"
 idna = "1"
 # No crypto backend feature on purpose: `rust_crypto` would build `rsa` (RUSTSEC-2023-0071, no

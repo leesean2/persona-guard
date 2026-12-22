@@ -266,13 +266,26 @@ pub struct IocSet {
 }
 
 impl IocSet {
-    /// Returns the matching IOC domain if `host` equals it or is a subdomain of it.
+    /// Returns the matching IOC domain if `host` equals it or is a subdomain of it (the most
+    /// specific one when several apply). Looks up `host` and its parent domains, so the cost does
+    /// not grow with the size of the indicator list.
     pub fn match_domain(&self, host: &str) -> Option<String> {
-        self.domains
-            .iter()
-            .find(|d| host == d.as_str() || host.ends_with(&format!(".{d}")))
+        domain_suffixes(host)
+            .find_map(|d| self.domains.get(d))
             .cloned()
     }
+}
+
+/// Longest name worth looking up in a domain list: a DNS name has at most 253 characters, which is
+/// under this many bytes even when written in Unicode.
+const MAX_DOMAIN_BYTES: usize = 1024;
+
+/// `host` and each of its parent domains, longest first (`a.b.c` → `a.b.c`, `b.c`, `c`). Names no
+/// domain can have are skipped, so a crafted host with thousands of labels stays cheap.
+pub(super) fn domain_suffixes(host: &str) -> impl Iterator<Item = &str> {
+    std::iter::once(host)
+        .chain(host.match_indices('.').map(|(i, _)| &host[i + 1..]))
+        .filter(|d| !d.is_empty() && d.len() <= MAX_DOMAIN_BYTES)
 }
 
 /// Lower-cased host of a url; tolerates a missing scheme.

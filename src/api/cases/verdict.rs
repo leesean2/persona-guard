@@ -19,6 +19,7 @@ use crate::{
     error::{ApiJson, AppError},
     notify::{self, VerdictAlerts},
     quorum::{self, Outcome as QuorumOutcome, Tally},
+    redact::redact,
     AppState,
 };
 
@@ -87,6 +88,7 @@ pub async fn verdict(
     if let Some(n) = body.note.as_deref() {
         check_text_bounds(n, "note", 0, 2000)?;
     }
+    let note = body.note.as_deref().map(redact);
     if body.signal_feedback.len() > MAX_SIGNAL_FEEDBACK {
         return Err(AppError::bad_request(format!(
             "at most {MAX_SIGNAL_FEEDBACK} signal_feedback entries"
@@ -173,7 +175,7 @@ pub async fn verdict(
     .bind(round)
     .bind(claims.sub)
     .bind(body.verdict.as_str())
-    .bind(&body.note)
+    .bind(&note)
     .bind(sqlx::types::Json(&fb_map))
     .bind(latest_assessment)
     .execute(&mut *tx)

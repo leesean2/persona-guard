@@ -8,7 +8,9 @@
 //! `com.au`, ...) instead of the full Public Suffix List. That is wrong for rare suffixes; the
 //! worst outcome is comparing the wrong label, i.e. a missed or an extra look-alike hit.
 
-use super::normalize::latin_lookalike;
+use std::collections::HashMap;
+
+use super::{context::domain_suffixes, normalize::latin_lookalike};
 
 /// Second-level labels that, under a two-letter country code, form a public suffix (`co.kr`).
 const SECOND_LEVEL: &[&str] = &[
@@ -204,9 +206,173 @@ pub fn classify(host: &str, ioc: &str, p: &Params) -> Option<Kind> {
     None
 }
 
+/// One bit per character (folded to 64): an insertion, deletion or swap of neighbours changes at
+/// most one bit, a substitution at most two.
+fn char_mask(name: &str) -> u64 {
+    name.chars().fold(0, |m, c| m | 1 << (u32::from(c) % 64))
+}
+
+/// A list of bad (or protected) domains prepared for many comparisons.
+///
+/// [`Index::find`] gives the same answer as calling [`classify`] on every entry in order and
+/// taking the first hit, but it only runs `classify` on entries that can possibly match. The
+/// caller of a report or pre-check chooses how many links it holds, so "every host against every
+/// indicator" would let one request occupy a CPU core for minutes.
+pub struct Index<'a> {
+    domains: &'a [String],
+    params: Params,
+    /// Whole domain, registrable name and folded name → positions in `domains`, ascending.
+    by_domain: HashMap<&'a str, Vec<usize>>,
+    by_name: HashMap<String, Vec<usize>>,
+    by_skeleton: HashMap<String, Vec<usize>>,
+    /// Name length in characters → (position, character mask), for the edit-distance check.
+    by_len: HashMap<usize, Vec<(usize, u64)>>,
+    longest_name: usize,
+}
+
+impl<'a> Index<'a> {
+    pub fn new(domains: &'a [String], params: Params) -> Self {
+        let mut ix = Self {
+            domains,
+            params,
+            by_domain: HashMap::new(),
+            by_name: HashMap::new(),
+            by_skeleton: HashMap::new(),
+            by_len: HashMap::new(),
+            longest_name: 0,
+        };
+        for (i, d) in domains.iter().enumerate() {
+            let Some(r) = split_registrable(d) else {
+                continue;
+            };
+            let len = r.name.chars().count();
+            ix.longest_name = ix.longest_name.max(r.name.len());
+            ix.by_domain.entry(d).or_default().push(i);
+            let folded = skeleton(&r.name);
+            ix.by_skeleton.entry(folded).or_default().push(i);
+            if len >= ix.params.min_len {
+                let entry = (i, char_mask(&r.name));
+                ix.by_len.entry(len).or_default().push(entry);
+            }
+            if len >= MIN_EXACT_NAME_LEN {
+                ix.by_name.entry(r.name).or_default().push(i);
+            }
+        }
+        ix
+    }
+
+    /// The first domain of the list that `host` (a display host) imitates, and how.
+    pub fn find(&self, host: &str) -> Option<(&'a str, Kind)> {
+        let h = split_registrable(host)?;
+        let mut best: Option<(usize, Kind)> = None;
+        // Tries positions (ascending) until one matches or cannot beat the best so far.
+        let mut consider = |positions: &mut dyn Iterator<Item = usize>| {
+            for i in positions {
+                if best.is_some_and(|(b, _)| i >= b) {
+                    return;
+                }
+                if let Some(kind) = classify(host, &self.domains[i], &self.params) {
+                    best = Some((i, kind));
+                    return;
+                }
+            }
+        };
+        let mut look_up = |hit: Option<&Vec<usize>>| {
+            if let Some(v) = hit {
+                consider(&mut v.iter().copied());
+            }
+        };
+
+        for d in domain_suffixes(&h.prefix) {
+            look_up(self.by_domain.get(d));
+        }
+        look_up(self.by_skeleton.get(&skeleton(&h.name)));
+        // The name itself, and every run of its hyphen-separated parts an entry could equal.
+        let name = h.name.as_str();
+        let starts = std::iter::once(0).chain(name.match_indices('-').map(|(i, _)| i + 1));
+        for start in starts {
+            let rest = &name[start..];
+            let ends = rest.match_indices('-').map(|(i, _)| i);
+            for end in ends.chain([rest.len()]) {
+                if end > self.longest_name {
+                    break;
+                }
+                look_up(self.by_name.get(&rest[..end]));
+            }
+        }
+        let len = name.chars().count();
+        if len >= self.params.min_len && len <= MAX_EDIT_DISTANCE_LABEL_CHARS {
+            let (mask, d) = (char_mask(name), self.params.max_distance);
+            for l in len.saturating_sub(d)..=len + d {
+                let near = self.by_len.get(&l).into_iter().flatten();
+                consider(
+                    &mut near
+                        .filter(|(_, m)| (m ^ mask).count_ones() as usize <= 2 * d)
+                        .map(|(i, _)| *i),
+                );
+            }
+        }
+        best.map(|(i, kind)| (self.domains[i].as_str(), kind))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The index is only a shortcut: it must agree with comparing against every entry in order.
+    #[test]
+    fn index_agrees_with_comparing_every_entry() {
+        // xorshift: reproducible, no extra dependency
+        let mut x: u64 = 0x9e37_79b9_7f4a_7c15;
+        let mut rnd = |n: usize| {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            (x % n as u64) as usize
+        };
+        let words = [
+            "acme", "secure", "login", "rnicro", "micro", "verify", "verifyid", "evil", "c0rp",
+            "corp", "corq", "еvil", "secrue", "a", "",
+        ];
+        let tlds = ["com", "net", "co.kr", "example", "io"];
+        let mut host = |max_sub: usize| {
+            let mut name = String::new();
+            for _ in 0..=rnd(3) {
+                name += words[rnd(words.len())];
+                name += ["-", "", "-", "."][rnd(4)];
+            }
+            let mut h = format!("{name}{}.{}", words[rnd(words.len())], tlds[rnd(5)]);
+            for _ in 0..rnd(max_sub + 1) {
+                h = format!("{}.{}.{h}", words[rnd(words.len())], tlds[rnd(5)]);
+            }
+            h
+        };
+        let mut hits = 0;
+        for max_distance in 0..=2 {
+            for round in 0..40 {
+                let p = || Params {
+                    max_distance,
+                    min_len: 4 + round % 4,
+                };
+                let list: Vec<String> = (0..30).map(|_| host(0)).collect();
+                let index = Index::new(&list, p());
+                for i in 0..60 {
+                    // half of the hosts carry a whole listed domain in front
+                    let h = match i % 2 {
+                        0 => host(2),
+                        _ => format!("x.{}.{}", list[i % 30], host(0)),
+                    };
+                    let slow = list
+                        .iter()
+                        .find_map(|d| classify(&h, d, &p()).map(|k| (d.as_str(), k)));
+                    assert_eq!(index.find(&h), slow, "{h} against {list:?}");
+                    hits += usize::from(slow.is_some());
+                }
+            }
+        }
+        assert!(hits > 1000, "the sample must exercise matches: {hits}");
+    }
 
     const P: Params = Params {
         max_distance: 1,

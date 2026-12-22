@@ -12,7 +12,7 @@
 use serde_json::json;
 
 use super::ioc::{is_allowed, lookalike_params, MAX_REPORTED};
-use super::lookalike::{classify, display_host, Kind};
+use super::lookalike::{display_host, Index, Kind};
 use super::{Hit, HostSource, Rule, RuleConfig, RuleContext};
 
 pub struct BrandLookalike;
@@ -33,7 +33,7 @@ impl Rule for BrandLookalike {
         if protected.is_empty() {
             return None;
         }
-        let params = lookalike_params(cfg);
+        let index = Index::new(&protected, lookalike_params(cfg));
         let allow = cfg.param_domains("allow_domains");
 
         let mut hosts: Vec<(String, HostSource)> = ctx
@@ -47,12 +47,7 @@ impl Rule for BrandLookalike {
         let found: Vec<(String, String, Kind, HostSource)> = hosts
             .into_iter()
             .filter(|(h, _)| !is_genuine(h, &protected) && !is_allowed(h, &allow))
-            .filter_map(|(h, src)| {
-                protected
-                    .iter()
-                    .find_map(|p| classify(&h, p, &params).map(|k| (p.clone(), k)))
-                    .map(|(p, k)| (h, p, k, src))
-            })
+            .filter_map(|(h, src)| index.find(&h).map(|(p, k)| (h, p.to_string(), k, src)))
             .collect();
         let (host, brand, kind, src) = found.first()?;
         Some(Hit {

@@ -90,6 +90,11 @@ pub async fn simulate(
         }
     }
 
+    // One simulation replays up to 500 reports with several queries each. More than two at once
+    // would only take database connections away from reporters, so further ones wait their turn.
+    static RUNNING: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
+    let _turn = RUNNING.acquire().await.expect("never closed");
+
     let rules = db::load_rules(&st.pool).await?;
     let iocs = db::load_iocs(&st.pool).await?;
     let current = db::rule_configs(&rules);

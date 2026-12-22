@@ -127,7 +127,7 @@
   }
 
   // Hides personal data that detection does not need before a report leaves the device: resident
-  // registration numbers, phone numbers, payment card numbers (Luhn-checked), and the part of an email
+  // registration numbers (also those of registered foreigners, 7th digit 5-8), phone numbers, payment card numbers (Luhn-checked), and the part of an email
   // address before the "@" (the domain stays: look-alike and mismatch rules use it). Links, domains and
   // wording stay. Returns the new text and how many things were hidden. Input is cut like the rest.
   const luhn = (digits) => {
@@ -142,7 +142,7 @@
     const hide = (label) => { n++; return label; };
     let s = String(text || "");
     if (!idsOnly) s = s.replace(/(?<![\w.-])[A-Za-z0-9._%+-]{1,64}@([A-Za-z0-9.-]{1,255}\.[A-Za-z]{2,24})/g, (m, d) => hide("***@" + d));
-    s = s.replace(/(?<!\d)\d{6}[-\s]?[1-4]\d{6}(?!\d)/g, () => hide(t("mask_rrn")));
+    s = s.replace(/(?<!\d)(?:\d{6}[-\s]?[1-4]|\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])[-\s]?[5-8])\d{6}(?!\d)/g, () => hide(t("mask_rrn")));
     // The match may run into the next number ("…1111 010-1234"): try its 19..13-digit prefixes.
     s = s.replace(/(?<![\d-])(?:\d[ -]?){13,19}(?!\d)/g, (m) => {
       for (const re of CARD_PREFIX) {

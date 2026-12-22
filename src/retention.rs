@@ -23,7 +23,9 @@ pub async fn purge_expired(pool: &PgPool) -> Result<(u64, u64), sqlx::Error> {
     Ok((messages, snapshots))
 }
 
-/// Prefix of the stand-in handle an account gets once it is pseudonymized.
+/// Prefix of the stand-in handle an account gets once it is pseudonymized. A handle is only taken
+/// for treated when it is exactly `removed-<own id>`: a real account may well be called
+/// `removed-something`, and the prefix alone would exempt it.
 pub const PSEUDONYM_PREFIX: &str = "removed-";
 
 /// Pseudonymizes what still identifies a reported person after the raw text is gone: for every
@@ -56,7 +58,7 @@ pub async fn pseudonymize_expired(pool: &PgPool) -> Result<(u64, u64), sqlx::Err
     let accounts = sqlx::query(
         "UPDATE external_accounts e
          SET handle = $1 || replace(e.id::text, '-', ''), profile_url = NULL
-         WHERE e.handle NOT LIKE $1 || '%'
+         WHERE e.handle <> $1 || replace(e.id::text, '-', '')
            AND EXISTS (SELECT 1 FROM reports r WHERE r.account_id = e.id)
            AND NOT EXISTS (SELECT 1 FROM reports r
                            WHERE r.account_id = e.id AND r.anonymized_at IS NULL)",
@@ -71,7 +73,8 @@ pub async fn pseudonymize_expired(pool: &PgPool) -> Result<(u64, u64), sqlx::Err
              SET link_evidence = (SELECT coalesce(jsonb_object_agg(k, 'true'::jsonb), '{}'::jsonb)
                                   FROM jsonb_object_keys(m.link_evidence) k)
              FROM external_accounts e
-             WHERE e.id = m.account_id AND e.handle LIKE $1 || '%'",
+             WHERE e.id = m.account_id
+               AND e.handle = $1 || replace(e.id::text, '-', '')",
         )
         .bind(PSEUDONYM_PREFIX)
         .execute(&mut *tx)

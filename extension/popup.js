@@ -81,7 +81,7 @@
     const granted = interactive ? await chrome.permissions.request({ origins }) : await chrome.permissions.contains({ origins });
     if (!granted) throw new Error(t("no_permission_sso"));
     let doc;
-    try { doc = await (await fetch(S.discoveryUrl(cfg.issuer))).json(); } catch (_) { throw new Error(t("idp_unreachable")); }
+    try { doc = await (await fetch(S.discoveryUrl(cfg.issuer), { redirect: "error", credentials: "omit", cache: "no-store" })).json(); } catch (_) { throw new Error(t("idp_unreachable")); }
     const eps = S.checkDiscovery(doc, cfg.issuer);
     const { verifier, challenge } = await S.pkcePair();
     const state = S.random(16), nonce = S.random(16), redirectUri = chrome.identity.getRedirectURL();

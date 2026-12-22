@@ -217,4 +217,6 @@ test("resident registration and card numbers are hidden even with the option off
   assert.equal(r.count, 2);
   assert.ok(r.text.includes("010-1234-5678") && r.text.includes("jane@acme.com"), r.text);
   assert.ok(!r.text.includes("1234567 ") && !r.text.includes("4111"), r.text);
+  assert.equal(L.maskSensitive("외국인 900101-5234567, 9912318234567", true).count, 2, "foreign registration numbers too");
+  assert.equal(L.maskSensitive("1734567890123, 991301-5234567, 900101-9234567", true).count, 0, "timestamps and impossible dates stay");
 });
