@@ -535,6 +535,28 @@ pub async fn add_message(
     ))
 }
 
+/// 409 while the case is being voted on: everyone in a round judges the same assessment, and the
+/// per-signal feedback of their votes refers to it.
+async fn refuse_while_voting(
+    e: impl sqlx::PgExecutor<'_>,
+    report_id: Uuid,
+) -> Result<(), AppError> {
+    let voting: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM cases c
+                        JOIN case_votes v ON v.case_id = c.id AND v.round = c.review_round
+                        WHERE c.report_id = $1 AND c.status <> 'CLOSED')",
+    )
+    .bind(report_id)
+    .fetch_one(e)
+    .await?;
+    if voting {
+        return Err(AppError::conflict(
+            "the case is being voted on; re-assess after it is closed or before the first vote",
+        ));
+    }
+    Ok(())
+}
+
 /// `POST /reports/:id/reassess` — re-run the current rules against the stored report (analysts+).
 /// Appends a new assessment; earlier ones stay for reproducibility. Picks up newly added IOCs,
 /// rule changes and message urls. If the snapshot was already purged, snapshot rules see no data.
@@ -544,21 +566,7 @@ pub async fn reassess(
     Path(id): Path<Uuid>,
 ) -> Result<Json<AssessmentOut>, AppError> {
     claims.role.require(Role::Analyst)?;
-    // Not while the case is being voted on: everyone in a round judges the same assessment, and
-    // the per-signal feedback of their votes refers to it.
-    let voting: bool = sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM cases c
-                        JOIN case_votes v ON v.case_id = c.id AND v.round = c.review_round
-                        WHERE c.report_id = $1 AND c.status <> 'CLOSED')",
-    )
-    .bind(id)
-    .fetch_one(&st.pool)
-    .await?;
-    if voting {
-        return Err(AppError::conflict(
-            "the case is being voted on; re-assess after it is closed or before the first vote",
-        ));
-    }
+    refuse_while_voting(&st.pool, id).await?;
     let mut inputs = replay::load_inputs(&st.pool, id)
         .await?
         .ok_or(AppError::NotFound)?;
@@ -573,22 +581,14 @@ pub async fn reassess(
     let eval = replay::evaluate(&engine, &inputs, &iocs, reuse);
 
     let mut tx = st.pool.begin().await?;
-    // Re-check under row lock after RDAP lookups: an analyst may have cast the first vote while
-    // `refresh_domain_checks` was on the network.
-    let mid_round: Option<(bool, bool)> = sqlx::query_as(
-        "SELECT c.status = 'CLOSED',
-                EXISTS (SELECT 1 FROM case_votes v
-                        WHERE v.case_id = c.id AND v.round = c.review_round)
-         FROM cases c WHERE c.report_id = $1 FOR UPDATE OF c",
-    )
-    .bind(id)
-    .fetch_optional(&mut *tx)
-    .await?;
-    if mid_round.is_some_and(|(closed, has_votes)| !closed && has_votes) {
-        return Err(AppError::conflict(
-            "the case is being voted on; re-assess after it is closed or before the first vote",
-        ));
-    }
+    // Again under the row lock (voting takes the same one): the first vote may have been cast
+    // during the registry lookups. Lock and check are two statements on purpose: a statement that
+    // waited for the lock still sees other tables, here the votes, as they were before the wait.
+    sqlx::query("SELECT 1 FROM cases WHERE report_id = $1 FOR UPDATE")
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
+    refuse_while_voting(&mut *tx, id).await?;
     let assessment_id = db::persist_assessment(
         &mut tx,
         &rules,

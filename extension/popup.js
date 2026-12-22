@@ -81,7 +81,7 @@
     const granted = interactive ? await chrome.permissions.request({ origins }) : await chrome.permissions.contains({ origins });
     if (!granted) throw new Error(t("no_permission_sso"));
     let doc;
-    try { doc = await (await fetch(S.discoveryUrl(cfg.issuer), { redirect: "error", credentials: "omit", cache: "no-store" })).json(); } catch (_) { throw new Error(t("idp_unreachable")); }
+    try { doc = await (await fetch(S.discoveryUrl(cfg.issuer), { redirect: "error", credentials: "omit", cache: "no-store", signal: AbortSignal.timeout(15000) })).json(); } catch (_) { throw new Error(t("idp_unreachable")); }
     const eps = S.checkDiscovery(doc, cfg.issuer);
     const { verifier, challenge } = await S.pkcePair();
     const state = S.random(16), nonce = S.random(16), redirectUri = chrome.identity.getRedirectURL();
@@ -97,9 +97,11 @@
     $("sso-btn").disabled = true;
     try { await ssoLogin(true); } catch (e) { token = ""; say(e.message, "err"); } finally { $("sso-btn").disabled = false; }
   }
-  async function disconnect() {
+  // `keepDraft`: the server refused the token while a report was being written; what the person typed
+  // is still there after they connect again.
+  async function disconnect(keepDraft) {
     token = "";
-    await chrome.storage.session.remove(["token", "tokenExp", "draft"]);
+    await chrome.storage.session.remove(["token", "tokenExp"].concat(keepDraft === true ? [] : ["draft"]));
     show("login");
   }
 
@@ -208,7 +210,7 @@
       renderDone(r);
     } catch (e) {
       say(e.message, "err");
-      if (e.status === 401) await disconnect();
+      if (e.status === 401) { await saveDraft(); await disconnect(true); }
     } finally { btn.disabled = false; btn.textContent = t("submit"); }
   }
 

@@ -10,7 +10,7 @@ All notable changes. Versions follow [Semantic Versioning](https://semver.org/);
 - Registry (RDAP) lookups of one request run at the same time instead of one after another, and a failed download of IANA's service list is remembered for 30 seconds (an older copy is used meanwhile). A network outage no longer multiplies the wait by the number of domains. 도메인 조회를 동시에 실행하고, 실패를 30초간 기억합니다.
 - A JSON request body must arrive within 60 seconds (408 otherwise). Slow request headers are still the reverse proxy's job. 본문 전송이 60초를 넘으면 408로 끊습니다.
 - At most two rule simulations run at once; further ones wait. 규칙 시뮬레이션은 동시에 2개까지 실행됩니다.
-- Extension: the sign-in requests to the identity provider refuse redirects and send no cookies. 로그인 요청이 리디렉션을 따르지 않고 쿠키를 보내지 않습니다.
+- Extension: the sign-in requests to the identity provider refuse redirects, send no cookies and give up after 15 seconds. 로그인 요청이 리디렉션을 따르지 않고 쿠키를 보내지 않습니다.
 
 ### Privacy / 개인정보
 - An account whose real handle starts with `removed-` was taken for already pseudonymized and kept its handle and profile URL after `RETENTION_DAYS`. It is now pseudonymized by the next retention run. 실제 핸들이 `removed-`로 시작하는 계정이 가명화에서 빠지던 문제를 고쳤습니다.
@@ -18,6 +18,8 @@ All notable changes. Versions follow [Semantic Versioning](https://semver.org/);
 - Registration numbers of foreigners (7th digit 5-8) are hidden like resident registration numbers, by the server and the extension. The server now also hides ID and card numbers in the claimed company, title and location and in analysts' comments and vote notes. 외국인등록번호와 프로필 칸·분석가 메모의 식별번호도 가립니다. 기존 저장 내용은 바뀌지 않습니다.
 
 ### Fixed / 수정
+- A manual re-assessment that ran at the same moment as the first vote could still replace the assessment that vote was about. 수동 재평가와 첫 투표가 겹치면 평가 결과가 바뀔 수 있던 문제를 고쳤습니다.
+- Extension: when the server refuses the token while a report is sent, the report being written is kept until the person connects again. 신고 전송 중 토큰이 거부되어도 작성하던 내용이 남습니다.
 - A queued re-evaluation (late registry answer, admin retry) no longer replaces the assessment while its case is being voted on; it waits until the round is closed. 투표 중에는 대기열의 재평가가 평가 결과를 바꾸지 않습니다.
 - Dates outside the years 1900-9999 are answered with 400 instead of 500. 범위를 벗어난 날짜는 500 대신 400으로 답합니다.
 
