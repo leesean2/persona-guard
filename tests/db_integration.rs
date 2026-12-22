@@ -2598,3 +2598,59 @@ async fn registry_lookups_run_together_and_remember_a_failed_bootstrap(pool: PgP
         .unwrap();
     assert_eq!(failures.load(Ordering::SeqCst), 1);
 }
+
+/// The first vote commits while a re-assessment waits for the case row: it must notice the vote.
+#[sqlx::test(migrations = "./migrations")]
+async fn reassessment_that_waited_for_the_first_vote_is_refused(pool: PgPool) {
+    let (st, app) = setup(pool).await;
+    let (report, _) = create_report(&app, &st, Uuid::new_v4(), "@race", "0303030303030303").await;
+    queue::run_one(&st).await.unwrap();
+    // Creates the analyst's user row.
+    let analyst = Uuid::new_v4();
+    let token = bearer(analyst, Role::Analyst);
+    call(&app, Method::GET, "/cases", &token, None).await;
+
+    let mut vote = st.pool.begin().await.unwrap();
+    let case: Uuid = sqlx::query_scalar("SELECT id FROM cases WHERE report_id = $1 FOR UPDATE")
+        .bind(report)
+        .fetch_one(&mut *vote)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO case_votes (case_id, round, analyst_id, verdict)
+         SELECT id, review_round, $2, 'TRUE_POSITIVE' FROM cases WHERE id = $1",
+    )
+    .bind(case)
+    .bind(analyst)
+    .execute(&mut *vote)
+    .await
+    .unwrap();
+
+    let reassess = tokio::spawn({
+        let app = app.clone();
+        async move {
+            let path = format!("/reports/{report}/reassess");
+            call(&app, Method::POST, &path, &token, None).await
+        }
+    });
+    // Commit only once the re-assessment is really waiting for the row.
+    let mut waiting = false;
+    for _ in 0..200 {
+        waiting = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM pg_stat_activity
+                            WHERE datname = current_database() AND wait_event_type = 'Lock')",
+        )
+        .fetch_one(&st.pool)
+        .await
+        .unwrap();
+        if waiting {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+    assert!(waiting, "the re-assessment never reached the row lock");
+    vote.commit().await.unwrap();
+
+    let (code, b) = reassess.await.unwrap();
+    assert_eq!(code, StatusCode::CONFLICT, "{b}");
+}

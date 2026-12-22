@@ -80,7 +80,7 @@
     try {
       res = await (p.fetchImpl || fetch)(p.tokenEndpoint, {
         method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded", Accept: "application/json" }, body,
-        redirect: "error", credentials: "omit", cache: "no-store",
+        redirect: "error", credentials: "omit", cache: "no-store", signal: AbortSignal.timeout(15000),
       });
     } catch (_) { throw new Error(t("idp_unreachable")); }
     let json = null; try { json = await res.json(); } catch (_) { /* no body */ }
