@@ -1,4 +1,4 @@
-use std::time::Duration;
+use std::{io::IsTerminal, time::Duration};
 
 use persona_guard::{api, config::Config, db, retention, serve, AppState};
 use sqlx::postgres::PgPoolOptions;
@@ -40,10 +40,18 @@ async fn shutdown_signal() {
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
+    // The image's HEALTHCHECK. Before the logger and the settings: it needs neither.
+    if std::env::args().nth(1).as_deref() == Some("healthcheck") {
+        persona_guard::healthcheck::check(&persona_guard::config::bind_addr_from_env())?;
+        return Ok(());
+    }
+
     tracing_subscriber::fmt()
         .with_env_filter(
             EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info")),
         )
+        // Colour codes are noise in `docker logs` and in log collectors.
+        .with_ansi(std::io::stdout().is_terminal())
         .init();
 
     let cfg = Config::from_env()?;

@@ -109,6 +109,7 @@ Rollback: put the previous tag back. A migration is not undone automatically, so
   ```
   Useful alerts: `persona_guard_alert_deliveries{status="FAILED"} > 0`, `persona_guard_evaluation_oldest_pending_seconds > 300`, `persona_guard_evaluation_jobs{status="FAILED"} > 0`.
 - Logs go to stdout (`RUST_LOG=info`); `docker compose logs -f app`.
+- The image has no shell and no curl. `docker compose exec app persona-guard healthcheck` says whether the server is ready; for more, use `docker debug` or a sidecar container.
 - Alert on: `/ready` failing, the alert webhook failing (the log says so and retries from an outbox), a growing number of reports without an assessment (raise `EVAL_WORKERS` if evaluations queue up).
 - Disk: PostgreSQL volume `pgdata`. Retention keeps it bounded.
 
