@@ -1,0 +1,49 @@
+name: Image scan
+
+# Known vulnerabilities in the container image: its Debian packages and the Rust binary. An image
+# never changes after its release, while new vulnerabilities are published all the time, so the
+# released image is checked weekly. When this fails, a fixed package exists: rebuild by making a
+# new release (the base image is fetched fresh for every build).
+#
+# Only findings that have a fix fail the job; the full list is in the log.
+on:
+  schedule:
+    - cron: "37 3 * * 1"
+  workflow_dispatch:
+  pull_request:
+    paths: ["Dockerfile", ".github/workflows/image-scan.yml"]
+
+permissions:
+  contents: read
+
+env:
+  # Trivy itself, pinned by digest: a tag can be moved to other code.
+  TRIVY: aquasec/trivy@sha256:6c905f47039ccead7e05e9c452b9a880e02d5a410d7eb6b70fa71fd9f7f54a36 # 0.77.0
+  RELEASED: ghcr.io/${{ github.repository }}:latest
+
+jobs:
+  scan:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Released image
+        run: |
+          docker pull -q "$RELEASED"
+          docker save "$RELEASED" -o image.tar
+          docker run --rm -v "$PWD:/in:ro" -v trivy:/root/.cache "$TRIVY" image \
+            --input /in/image.tar --scanners vuln --severity HIGH,CRITICAL
+      # A pull request is judged by the image it builds, not by the one already released.
+      - name: Image of this pull request
+        if: github.event_name == 'pull_request'
+        run: |
+          docker build -t persona-guard:pr .
+          docker save persona-guard:pr -o image.tar
+      - name: Fail on fixable vulnerabilities
+        run: |
+          docker run --rm -v "$PWD:/in:ro" -v trivy:/root/.cache "$TRIVY" image \
+            --input /in/image.tar --scanners vuln --severity HIGH,CRITICAL
+          docker run --rm -v "$PWD:/in:ro" -v trivy:/root/.cache "$TRIVY" image \
+            --input /in/image.tar --scanners vuln --severity HIGH,CRITICAL \
+            --ignore-unfixed --exit-code 1 --quiet

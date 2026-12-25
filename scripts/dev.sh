@@ -15,7 +15,7 @@
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
-IMAGE="${RUST_IMAGE:-rust:1-bookworm}"
+IMAGE="${RUST_IMAGE:-rust:1-trixie}"
 JOBS="${CARGO_BUILD_JOBS:-2}"
 
 # Git Bash on Windows rewrites paths like /src and needs a Windows-style host path for Docker.

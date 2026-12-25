@@ -29,7 +29,9 @@ services:
       db:
         condition: service_healthy
     environment:
-      DATABASE_URL: postgres://persona:${POSTGRES_PASSWORD}@db:5432/persona_guard
+      # The password is passed on its own: inside the URL, characters such as / @ # would break it.
+      DATABASE_URL: postgres://persona@db:5432/persona_guard
+      PGPASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}
       # HS256 shared secret (32+ chars). Optional when OIDC_ISSUER is set; the app refuses to
       # start with neither.
       JWT_SECRET: ${JWT_SECRET:-}

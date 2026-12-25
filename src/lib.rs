@@ -13,6 +13,7 @@ pub mod detection;
 pub mod domain;
 pub mod domaincheck;
 pub mod error;
+pub mod healthcheck;
 pub mod i18n;
 pub mod jwt_crypto;
 pub mod notify;

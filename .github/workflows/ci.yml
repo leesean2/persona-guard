@@ -105,3 +105,19 @@ jobs:
           docker logs app 2>&1 | tail -5
           test "$code" = "0"
           test "$elapsed" -lt 8
+      # The image as people run it: docker-compose.yml (read-only, no capabilities), the image's own
+      # health check, and a password with characters that are special in a URL.
+      - name: Start with docker-compose.yml
+        env:
+          PERSONA_GUARD_IMAGE: persona-guard:ci
+          POSTGRES_PASSWORD: "p@ss/w#1:?%x"
+          JWT_SECRET: ci-smoke-secret-0123456789abcdef-xyz
+          APP_PORT: "18080"
+        run: |
+          docker compose up -d --no-build --wait --wait-timeout 90 || { docker compose logs app; exit 1; }
+          curl -fsS http://127.0.0.1:18080/ready
+          docker compose stop db
+          if docker compose exec -T app persona-guard healthcheck; then
+            echo "::error::healthy without a database"; exit 1
+          fi
+          docker compose down -v

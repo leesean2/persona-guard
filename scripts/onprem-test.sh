@@ -139,30 +139,30 @@ build_app() {
 }
 if [ -n "${SKIP_BUILD:-}" ]; then
   # Reuse the image from the last run (no registry access at all). Only valid if the code is unchanged.
-  dc up -d db app
+  dc up -d db app probe
 else
   build_app || fail "app 이미지 빌드 실패 (위 로그 확인)"
-  dc up -d db app
+  dc up -d db app probe
 fi
 for i in $(seq 1 60); do
-  dc exec -T app curl -fsS http://127.0.0.1:8080/ready >/dev/null 2>&1 && break
+  dc exec -T probe curl -fsS http://127.0.0.1:8080/ready >/dev/null 2>&1 && break
   [ "$i" = 60 ] && { dc logs --tail 40 app; fail "app이 준비되지 않음"; }
   sleep 2
 done
 
 say "망 격리 확인"
-if dc exec -T app curl -sS -m 5 -o /dev/null https://hooks.slack.com 2>/dev/null; then
+if dc exec -T probe curl -sS -m 5 -o /dev/null https://hooks.slack.com 2>/dev/null; then
   fail "app이 인터넷에 접근할 수 있음 (격리 실패)"
 fi
 pass "app → hooks.slack.com 차단됨"
-dc exec -T app curl -fsS -m 5 -o /dev/null -X POST -H 'Content-Type: application/json' \
+dc exec -T probe curl -fsS -m 5 -o /dev/null -X POST -H 'Content-Type: application/json' \
   -d '{"text":"onprem-test: 연결 확인"}' "$ALERT_WEBHOOK_URL" || fail "app → Mattermost 연결 실패"
 pass "app → 사내 Mattermost 연결됨"
-if dc exec -T app curl -sS -m 5 -o /dev/null https://data.iana.org/rdap/dns.json 2>/dev/null; then
+if dc exec -T probe curl -sS -m 5 -o /dev/null https://data.iana.org/rdap/dns.json 2>/dev/null; then
   fail "app이 등록 기관(data.iana.org)에 직접 접근할 수 있음 (격리 실패)"
 fi
 pass "app → data.iana.org(등록 기관) 직접 접근 차단됨"
-dc exec -T app curl -fsS -m 5 -o /dev/null http://rdap-relay:8080/health || fail "app → rdap-relay 연결 실패"
+dc exec -T probe curl -fsS -m 5 -o /dev/null http://rdap-relay:8080/health || fail "app → rdap-relay 연결 실패"
 pass "app → rdap-relay 연결됨 (등록일 조회는 이 중계로만)"
 
 # ---- helpers ------------------------------------------------------------------------------------
@@ -187,7 +187,7 @@ trap restore_link_rule EXIT
 restore_link_rule
 api() { # api <token> <method> <path> [json]
   local t=$1 m=$2 p=$3; shift 3
-  dc exec -T app curl -sS -m 20 -X "$m" "http://127.0.0.1:8080/api/v1$p" \
+  dc exec -T probe curl -sS -m 20 -X "$m" "http://127.0.0.1:8080/api/v1$p" \
     -H "Authorization: Bearer $t" -H 'Content-Type: application/json' ${1:+-d "$1"}
 }
 alerts_in_channel() { mmctl post list onprem:persona-alerts --number 50 2>/dev/null || true; }
@@ -467,13 +467,13 @@ dc up -d analyst-ui >/dev/null
 for _ in $(seq 1 20); do curl -fsS -m 3 -o /dev/null http://127.0.0.1:18080/analyst 2>/dev/null && break; sleep 1; done
 curl -fsS -m 5 -o /dev/null http://127.0.0.1:18080/analyst || { dc ps analyst-ui; dc logs --tail 20 analyst-ui; fail "4: 이 PC에서 http://localhost:18080/analyst 에 접속할 수 없음"; }
 pass "4: 이 PC의 http://localhost:18080/analyst 로 화면에 접속됨"
-PAGE=$(dc exec -T app curl -sSi -m 10 http://127.0.0.1:8080/analyst | tr -d '\r')
+PAGE=$(dc exec -T probe curl -sSi -m 10 http://127.0.0.1:8080/analyst | tr -d '\r')
 echo "$PAGE" | head -1 | grep -q " 200" || { echo "$PAGE" | head -5; fail "4: /analyst 화면이 열리지 않음"; }
 echo "$PAGE" | grep -qi "^content-security-policy: default-src 'none'" || fail "4: 화면에 엄격한 CSP 헤더가 없음"
 echo "$PAGE" | grep -qi "unsafe-inline" && fail "4: CSP에 unsafe-inline이 있음"
-dc exec -T app curl -sS -m 10 http://127.0.0.1:8080/analyst/app.js | grep -q "투표 현황" || fail "4: 화면 스크립트에 투표 현황 표시가 없음"
+dc exec -T probe curl -sS -m 10 http://127.0.0.1:8080/analyst/app.js | grep -q "투표 현황" || fail "4: 화면 스크립트에 투표 현황 표시가 없음"
 pass "4: /analyst 화면 제공 (투표 현황 표시 포함, CSP: 인라인 스크립트·외부 요청 금지)"
-dc exec -T app curl -sS -m 10 -o /dev/null -w '%{http_code}' http://127.0.0.1:8080/api/v1/cases | grep -q 401 \
+dc exec -T probe curl -sS -m 10 -o /dev/null -w '%{http_code}' http://127.0.0.1:8080/api/v1/cases | grep -q 401 \
   || fail "4: 토큰 없이 케이스 목록이 열림"
 api "$MEMBER" GET /cases | grep -q '"error"\|forbidden\|Forbidden' || fail "4: 일반 구성원이 케이스 목록을 볼 수 있음"
 pass "4: 데이터는 API의 토큰·권한 검사 뒤에만 있음 (토큰 없음 401, 구성원 거부)"

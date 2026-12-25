@@ -37,6 +37,11 @@ fn parse_retention_days(raw: &str) -> Result<i64> {
 /// `REPORTS_PER_HOUR` when unset: far above what one person reports, far below a flood.
 pub const DEFAULT_REPORTS_PER_HOUR: u32 = 30;
 
+/// `BIND_ADDR`, also read by the health check (which needs none of the other settings).
+pub fn bind_addr_from_env() -> String {
+    std::env::var("BIND_ADDR").unwrap_or_else(|_| "0.0.0.0:8080".into())
+}
+
 #[derive(Debug, Clone)]
 pub struct Config {
     pub database_url: String,
@@ -226,7 +231,7 @@ impl Config {
             database_url: std::env::var("DATABASE_URL").context("DATABASE_URL is required")?,
             jwt_secret,
             oidc,
-            bind_addr: std::env::var("BIND_ADDR").unwrap_or_else(|_| "0.0.0.0:8080".into()),
+            bind_addr: bind_addr_from_env(),
             retention_days,
         })
     }

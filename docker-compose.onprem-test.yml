@@ -152,6 +152,15 @@ services:
       - "127.0.0.1:18080:8080"
     networks: [onprem, edge]
 
+  # curl for scripts/onprem-test.sh: the app image has none. It shares the app's network namespace,
+  # so 127.0.0.1:8080 is the app and what it can or cannot reach is what the app can or cannot reach.
+  probe:
+    image: curlimages/curl:8.24.0
+    entrypoint: ["sleep", "infinity"]
+    init: true
+    depends_on: [app]
+    network_mode: "service:app"
+
 networks:
   onprem:
     internal: true

@@ -109,6 +109,7 @@ docker compose exec -T db pg_restore -U persona -d persona_guard_restore --no-ow
   ```
   알림 예: `persona_guard_alert_deliveries{status="FAILED"} > 0`, `persona_guard_evaluation_oldest_pending_seconds > 300`, `persona_guard_evaluation_jobs{status="FAILED"} > 0`.
 - 로그는 표준 출력(`RUST_LOG=info`)입니다. `docker compose logs -f app`.
+- 이미지에는 셸과 curl이 없습니다. 서버 준비 상태는 `docker compose exec app persona-guard healthcheck`로 확인하고, 그 밖의 점검은 `docker debug`나 보조 컨테이너를 쓰세요.
 - 알림을 걸 대상: `/ready` 실패, 알림 웹훅 실패(로그에 남고 outbox에서 재시도), 평가 없이 쌓이는 신고(밀리면 `EVAL_WORKERS`를 늘리세요).
 - 디스크: PostgreSQL 볼륨 `pgdata`. 보존 기간이 크기를 제한합니다.
 
