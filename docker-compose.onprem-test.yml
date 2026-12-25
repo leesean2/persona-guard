@@ -87,7 +87,7 @@ services:
   # under the reserved .test TLD are answered from FIXTURES (synthetic registration dates), for
   # the "freshly registered fake link" scenario: no real domain is guaranteed to be days old.
   rdap-relay:
-    image: python:3.12-alpine
+    image: python:3.15-alpine
     command: python -u /rdap-relay.py
     volumes:
       - ./scripts/onprem-rdap-relay.py:/rdap-relay.py:ro
@@ -100,7 +100,7 @@ services:
   # forward to Mattermost *and* the public Slack webhook (RELAY_SLACK_URL, from your shell).
   relay:
     profiles: [relay]
-    image: python:3.12-alpine
+    image: python:3.15-alpine
     command: python /relay.py
     volumes:
       - ./scripts/onprem-relay.py:/relay.py:ro
@@ -114,7 +114,7 @@ services:
   # conversation as a report. Only on the internal network: it needs Mattermost and the app, nothing else.
   bridge:
     profiles: [bridge]
-    image: python:3.12-alpine
+    image: python:3.15-alpine
     command: python -u /bridge.py
     depends_on: [mattermost, app]
     restart: unless-stopped
