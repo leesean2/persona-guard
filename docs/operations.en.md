@@ -26,7 +26,7 @@ Releases publish `ghcr.io/leesean2/persona-guard:<version>` (and `latest`). With
 
 ```bash
 export POSTGRES_PASSWORD='<long random>'          # also JWT_SECRET (32+ chars) or OIDC_ISSUER/OIDC_AUDIENCE
-export PERSONA_GUARD_IMAGE=ghcr.io/leesean2/persona-guard:0.3.1
+export PERSONA_GUARD_IMAGE=ghcr.io/leesean2/persona-guard:0.4.0
 docker compose pull app
 docker compose up -d --no-build
 ```

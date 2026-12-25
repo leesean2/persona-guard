@@ -5,14 +5,20 @@ All notable changes. Versions follow [Semantic Versioning](https://semver.org/);
 
 ## Unreleased
 
+## 0.4.0 - 2026-12-25
+
+### Upgrading from 0.3.1 / 0.3.1에서 올릴 때
+- No database migrations and no new settings. Take the new `docker-compose.yml` as well as the image (`ghcr.io/leesean2/persona-guard:0.4.0`), then run `docker compose pull && docker compose up -d --no-build`: this also updates PostgreSQL to 16.16. 마이그레이션과 새 설정이 없습니다. 이미지와 함께 새 `docker-compose.yml`을 받아 `docker compose pull && docker compose up -d --no-build`를 실행하면 PostgreSQL도 16.16으로 올라갑니다.
+- **Back up first.** The first retention run cuts the stored copies of alerts for expired reports down to their headline (`ALERT_DETAIL=full` only), which cannot be undone. 먼저 백업하세요. `ALERT_DETAIL=full`로 저장된 기한 지난 알림 사본이 첫 보존 작업에서 제목만 남고 되돌릴 수 없습니다.
+- **The image has no shell and no curl any more.** Replace health checks and scripts of your own that run `curl` or `sh` inside the container with `persona-guard healthcheck`. 이미지에 셸과 curl이 없으니, 컨테이너 안에서 이를 쓰던 상태 확인이나 스크립트를 `persona-guard healthcheck`로 바꾸세요.
+- **Extension 0.5.0:** the quick check finds links glued to other text, ignores invisible characters and shows text-reversing ones. 확장 0.5.0: 빠른 확인이 글자에 붙은 링크를 찾고, 보이지 않는 문자를 무시하며, 순서를 뒤집는 문자를 드러냅니다.
+
 ### Security / 보안
 - The server now closes a connection that has not sent a complete request header within 75 seconds, which includes idle keep-alive connections. Before, a client could stay connected without sending anything for as long as it liked. Requests that take long to answer are not affected. 요청 헤더를 75초 안에 다 보내지 않는 연결(유휴 연결 포함)을 서버가 끊습니다.
-
 - **PostgreSQL 16.16:** `docker-compose.yml` now names the exact version. Hosts that installed earlier may still run an old `postgres:16-alpine` with known flaws (CVE-2026-116331 and others, fixed on 2026-11-12), because the upgrade steps only refreshed the app image. Take the new compose file and run `docker compose pull && docker compose up -d --no-build`. PostgreSQL을 16.16으로 고정했습니다. 기존 설치는 옛 이미지를 계속 쓰고 있을 수 있으니 새 compose 파일을 받아 함께 올리세요.
 - The app container runs with a read-only file system, without Linux capabilities and without privilege escalation. 앱 컨테이너를 읽기 전용, 권한 없음으로 실행합니다.
 - **Smaller image without a shell or curl.** The image now holds only the C library, CA certificates and the server (Debian 13, distroless). curl was there for the health check alone and brought in packages with many known vulnerabilities; `persona-guard healthcheck` replaces it. `docker compose exec app sh` and health checks of your own that call `curl` inside the container no longer work: use `persona-guard healthcheck` there. The user is given as a number (10001, unchanged), which Kubernetes needs for `runAsNonRoot`. A weekly job scans the released image. 이미지에서 셸과 curl을 없애고 서버 실행에 필요한 것만 남겼습니다. 컨테이너 안에서 `sh`나 `curl`을 쓰던 설정은 `persona-guard healthcheck`로 바꾸세요. 배포된 이미지는 매주 자동으로 점검합니다.
 - Build and release: GitHub Actions are pinned to commits, builds use the lock file strictly, the extension engine's dependencies are audited too, and dependency updates wait seven days after a release (security updates do not). `pin-project-lite` moves to 0.2.19 because earlier releases were withdrawn. tokio 1.55, tracing 0.1.45 and mio 1.2.6, and current major versions of the release actions, are included. 빌드·배포에 쓰는 GitHub Actions를 커밋으로 고정하고, 확장 엔진의 의존성도 점검합니다.
-
 - **Links glued to other text were not checked.** A link was only recognised after a space, so `링크:https://…`, `받으세요(https://…)입니다` or `[text](https://…)` skipped the indicator, look-alike and registration checks, and `https://evil.example에서` was read as another domain. Links are now found wherever they start, in the conversation rules too. 앞뒤 글자에 붙은 링크(`링크:https://…`, `(https://…)입니다`, `https://evil.example에서`)가 도메인 점검에서 빠지던 문제를 고쳤습니다.
 - **Invisible characters could get around the checks.** One inside a handle made a listed account look like a new one, one before a link hid the link, and several kinds (Hangul fillers, tag characters, decomposed Hangul) still broke up keywords. They are now ignored in these checks. Handles stored earlier with such characters are not rewritten. 핸들·링크·키워드에 보이지 않는 문자를 넣어 점검을 피하던 방법을 막았습니다. 이미 저장된 핸들은 바뀌지 않습니다.
 - The analyst screen and the extension write out hidden and text-reversing characters as `[U+202E]`, and chat alerts replace them with `�`, so a file name such as `gpj.exe` can no longer pose as `exe.jpg`. 글자 순서를 뒤집어 파일 이름이나 주소를 속이는 문자를 화면과 알림에 드러냅니다.
