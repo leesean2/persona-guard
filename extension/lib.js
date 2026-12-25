@@ -203,7 +203,8 @@
   function parseIocs(text) {
     const domains = new Set(), handles = new Set();
     for (const raw of String(text || "").split(/\r?\n/)) {
-      const line = raw.trim().toLowerCase();
+      // Threat lists write `evil[.]example` so that nobody clicks it.
+      const line = raw.trim().toLowerCase().replace(/\[(\.|dot)\]|\((\.|dot)\)/g, ".");
       if (!line || line.startsWith("#")) continue;
       if (line.startsWith("@")) { const h = line.slice(1).trim(); if (h && h.length <= 300) handles.add(h); continue; }
       let host = line.replace(/^[a-z][a-z0-9+.-]*:\/\//, "").split(/[\/?#\s]/)[0].replace(/\.+$/, "");

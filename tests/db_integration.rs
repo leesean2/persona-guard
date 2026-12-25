@@ -1096,6 +1096,27 @@ async fn reporters_see_rule_labels_but_never_the_ioc_behind_a_signal(pool: PgPoo
 }
 
 #[sqlx::test(migrations = "./migrations")]
+async fn a_later_report_cannot_change_the_profile_url_of_an_earlier_one(pool: PgPool) {
+    let (st, app) = setup(pool).await;
+    let mut ids = Vec::new();
+    for url in [
+        None,
+        Some("https://first.test/p"),
+        Some("https://other.test/p"),
+    ] {
+        let mut body = report_body("same-person", "1111222233334444");
+        body["profile_url"] = json!(url);
+        ids.push(create_report_with(&app, &st, Uuid::new_v4(), body).await.0);
+    }
+    for id in ids {
+        let path = format!("/reports/{id}");
+        let analyst = bearer(Uuid::new_v4(), Role::Analyst);
+        let (_, r) = call(&app, Method::GET, &path, &analyst, None).await;
+        assert_eq!(r["account"]["profile_url"], "https://first.test/p", "{r}");
+    }
+}
+
+#[sqlx::test(migrations = "./migrations")]
 async fn other_members_cannot_see_a_report_and_ioc_forces_critical(pool: PgPool) {
     let (st, app) = setup(pool).await;
     let owner = Uuid::new_v4();

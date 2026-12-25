@@ -100,6 +100,8 @@ pub async fn load_iocs(e: impl PgExecutor<'_>) -> Result<IocSet, sqlx::Error> {
     Ok(set)
 }
 
+/// The profile url of the first report that gave one stays: it is shown with every report about the
+/// account, so a later report must not be able to change what an earlier case says.
 pub async fn upsert_account(
     e: impl PgExecutor<'_>,
     platform: Platform,
@@ -110,7 +112,7 @@ pub async fn upsert_account(
         "INSERT INTO external_accounts (platform, handle, profile_url)
          VALUES ($1::text::platform_type, $2, $3)
          ON CONFLICT (platform, handle)
-         DO UPDATE SET profile_url = COALESCE(EXCLUDED.profile_url, external_accounts.profile_url)
+         DO UPDATE SET profile_url = COALESCE(external_accounts.profile_url, EXCLUDED.profile_url)
          RETURNING id",
     )
     .bind(platform.as_str())

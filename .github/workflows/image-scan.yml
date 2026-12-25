@@ -1,6 +1,7 @@
 name: Image scan
 
-# Known vulnerabilities in the container image: its Debian packages and the Rust binary. An image
+# Known vulnerabilities in the container image: its Debian packages, and the Rust crates the release
+# was built from (read from the tag's Cargo.lock, because a binary does not list them). An image
 # never changes after its release, while new vulnerabilities are published all the time, so the
 # released image is checked weekly. When this fails, a fixed package exists: rebuild by making a
 # new release (the base image is fetched fresh for every build).
@@ -28,12 +29,24 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
+          fetch-depth: 0   # with tags, for the released Cargo.lock
       - name: Released image
         run: |
           docker pull -q "$RELEASED"
           docker save "$RELEASED" -o image.tar
           docker run --rm -v "$PWD:/in:ro" -v trivy:/root/.cache "$TRIVY" image \
             --input /in/image.tar --scanners vuln --severity HIGH,CRITICAL
+      - name: Crates of the released version
+        run: |
+          tag="$(git tag --list 'v*' --sort=-v:refname | head -1)"
+          echo "released: $tag"
+          mkdir released
+          git show "$tag:Cargo.lock" > released/Cargo.lock
+          # Only named in Cargo.lock, never built: see .cargo/audit.toml.
+          echo "CVE-2026-119375" > released/.trivyignore
+          docker run --rm -v "$PWD/released:/in:ro" -v trivy:/root/.cache "$TRIVY" fs \
+            --ignorefile /in/.trivyignore --scanners vuln --severity HIGH,CRITICAL \
+            --ignore-unfixed --exit-code 1 /in
       # A pull request is judged by the image it builds, not by the one already released.
       - name: Image of this pull request
         if: github.event_name == 'pull_request'

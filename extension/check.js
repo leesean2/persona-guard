@@ -147,9 +147,12 @@
   }
 
   async function init() {
+    // Before any await: right after the browser starts, reading the policy can take seconds, and a
+    // submit nobody handles reloads the page and loses the pasted text.
+    $("check").addEventListener("submit", run);
+    fillTypes();
     await pickLang();
     $("lang").addEventListener("click", switchLang);
-    $("check").addEventListener("submit", run);
     $("rdap").addEventListener("click", rdap);
     $("handoff").addEventListener("click", handoff);
     // Handing off to a report only makes sense with an organization server to send it to.
