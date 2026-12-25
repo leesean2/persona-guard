@@ -64,12 +64,31 @@ pub fn recommended_actions_for<'a>(
         out.push(crate::tr!(ko, en).to_string());
     }
 
-    if has("REQ_FILE_INSTALL") || has("REQ_CODING_TEST_EXTERNAL") {
+    // A personal computer is no safe place either: malware from a "coding test" run at home has
+    // reached employers through the accounts and connections on that computer.
+    if has("REQ_FILE_INSTALL")
+        || has("REQ_CODING_TEST_EXTERNAL")
+        || has("SEQ_GROOMING_TO_PAYLOAD")
+        || has("SEQ_DIRECT_PAYLOAD")
+    {
         say(
             &mut out,
-            "받은 파일·저장소를 업무 기기에서 실행하거나 설치하지 마세요.",
-            "Do not run or install the files or repositories you received on a work device.",
+            "받은 파일·저장소·명령을 업무 기기는 물론, 회사 계정이나 업무 기기에 연결된 개인 기기에서도 실행하거나 설치하지 마세요.",
+            "Do not run or install the files, repositories or commands you received on a work device, nor on a personal device that is signed in to work accounts or connected to a work device.",
         );
+        if personal {
+            say(
+                &mut out,
+                "이미 실행했다면 그 기기를 네트워크에서 분리하고, 다른 기기에서 비밀번호를 바꾸고 로그인 세션·Git 토큰·SSH 키·클라우드 키를 폐기하세요. 회사 계정을 쓰던 기기라면 회사의 보안 담당자에게도 알리세요.",
+                "If you already ran it, take that device off the network, then from another device change your passwords and revoke its sign-in sessions, Git tokens, SSH keys and cloud keys. If it was signed in to work accounts, tell your company's security contact too.",
+            );
+        } else {
+            say(
+                &mut out,
+                "이미 실행했다면 개인 기기였더라도 네트워크에서 분리하고 즉시 보안팀에 알리세요. 그 기기의 로그인 세션·Git 토큰·SSH 키·클라우드 키를 폐기해야 합니다.",
+                "If you already ran it, even on a personal device, take that device off the network and tell the security team at once: its sign-in sessions, Git tokens, SSH keys and cloud keys must be revoked.",
+            );
+        }
     }
     if has("IOC_DOMAIN_MATCH") || has("IOC_HANDLE_MATCH") {
         if personal {
@@ -240,6 +259,22 @@ mod tests {
         assert!(!recommended_actions(RiskLevel::Low, []).is_empty());
         let a = recommended_actions(RiskLevel::High, ["REQ_FILE_INSTALL"]);
         assert!(a.iter().any(|s| s.contains("실행하거나 설치하지")));
+    }
+
+    #[test]
+    fn a_run_request_covers_personal_devices_and_what_to_do_afterwards() {
+        for code in [
+            "REQ_FILE_INSTALL",
+            "REQ_CODING_TEST_EXTERNAL",
+            "SEQ_GROOMING_TO_PAYLOAD",
+            "SEQ_DIRECT_PAYLOAD",
+        ] {
+            for personal in [false, true] {
+                let a = recommended_actions_for(RiskLevel::Low, [code], personal).join(" ");
+                assert!(a.contains("개인 기기"), "{code}: {a}");
+                assert!(a.contains("Git 토큰"), "{code}: {a}");
+            }
+        }
     }
 
     #[test]

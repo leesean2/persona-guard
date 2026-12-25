@@ -29,12 +29,15 @@ jobs:
     env:
       DATABASE_URL: postgres://pg:pgpass@localhost:5432/persona_guard
     steps:
-      - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          toolchain: stable
           components: clippy, rustfmt
           targets: wasm32-unknown-unknown
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: |
             .
@@ -42,13 +45,13 @@ jobs:
       - name: Format
         run: cargo fmt --all -- --check
       - name: Clippy
-        run: cargo clippy --all-targets --features db-tests -- -D warnings
+        run: cargo clippy --locked --all-targets --features db-tests -- -D warnings
       - name: Tests (unit, HTTP smoke, PostgreSQL integration)
-        run: cargo test --features db-tests
+        run: cargo test --locked --features db-tests
       - name: Offline-check rule engine (WebAssembly)
         run: |
           cargo fmt --manifest-path engine-wasm/Cargo.toml -- --check
-          cargo clippy --manifest-path engine-wasm/Cargo.toml --target wasm32-unknown-unknown --release -- -D warnings
+          cargo clippy --locked --manifest-path engine-wasm/Cargo.toml --target wasm32-unknown-unknown --release -- -D warnings
           bash scripts/build-engine-wasm.sh
       - name: Browser extension tests
         run: node --test extension/test/*.test.js
@@ -57,7 +60,7 @@ jobs:
       # Real binary + real PostgreSQL + Chromium: the report form, the analyst console, the
       # language switch, and that report text never becomes markup.
       - name: Build the server for the browser tests
-        run: cargo build
+        run: cargo build --locked
       - name: Browser UI tests
         working-directory: tests/ui
         run: |
@@ -80,7 +83,9 @@ jobs:
           --health-cmd "pg_isready -U pg -d persona_guard"
           --health-interval 5s --health-timeout 3s --health-retries 10
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
       - name: Build image
         run: docker build -t persona-guard:ci .
       # `docker stop` sends SIGTERM. A process that ignores it is killed after the timeout:

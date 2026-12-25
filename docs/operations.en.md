@@ -82,7 +82,7 @@ To restore for real: stop `app`, drop and recreate `persona_guard`, `pg_restore`
 ## 4. Upgrades
 
 1. Read [CHANGELOG.md](../CHANGELOG.md) and take a backup.
-2. Set the new `PERSONA_GUARD_IMAGE` tag, then `docker compose pull app && docker compose up -d --no-build`.
+2. Take the new `docker-compose.yml` too (it names the PostgreSQL version), set the new `PERSONA_GUARD_IMAGE` tag, then `docker compose pull && docker compose up -d --no-build`.
 3. The app applies database migrations itself on start and drains in-flight work on SIGTERM (up to 25 s; compose waits 30 s).
 4. Check `/ready` (database reachable) and a test report.
 
@@ -118,4 +118,5 @@ Rollback: put the previous tag back. A migration is not undone automatically, so
 - Strong, unique `POSTGRES_PASSWORD` and `JWT_SECRET`; SSO for people.
 - Restrict who can reach the analyst console at the network level if you can.
 - Back up, and test the restore once.
+- Run a current PostgreSQL minor release: 16.16, 17.12, 18.7 or later. Earlier ones have flaws that let a database login run code on the server (CVE-2026-116331, fixed on 2026-11-12). `docker compose exec db postgres --version` shows yours; `docker compose pull db && docker compose up -d --no-build` updates it.
 - Keep the image current: subscribe to releases and read [SECURITY.md](../SECURITY.md).

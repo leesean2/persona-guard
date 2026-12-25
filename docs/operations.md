@@ -82,7 +82,7 @@ docker compose exec -T db pg_restore -U persona -d persona_guard_restore --no-ow
 ## 4. 업그레이드
 
 1. [CHANGELOG.md](../CHANGELOG.md)를 읽고 백업합니다.
-2. 새 `PERSONA_GUARD_IMAGE` 태그를 지정하고 `docker compose pull app && docker compose up -d --no-build`.
+2. 새 `docker-compose.yml`도 함께 받고(PostgreSQL 버전이 적혀 있습니다), 새 `PERSONA_GUARD_IMAGE` 태그를 지정한 뒤 `docker compose pull && docker compose up -d --no-build`.
 3. 앱이 시작할 때 데이터베이스 마이그레이션을 직접 적용하고, SIGTERM에는 진행 중인 작업을 마무리합니다(최대 25초, compose는 30초 대기).
 4. `/ready`와 시험 신고 한 건으로 확인합니다.
 
@@ -118,4 +118,5 @@ docker compose exec -T db pg_restore -U persona -d persona_guard_restore --no-ow
 - `POSTGRES_PASSWORD`와 `JWT_SECRET`은 강하고 서로 다르게, 사람은 SSO로 로그인합니다.
 - 가능하면 분석가 콘솔 접근을 네트워크에서 제한합니다.
 - 백업하고, 복원을 한 번 시험합니다.
+- PostgreSQL은 최신 마이너 버전(16.16, 17.12, 18.7 이상)을 씁니다. 그 이전 버전에는 데이터베이스 로그인만으로 서버에서 코드를 실행할 수 있는 취약점이 있습니다(CVE-2026-116331, 2026-11-12 수정). `docker compose exec db postgres --version`으로 확인하고, `docker compose pull db && docker compose up -d --no-build`로 올립니다.
 - 이미지를 최신으로 유지합니다. 릴리스를 구독하고 [SECURITY.md](../SECURITY.md)를 읽어 두세요.

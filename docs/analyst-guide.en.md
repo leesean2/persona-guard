@@ -66,7 +66,7 @@ When identity signals are ambiguous, check in this order, **always outside the c
 2. **Posting exists**: look for the job on the company's careers page or an official platform (LinkedIn company page, Greenhouse, Lever, …).
 3. **Person exists**: ask the company's main mail/phone whether that person made this offer; the reporter may do this.
 4. **Domain check**: record the official domain from step 1 as the report's `claimed_company_domain` (source `VERIFIED`) and reassess (`POST /reports/:id/reassess`). Sender-domain comparison is meaningful from then on.
-5. **The request**: if it asks to run or install anything, tell the reporter not to run it on a work device even if the company is real (VM or isolated environment only).
+5. **The request**: if it asks to run or install anything, tell the reporter not to run it on a work device, or on a personal one signed in to work accounts, even if the company is real (VM or isolated environment only). If they already ran it, even on a personal device, isolate the device and revoke its sign-in sessions, Git tokens, SSH keys and cloud keys.
 
 ## 4. Recording a verdict (`POST /cases/:id/verdict`)
 
