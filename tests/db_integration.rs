@@ -443,6 +443,39 @@ async fn expired_reports_are_pseudonymized_but_keep_rule_history(pool: PgPool) {
     let (fresh, _) =
         create_report(&app, &st, reporter, "@fresh_recruiter", "bbbb2222bbbb2222").await;
     while queue::run_one(&st).await.unwrap() {}
+    // Alerts as ALERT_DETAIL=full writes them, whatever this test's own alert level is.
+    for id in [old, fresh] {
+        sqlx::query("DELETE FROM alert_deliveries WHERE report_id = $1")
+            .bind(id)
+            .execute(&st.pool)
+            .await
+            .unwrap();
+        for (kind, status, quote) in [
+            (
+                "ASSESSMENT",
+                "FAILED",
+                json!({"reasons": [{"rule": "X", "detail": "recruiter"}]}),
+            ),
+            ("VERDICT", "PENDING", json!({"note": "recruiter called"})),
+        ] {
+            let mut payload = json!({"text": "headline\n• recruiter", "level": "HIGH"});
+            payload
+                .as_object_mut()
+                .unwrap()
+                .extend(quote.as_object().unwrap().clone());
+            sqlx::query(
+                "INSERT INTO alert_deliveries (report_id, kind, status, payload)
+                 VALUES ($1, $2, $3, $4)",
+            )
+            .bind(id)
+            .bind(kind)
+            .bind(status)
+            .bind(payload)
+            .execute(&st.pool)
+            .await
+            .unwrap();
+        }
+    }
 
     // Nothing is past retention yet.
     assert_eq!(
@@ -489,6 +522,23 @@ async fn expired_reports_are_pseudonymized_but_keep_rule_history(pool: PgPool) {
     .await
     .unwrap();
     assert!(signals > 0, "the rule history is kept");
+
+    // So do the alerts, cut down to their headline; a failed one can still be sent again.
+    for (report, reduced) in [(old, true), (fresh, false)] {
+        let alerts: Vec<Value> = sqlx::query_scalar(
+            "SELECT payload FROM alert_deliveries WHERE report_id = $1 ORDER BY kind",
+        )
+        .bind(report)
+        .fetch_all(&st.pool)
+        .await
+        .unwrap();
+        assert_eq!(alerts.len(), 2);
+        for a in alerts {
+            assert_eq!(!a.to_string().contains("recruiter"), reduced, "{a}");
+            assert_eq!(a["text"] == json!("headline"), reduced, "{a}");
+            assert_eq!(a["level"], "HIGH");
+        }
+    }
     assert_eq!(quoting, 0);
 
     // The report that is still within retention is untouched.

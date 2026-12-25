@@ -33,7 +33,8 @@ pub const PSEUDONYM_PREFIX: &str = "removed-";
 /// `urls`) is cleared and the rule explanations and evidence, which quote the handle, links and
 /// message text, are replaced by the rule's generic description. When every report about an
 /// account has been treated, its handle becomes `removed-<id>` and its profile url is dropped,
-/// and the cluster links keep only the kind of link, not the values. Rule codes, scores, levels,
+/// and the cluster links keep only the kind of link, not the values. Stored alerts are cut down to
+/// their headline. Rule codes, scores, levels,
 /// verdicts and votes stay, so rule tuning and quorum history still work. Runs once per report
 /// (`anonymized_at`). Returns (reports treated, accounts pseudonymized).
 pub async fn pseudonymize_expired(pool: &PgPool) -> Result<(u64, u64), sqlx::Error> {
@@ -52,6 +53,20 @@ pub async fn pseudonymize_expired(pool: &PgPool) -> Result<(u64, u64), sqlx::Err
          WHERE s.assessment_id = a.id AND a.report_id = r.id AND d.id = s.rule_id
            AND r.anonymized_at IS NOT NULL
            AND (s.evidence <> '{}'::jsonb OR s.explanation <> d.description)",
+    )
+    .execute(&mut *tx)
+    .await?;
+    // Alerts too: with ALERT_DETAIL=full they quote the handle, links and the analyst's note. What
+    // stays is the `minimal` alert, so one that was not delivered yet can still go out. The first
+    // line of `text` is the headline, which holds only the level or verdict and the case id.
+    sqlx::query(
+        "UPDATE alert_deliveries d
+         SET payload = (d.payload - 'note' - 'reasons')
+                       || jsonb_build_object('text', split_part(d.payload->>'text', E'\\n', 1))
+         FROM reports r
+         WHERE r.id = d.report_id AND r.anonymized_at IS NOT NULL
+           AND (d.payload ? 'note' OR d.payload ? 'reasons'
+                OR strpos(d.payload->>'text', E'\\n') > 0)",
     )
     .execute(&mut *tx)
     .await?;
@@ -90,7 +105,8 @@ pub const DELIVERED_ALERT_DAYS: i32 = 30;
 pub const FAILED_ALERT_DAYS: i32 = 90;
 
 /// Removes finished webhook deliveries (`alert_deliveries`) past their keep period. Rows still
-/// PENDING or RUNNING are never touched. Alerts carry no personal data; this only bounds growth.
+/// PENDING or RUNNING are never touched. This bounds growth; what an alert quotes from a report goes
+/// with the report's own retention period ([`pseudonymize_expired`]).
 pub async fn purge_finished_alerts(pool: &PgPool) -> Result<u64, sqlx::Error> {
     Ok(sqlx::query(
         "DELETE FROM alert_deliveries

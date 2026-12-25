@@ -474,3 +474,11 @@ fn a_lower_threshold_alerts_on_every_level_above_it() {
     assert!(should_alert(RiskLevel::Medium, RiskLevel::Medium));
     assert!(!should_alert(RiskLevel::High, RiskLevel::Critical));
 }
+
+#[test]
+fn hidden_characters_are_visible_in_chat() {
+    assert_eq!(
+        chat_escape("cv\u{202e}gpj.exe\u{2028}x\u{200b}y"),
+        "`cv\u{fffd}gpj.exe x\u{fffd}y`"
+    );
+}

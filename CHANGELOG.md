@@ -12,6 +12,13 @@ All notable changes. Versions follow [Semantic Versioning](https://semver.org/);
 - The app container runs with a read-only file system, without Linux capabilities and without privilege escalation. 앱 컨테이너를 읽기 전용, 권한 없음으로 실행합니다.
 - Build and release: GitHub Actions are pinned to commits, builds use the lock file strictly, the extension engine's dependencies are audited too, and dependency updates wait seven days after a release (security updates do not). `pin-project-lite` moves to 0.2.19 because earlier releases were withdrawn. tokio 1.55, tracing 0.1.45 and mio 1.2.6, and current major versions of the release actions, are included. 빌드·배포에 쓰는 GitHub Actions를 커밋으로 고정하고, 확장 엔진의 의존성도 점검합니다.
 
+- **Links glued to other text were not checked.** A link was only recognised after a space, so `링크:https://…`, `받으세요(https://…)입니다` or `[text](https://…)` skipped the indicator, look-alike and registration checks, and `https://evil.example에서` was read as another domain. Links are now found wherever they start, in the conversation rules too. 앞뒤 글자에 붙은 링크(`링크:https://…`, `(https://…)입니다`, `https://evil.example에서`)가 도메인 점검에서 빠지던 문제를 고쳤습니다.
+- **Invisible characters could get around the checks.** One inside a handle made a listed account look like a new one, one before a link hid the link, and several kinds (Hangul fillers, tag characters, decomposed Hangul) still broke up keywords. They are now ignored in these checks. Handles stored earlier with such characters are not rewritten. 핸들·링크·키워드에 보이지 않는 문자를 넣어 점검을 피하던 방법을 막았습니다. 이미 저장된 핸들은 바뀌지 않습니다.
+- The analyst screen and the extension write out hidden and text-reversing characters as `[U+202E]`, and chat alerts replace them with `�`, so a file name such as `gpj.exe` can no longer pose as `exe.jpg`. 글자 순서를 뒤집어 파일 이름이나 주소를 속이는 문자를 화면과 알림에 드러냅니다.
+
+### Privacy / 개인정보
+- With `ALERT_DETAIL=full`, the server's copy of an alert (handle, links, analyst note) could outlive `RETENTION_DAYS`. It is now cut down to the headline together with the report. Messages already sent to Slack or Mattermost are not affected; set a retention period there. `ALERT_DETAIL=full`로 저장된 알림 사본이 보존 기간 뒤에도 남을 수 있던 문제를 고쳤습니다. 이미 채팅방에 보낸 메시지는 그 서비스에서 보존 기간을 정해야 합니다.
+
 ### Changed / 변경
 - Advice for "run this" requests now covers personal devices that are signed in to work accounts, says what to do if it was already run (isolate the device, revoke sessions, Git tokens, SSH and cloud keys), and also appears when only the conversation shows the lure. 실행 요구에 대한 안내에 개인 기기와 이미 실행한 경우의 조치를 넣었고, 대화에서만 수법이 보일 때도 표시합니다.
 

@@ -91,7 +91,7 @@ test("English server: report form and analyst console, language switch, no injec
     // File a report whose text is hostile markup; it must show as text.
     await page.fill("#profile_url", "https://www.linkedin.com/in/ui-recruiter/");
     await page.fill("#messages", "Hi, let us move to Telegram\nPlease git clone https://github.com/x/y and npm install then run");
-    await page.fill("#summary", "<img src=x onerror=window.__xss=1> asked me to run a repo");
+    await page.fill("#summary", "<img src=x onerror=window.__xss=1> asked me to run a repo named cv\u202Egpj.exe");
     await page.click("#submit");
     await page.waitForSelector("#done:not([hidden])", { timeout: 15000 });
     assert.equal(await page.evaluate(() => window.__xss), undefined);
@@ -107,6 +107,7 @@ test("English server: report form and analyst console, language switch, no injec
     await a.page.waitForFunction(() => document.querySelector("#detail").textContent.includes("ui-recruiter"));
     assert.equal(await a.page.evaluate(() => window.__xss), undefined);
     const detail = await a.page.textContent("#detail");
+    assert.ok(detail.includes("cv[U+202E]gpj.exe"), "a right-to-left override is shown, not obeyed");
     assert.ok(!HANGUL.test(detail.replace(/한국어/g, "")), "English console shows no Korean text");
     await a.page.click("#lang");
     assert.match(await a.page.textContent("#detail"), HANGUL, "after the switch the detail is Korean");

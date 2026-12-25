@@ -9,7 +9,7 @@ use serde_json::json;
 use super::lookalike::display_host;
 use super::normalize::{contains_any, fold};
 use super::{host_of, ContextMessage, Hit, Rule, RuleConfig, RuleContext};
-use crate::domain::RequestType;
+use crate::domain::{next_url, RequestType};
 
 pub const STAGE_NAMES: [&str; 3] = ["RAPPORT", "CHANNEL_MOVE", "PAYLOAD_REQUEST"];
 
@@ -449,6 +449,13 @@ fn links(text: &str) -> impl Iterator<Item = (&str, Option<String>)> {
         if is_shortener(tok) || hides_destination(tok) {
             return Some((tok, None));
         }
+        // `링크:https://…`, `받으세요(https://…)`: the link starts inside the token. With a dot or a
+        // slash in front it is a link's own parameter (`evil.example/?u=https://…`) instead.
+        if let Some((url, _)) = next_url(tok) {
+            if !tok[..url.as_ptr() as usize - tok.as_ptr() as usize].contains(['.', '/']) {
+                return host_of(url).map(|h| (url, Some(h)));
+            }
+        }
         if tok.contains("://") || tok.starts_with("www.") {
             return host_of(tok).map(|h| (tok, Some(h)));
         }
@@ -824,3 +831,28 @@ impl Rule for DirectPayloadRequest {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod link_tests {
+    use super::*;
+
+    #[test]
+    fn links_glued_to_other_text_are_read_by_their_host() {
+        for (body, untrusted) in [
+            ("링크:https://evil.example/a", true),
+            ("받으세요(https://evil.example/a)입니다", true),
+            ("https://evil.example에서", true),
+            ("evil.example/?u=https://linkedin.com/a", true),
+            ("링크:https://linkedin.com/a", false),
+            ("받으세요(https://linkedin.com/a)입니다", false),
+            ("https://linkedin.com에서", false),
+        ] {
+            let folded = fold(body);
+            let text = Text {
+                original: body,
+                folded: &folded,
+            };
+            assert_eq!(has_untrusted_link(&text, &[]), untrusted, "{body}");
+        }
+    }
+}

@@ -278,6 +278,9 @@ impl CreateReport {
         if self.handle.chars().any(char::is_control) {
             return Err(AppError::bad_request("handle contains invalid characters"));
         }
+        if normalize_handle(&self.handle).is_empty() {
+            return Err(AppError::bad_request("handle must not be empty"));
+        }
         check_text_bounds(&self.summary, "summary", 1, 5000)?;
         if let Some(u) = self
             .profile_url
@@ -439,42 +442,149 @@ impl CreateReport {
 }
 
 /// Canonical form used for the `(platform, handle)` unique key.
+/// Characters that render as nothing (or as a blank), or reorder the text around them. They carry
+/// no meaning in a handle, a link or a keyword, and serve to make two different strings look alike.
+pub fn is_invisible(c: char) -> bool {
+    matches!(c,
+        '\u{00AD}'                    // soft hyphen
+        | '\u{034F}'                  // combining grapheme joiner
+        | '\u{061C}'                  // Arabic letter mark
+        | '\u{115F}' | '\u{1160}'     // Hangul fillers
+        | '\u{17B4}' | '\u{17B5}'     // Khmer inherent vowels
+        | '\u{180B}'..='\u{180F}'     // Mongolian selectors, vowel separator
+        | '\u{200B}'..='\u{200F}'     // zero-width space/joiners, LRM/RLM
+        | '\u{202A}'..='\u{202E}'     // bidi embedding/override
+        | '\u{2060}'..='\u{206F}'     // word joiner, invisible operators, bidi isolates
+        | '\u{2800}'                  // blank Braille pattern
+        | '\u{3164}' | '\u{FFA0}'     // Hangul fillers
+        | '\u{FE00}'..='\u{FE0F}'     // variation selectors
+        | '\u{FEFF}'                  // BOM / zero-width no-break space
+        | '\u{E0000}'..='\u{E0FFF}') // tag characters, more variation selectors
+}
+
+/// Canonical handle: what the account key and the indicator list compare. Invisible characters are
+/// dropped, so a copy of a listed handle with one inside is still the listed handle.
 pub fn normalize_handle(handle: &str) -> String {
-    handle
+    let visible: String = handle.chars().filter(|c| !is_invisible(*c)).collect();
+    visible
         .trim()
         .trim_start_matches('@')
         .trim_end_matches('/')
         .to_lowercase()
 }
 
-pub fn extract_urls(text: &str) -> Vec<String> {
-    let is_wrapper = |c: char| matches!(c, '(' | '[' | '<' | '"' | '\'');
-    let is_trailing = |c: char| {
-        matches!(
-            c,
-            '.' | ',' | ';' | ':' | '!' | '?' | ')' | ']' | '>' | '"' | '\''
-        )
-    };
-    text.split_whitespace()
-        .filter_map(|t| {
-            let trimmed = t
-                .trim_start_matches(is_wrapper)
-                .trim_end_matches(is_trailing);
-            if trimmed
-                .get(..7)
-                .is_some_and(|p| p.eq_ignore_ascii_case("http://"))
-            {
-                Some(format!("http://{}", &trimmed[7..]))
-            } else if trimmed
-                .get(..8)
-                .is_some_and(|p| p.eq_ignore_ascii_case("https://"))
-            {
-                Some(format!("https://{}", &trimmed[8..]))
-            } else {
-                None
+/// Length of the `http://` / `https://` that `s` starts with, in any letter case.
+fn scheme_len(s: &[u8]) -> Option<usize> {
+    [&b"https://"[..], b"http://"]
+        .into_iter()
+        .find(|p| s.get(..p.len()).is_some_and(|h| h.eq_ignore_ascii_case(p)))
+        .map(<[u8]>::len)
+}
+
+/// Hangul, kana and CJK ideographs: scripts that are written right after a link without a space.
+fn is_cjk(c: char) -> bool {
+    matches!(c,
+        '\u{1100}'..='\u{11FF}'
+        | '\u{3040}'..='\u{30FF}'
+        | '\u{3130}'..='\u{318F}'
+        | '\u{3400}'..='\u{9FFF}'
+        | '\u{AC00}'..='\u{D7A3}')
+}
+
+/// The first http(s) link in `text`, wherever it starts: people write `링크:https://…`,
+/// `받으세요(https://…)입니다` and `[문서](https://…)`, so a link need not follow a space.
+/// Returns the link and the rest of the text. A link ends at white space, a quote, an angle or CJK
+/// bracket, a closing bracket it did not open, or a comma/semicolon that another link follows.
+/// Particles stuck to the host (`https://example.org에서`) are not part of it: no top-level domain
+/// mixes ASCII and CJK letters.
+pub(crate) fn next_url(text: &str) -> Option<(&str, &str)> {
+    let bytes = text.as_bytes();
+    let mut from = 0;
+    loop {
+        let (start, scheme) =
+            (from..bytes.len()).find_map(|i| scheme_len(&bytes[i..]).map(|n| (i, n)))?;
+        let body = start + scheme;
+        let (mut round, mut square) = (0u32, 0u32);
+        let mut in_host = true;
+        // Whether the current host label (or port) began with an ASCII letter or digit.
+        let mut ascii_label = None;
+        let mut end = text.len();
+        for (i, c) in text[body..].char_indices() {
+            let at = body + i;
+            let stop = match c {
+                '(' => {
+                    round += 1;
+                    false
+                }
+                '[' => {
+                    square += 1;
+                    false
+                }
+                ')' if round > 0 => {
+                    round -= 1;
+                    false
+                }
+                ']' if square > 0 => {
+                    square -= 1;
+                    false
+                }
+                ')' | ']' | '<' | '>' | '"' | '`' => true,
+                ',' | ';' => scheme_len(&bytes[at + 1..]).is_some(),
+                '\u{3001}' | '\u{3002}' | '\u{3008}'..='\u{3011}' | '\u{3014}'..='\u{301B}' => true,
+                '\u{201C}' | '\u{201D}' | '\u{2018}' | '\u{2019}' => true,
+                '\u{FF08}' | '\u{FF09}' | '\u{FF0C}' | '\u{FF1B}' => true,
+                c => c.is_whitespace() || c.is_control(),
+            };
+            if stop {
+                end = at;
+                break;
             }
-        })
-        .collect()
+            if in_host {
+                match c {
+                    '/' | '?' | '#' | '\\' => in_host = false,
+                    '.' | '@' => ascii_label = None,
+                    c if ascii_label == Some(true) && is_cjk(c) => {
+                        // Only the last label may be cut: `shop가.example` is one host.
+                        let label_ends = text[at..]
+                            .find(|c: char| !(is_cjk(c) || c.is_ascii_alphanumeric() || c == '-'))
+                            .map(|n| &text[at + n..]);
+                        let more_labels = label_ends.is_some_and(|r| {
+                            r.strip_prefix('.')
+                                .and_then(|r| r.chars().next())
+                                .is_some_and(char::is_alphanumeric)
+                        });
+                        if !more_labels {
+                            end = at;
+                            break;
+                        }
+                        ascii_label = Some(false);
+                    }
+                    c => {
+                        ascii_label.get_or_insert(c.is_ascii_alphanumeric());
+                    }
+                }
+            }
+        }
+        let url = text[start..end]
+            .trim_end_matches(['.', ',', ';', ':', '!', '?', '\'', '*', '_', '~', '|']);
+        if url.len() > scheme {
+            return Some((url, &text[end..]));
+        }
+        from = body;
+    }
+}
+
+/// Every http(s) link in free text, with the scheme in lower case (see [`next_url`]).
+pub fn extract_urls(text: &str) -> Vec<String> {
+    let visible: String = text.chars().filter(|c| !is_invisible(*c)).collect();
+    let mut rest = visible.as_str();
+    let mut urls = Vec::new();
+    while let Some((url, after)) = next_url(rest) {
+        let n = scheme_len(url.as_bytes()).unwrap_or(0);
+        urls.push(url[..n].to_ascii_lowercase() + &url[n..]);
+        rest = after;
+    }
+    urls
 }
 
 #[cfg(test)]
@@ -581,6 +691,78 @@ mod tests {
     fn urls_are_extracted_from_free_text() {
         let urls = extract_urls("clone https://example.org/a/b.git, then see (HTTP://x.test/y).");
         assert_eq!(urls, vec!["https://example.org/a/b.git", "http://x.test/y"]);
+    }
+
+    #[test]
+    fn invisible_characters_do_not_make_a_new_handle() {
+        for h in [
+            "evil\u{200b}-hr",
+            "@evil-hr\u{202e}",
+            "\u{feff}evil-hr\u{3164}",
+            "\u{200b}@evil-hr",
+            "evil\u{e0068}-hr",
+        ] {
+            assert_eq!(normalize_handle(h), "evil-hr", "{h:?}");
+        }
+        assert_eq!(normalize_handle("홍길동"), "홍길동");
+        assert!(
+            report("LINKEDIN", "\u{200b}\u{3164}", serde_json::json!({}))
+                .validate()
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn urls_are_found_without_a_space_around_them() {
+        let one = |s: &str| {
+            let u = extract_urls(s);
+            assert_eq!(u.len(), 1, "{s:?} -> {u:?}");
+            u[0].clone()
+        };
+        for s in [
+            "링크:https://evil.test/a",
+            "여기서 받으세요(https://evil.test/a)입니다",
+            "[문서](https://evil.test/a)",
+            "<a href=\"https://evil.test/a\">x</a>",
+            "「https://evil.test/a」에서",
+            "Link=HTTPS://evil.test/a",
+            "**https://evil.test/a**",
+            "https:\u{ad}//ev\u{200b}il.test/a",
+            "\u{2060}https://evil.test/a\u{202c}",
+        ] {
+            assert_eq!(one(s), "https://evil.test/a", "{s:?}");
+        }
+        // A particle after the host or the port is not part of the host.
+        assert_eq!(one("https://evil.test에서 받으세요"), "https://evil.test");
+        assert_eq!(one("https://evil.test:8443으로"), "https://evil.test:8443");
+        // Hosts, paths and brackets that do belong to the link stay.
+        for s in [
+            "https://한글.한국/",
+            "https://shop가.example/x",
+            "https://en.wikipedia.org/wiki/A_(b)",
+            "https://blog.example/글/제목",
+            "http://[::1]:8080/x",
+            "https://a.example/?u=https://b.example/",
+        ] {
+            assert_eq!(one(s), s);
+        }
+        assert_eq!(
+            extract_urls("https://a.test/x,https://b.test/y;http://c.test"),
+            ["https://a.test/x", "https://b.test/y", "http://c.test"]
+        );
+        assert!(extract_urls("https:// http://. see http and https").is_empty());
+        // Linear in the length of the text, whatever it is made of.
+        let start = std::time::Instant::now();
+        for s in [
+            "https://",
+            "https://a가",
+            "https://a,",
+            "http",
+            "https://([",
+        ] {
+            extract_urls(&s.repeat(100_000));
+        }
+        assert!(start.elapsed().as_secs() < 5, "{:?}", start.elapsed());
     }
 
     #[test]

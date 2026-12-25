@@ -50,6 +50,16 @@ test("the offline check needs something to score and files nothing about the con
   I.setLang("ko");
 });
 
+test("a link is found when it is glued to Korean text or hides invisible characters", async () => {
+  const e = await engine;
+  const iocs = L.parseIocs("bad-recruit.example");
+  for (const messages of ["링크:https://bad-recruit.example/a", "여기서 받으세요(https://bad-recruit.example/a)입니다",
+    "https://bad-recruit.example에서 받으세요", "\u200bhttps://bad-\u200brecruit.example/a"]) {
+    const a = e.evaluate(L.buildCheck({ messages }), "ko", NOW, { iocs });
+    assert.ok(a.signals.some((s) => s.rule === "IOC_DOMAIN_MATCH"), messages + JSON.stringify(a));
+  }
+});
+
 test("the person's own indicator list makes the IOC rules work on the device", async () => {
   const e = await engine;
   const body = L.buildCheck({ messages: "Interview here: https://jobs.bad-recruit.example/apply", requestTypes: ["JOB_OFFER"] });
