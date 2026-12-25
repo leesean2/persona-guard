@@ -65,14 +65,14 @@
 - 폐쇄망 대응: RDAP는 내부 중계, 알림은 내부 웹훅, `scripts/onprem-test.sh`로 Mattermost 포함 전체 흐름 시뮬레이션
 
 ## 설계 원칙
-1. **사람이 시작할 때만.** 스스로 조회하지 않으며, 수집(크롤링)이나 임의·대량 조회 API가 없습니다. 모든 것은 구성원의 신고에서 시작합니다. 예정된 사전 확인은 구성원이 직접 요청한 프로필 한 건만 보고, 아무것도 저장하지 않으며, 차단하지 않습니다. 출시 전까지는 신고만 처리합니다.
+1. **사람이 시작할 때만.** 스스로 조회하지 않으며, 수집(크롤링)이나 임의·대량 조회 API가 없습니다. 모든 것은 구성원의 신고나 빠른 확인에서 시작합니다. 빠른 확인은 사용자가 한 상대에 대해 직접 입력한 내용만 보고, 아무것도 저장하지 않으며, 차단하지 않습니다.
 2. **마법이 아닌 설명.** 모든 신호는 고정 코드·가중치·읽을 수 있는 근거를 가지며, 점수는 결론이 아니라 무엇부터 확인할지를 알려 줍니다.
 3. **사람이 결정.** 최종 판정은 점수가 아니라 분석가 쿼럼이 합니다.
 4. **최소 수집, 최소 통신.** 짧은 보관기간, 수동 수집 없음, 확장은 사용자가 켜고 버튼을 누를 때만 화면을 읽고, 외부 통신은 아래 표에 있는 것뿐이며 필요 없으면 꺼집니다.
 5. **기본값이 안전.** 공격자가 쓴 텍스트는 엄격한 CSP 아래 `textContent`로만 그리고, SSRF 방어 조회, `none` 토큰 거부, 비밀 값 커밋 금지.
 
 ## 빠른 시작
-요구 사항: Docker (또는 Rust 1.80+ 와 PostgreSQL 14+).
+요구 사항: Docker (또는 Rust 1.94+ 와 PostgreSQL 14+).
 ```bash
 export POSTGRES_PASSWORD=$(openssl rand -hex 16)
 export JWT_SECRET=$(openssl rand -hex 32)       # 개발용. 운영은 OIDC SSO 사용
@@ -332,6 +332,6 @@ cargo test                 # 단위 테스트 + HTTP 스모크 + 말뭉치·무�
 DATABASE_URL=postgres://user:pass@localhost:5432/postgres cargo test --features db-tests
 PG_TEST_SEED=12345 cargo test   # 무작위 테스트를 같은 입력으로 재현 (실패 메시지에 시드가 출력됨)
                            # PostgreSQL 통합 테스트 (db_integration · alert_delivery · oidc_flow)
-bash scripts/build-engine-wasm.sh && node --test extension/test/lib.test.js extension/test/sso.test.js extension/test/engine.test.js extension/test/rdap.test.js extension/test/html-ids.test.js   # 브라우저 확장 단위 테스트 (Node 20+, 의존성 없음)
+bash scripts/build-engine-wasm.sh && node --test extension/test/*.test.js   # 브라우저 확장 단위 테스트 (Node 20+, 의존성 없음)
 ```
 CI(`.github/workflows/ci.yml`)는 포맷·clippy·`cargo test --features db-tests`·확장 테스트·Docker 빌드를 실행하고, 의존성 감사(`cargo audit`)는 별도 워크플로(`audit.yml`)가 맡습니다.

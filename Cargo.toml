@@ -2,6 +2,7 @@
 name = "persona-guard"
 version = "0.3.1"
 edition = "2021"
+rust-version = "1.94" # sqlx 0.9
 license = "Apache-2.0"
 description = "Defensive tool: scores externally reported contact accounts for fake-persona / social-engineering risk"
 
@@ -21,12 +22,15 @@ db-tests = []
 anyhow = "1"
 axum = "0.8"
 chrono = { version = "0.4", features = ["serde"] }
+# join_all for concurrent registry lookups. Already built through axum, reqwest and sqlx.
+futures-util = { version = "0.3", default-features = false, features = ["alloc"] }
 # HMAC-SHA256 for the HS256-only jsonwebtoken backend (src/jwt_crypto.rs). Both are already in the
 # build through sqlx-postgres (SCRAM auth); keep these versions in step with it so no second copy
 # is compiled (sqlx 0.9 uses hmac 0.13 / sha2 0.11).
-# join_all for concurrent registry lookups. Already built through axum, reqwest and sqlx.
-futures-util = { version = "0.3", default-features = false, features = ["alloc"] }
 hmac = "0.13"
+# The accept loop with a header deadline (src/serve.rs). Already built through axum.
+hyper = { version = "1", features = ["http1", "server"] }
+hyper-util = { version = "0.1", features = ["http1", "server", "server-graceful", "service", "tokio"] }
 idna = "1"
 # No crypto backend feature on purpose: `rust_crypto` would build `rsa` (RUSTSEC-2023-0071, no
 # fixed release; `cargo audit` would fail) and `aws_lc_rs` a C library, for algorithms we never

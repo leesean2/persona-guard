@@ -5,7 +5,7 @@
 ## How it was checked / 확인한 방법
 
 - [ ] `./scripts/dev.sh check` (fmt, clippy, tests, PostgreSQL integration) or the equivalent cargo commands
-- [ ] `node --test extension/test/lib.test.js extension/test/sso.test.js` (if the extension changed)
+- [ ] `node --test extension/test/*.test.js` (if the extension changed)
 - [ ] Tests added for new rules or behavior / 새 규칙·동작에 테스트 추가
 
 ## Checklist / 확인 사항
