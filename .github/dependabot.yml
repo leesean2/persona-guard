@@ -1,20 +1,28 @@
 # Weekly update PRs. Minor and patch bumps are grouped so a week produces one PR per ecosystem
 # instead of one per crate; major bumps stay separate because they need a look.
+#
+# Cooldown: a hijacked release is usually found and pulled within hours or days, so new versions
+# wait a week. Security updates are not delayed by it.
 version: 2
 updates:
   - package-ecosystem: cargo
-    directory: /
+    directories: ["/", "/engine-wasm"]
     schedule:
       interval: weekly
+    cooldown:
+      default-days: 7
     open-pull-requests-limit: 5
     groups:
       rust-minor-and-patch:
         update-types: [minor, patch]
 
+  # Actions are pinned to a commit (a tag can be moved to other code); this keeps the pins current.
   - package-ecosystem: github-actions
     directory: /
     schedule:
       interval: weekly
+    cooldown:
+      default-days: 7
     groups:
       actions:
         patterns: ["*"]
@@ -23,3 +31,23 @@ updates:
     directory: /
     schedule:
       interval: weekly
+    cooldown:
+      default-days: 7
+
+  # A new PostgreSQL major needs a dump and restore, so only minor releases are proposed.
+  - package-ecosystem: docker-compose
+    directory: /
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    ignore:
+      - dependency-name: postgres
+        update-types: ["version-update:semver-major"]
+
+  - package-ecosystem: npm
+    directory: /tests/ui
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7

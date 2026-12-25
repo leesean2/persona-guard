@@ -8,6 +8,13 @@ All notable changes. Versions follow [Semantic Versioning](https://semver.org/);
 ### Security / 보안
 - The server now closes a connection that has not sent a complete request header within 75 seconds, which includes idle keep-alive connections. Before, a client could stay connected without sending anything for as long as it liked. Requests that take long to answer are not affected. 요청 헤더를 75초 안에 다 보내지 않는 연결(유휴 연결 포함)을 서버가 끊습니다.
 
+- **PostgreSQL 16.16:** `docker-compose.yml` now names the exact version. Hosts that installed earlier may still run an old `postgres:16-alpine` with known flaws (CVE-2026-116331 and others, fixed on 2026-11-12), because the upgrade steps only refreshed the app image. Take the new compose file and run `docker compose pull && docker compose up -d --no-build`. PostgreSQL을 16.16으로 고정했습니다. 기존 설치는 옛 이미지를 계속 쓰고 있을 수 있으니 새 compose 파일을 받아 함께 올리세요.
+- The app container runs with a read-only file system, without Linux capabilities and without privilege escalation. 앱 컨테이너를 읽기 전용, 권한 없음으로 실행합니다.
+- Build and release: GitHub Actions are pinned to commits, builds use the lock file strictly, the extension engine's dependencies are audited too, and dependency updates wait seven days after a release (security updates do not). `pin-project-lite` moves to 0.2.19 because earlier releases were withdrawn. 빌드·배포에 쓰는 GitHub Actions를 커밋으로 고정하고, 확장 엔진의 의존성도 점검합니다.
+
+### Changed / 변경
+- Advice for "run this" requests now covers personal devices that are signed in to work accounts, says what to do if it was already run (isolate the device, revoke sessions, Git tokens, SSH and cloud keys), and also appears when only the conversation shows the lure. 실행 요구에 대한 안내에 개인 기기와 이미 실행한 경우의 조치를 넣었고, 대화에서만 수법이 보일 때도 표시합니다.
+
 ### Fixed / 수정
 - Analyst console: the case counts no longer wrap below the English filter labels, and the start screen has a proper heading. 분석가 화면의 영어 필터에서 건수가 아래 줄로 밀리던 문제를 고쳤습니다.
 - Secondary text on the web screens and in the extension has enough contrast (WCAG AA) in light and dark mode. 보조 글자의 명암비를 높였습니다.
