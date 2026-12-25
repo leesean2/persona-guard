@@ -33,7 +33,7 @@ use sqlx::{PgExecutor, PgPool, Row};
 use uuid::Uuid;
 
 use crate::{
-    domain::{CaseVerdict, RiskLevel},
+    domain::{is_invisible, CaseVerdict, RiskLevel},
     queue::backoff_secs,
     quorum::{Basis, Tally},
     scoring::Signal,
@@ -296,7 +296,9 @@ fn chat_escape(s: &str) -> String {
         .chars()
         .map(|c| match c {
             '`' => '\'',
-            c if c.is_control() => ' ',
+            c if c.is_control() || matches!(c, '\u{2028}' | '\u{2029}') => ' ',
+            // A right-to-left override makes `gpj.exe` out of `exe.jpg`; show that it is there.
+            c if is_invisible(c) => '\u{FFFD}',
             c => c,
         })
         .collect();

@@ -49,7 +49,9 @@ pub fn normalize_ioc(kind: &str, value: &str) -> Result<String, AppError> {
             }
             Ok(host)
         }
-        "HANDLE" => Ok(normalize_handle(v)),
+        "HANDLE" => Some(normalize_handle(v))
+            .filter(|h| !h.is_empty())
+            .ok_or_else(|| AppError::bad_request("invalid handle")),
         "EMAIL" => {
             if !v.contains('@') {
                 return Err(AppError::bad_request("invalid email"));

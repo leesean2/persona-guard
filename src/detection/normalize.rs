@@ -8,15 +8,33 @@
 //! This is deliberately small and dependency-free. It is a speed bump, not a guarantee: a
 //! determined attacker can still phrase a lure the lists do not know.
 
-/// Characters that render as nothing (or reorder text) and are only useful for hiding keywords.
-fn is_invisible(c: char) -> bool {
-    matches!(c,
-        '\u{00AD}'                    // soft hyphen
-        | '\u{200B}'..='\u{200F}'     // zero-width space/joiners, LRM/RLM
-        | '\u{202A}'..='\u{202E}'     // bidi embedding/override
-        | '\u{2060}'..='\u{2064}'     // word joiner, invisible operators
-        | '\u{2066}'..='\u{2069}'     // bidi isolates
-        | '\u{FEFF}') // BOM / zero-width no-break space
+use crate::domain::is_invisible;
+
+/// Joins decomposed Hangul (`ㅌ`+`ㅔ`, as macOS writes it) into syllables, the form the keyword
+/// lists use, and drops combining accents placed on other letters (`te\u{301}legram`).
+fn compose(chars: impl Iterator<Item = char>) -> String {
+    let mut out = String::new();
+    for c in chars {
+        let n = c as u32;
+        let last = out.chars().next_back().map_or(0, |p: char| p as u32);
+        let joined = match n {
+            0x0300..=0x036F => continue,
+            0x1161..=0x1175 if (0x1100..=0x1112).contains(&last) => {
+                char::from_u32(0xAC00 + ((last - 0x1100) * 21 + (n - 0x1161)) * 28)
+            }
+            0x11A8..=0x11C2
+                if (0xAC00..=0xD7A3).contains(&last) && (last - 0xAC00).is_multiple_of(28) =>
+            {
+                char::from_u32(last + n - 0x11A7)
+            }
+            _ => None,
+        };
+        if joined.is_some() {
+            out.pop();
+        }
+        out.push(joined.unwrap_or(c));
+    }
+    out
 }
 
 /// Common Cyrillic and Greek letters that look like Latin ones (input is already lowercased).
@@ -93,9 +111,8 @@ fn join_spaced_letters(s: &str) -> String {
 
 /// Lowercases and removes the common keyword-hiding tricks. Hangul and other scripts pass through.
 pub fn fold(input: &str) -> String {
-    let mapped: String = input
+    let mapped: String = compose(input.chars().filter(|c| !is_invisible(*c)))
         .chars()
-        .filter(|c| !is_invisible(*c))
         .flat_map(|c| {
             let c = match c {
                 '\u{FF01}'..='\u{FF5E}' => char::from_u32(c as u32 - 0xFEE0).unwrap_or(c), // full-width ASCII
@@ -157,6 +174,27 @@ mod tests {
         assert_eq!(fold("t.e.l.e.g.r.a.m"), "telegram");
         assert_eq!(fold("g i t  c l o n e"), "git clone");
         assert_eq!(fold("텔 레 그 램"), "텔레그램");
+        for c in [
+            '\u{34f}',
+            '\u{61c}',
+            '\u{180e}',
+            '\u{2067}',
+            '\u{2800}',
+            '\u{3164}',
+            '\u{ffa0}',
+            '\u{fe0f}',
+            '\u{e0067}',
+            '\u{e0101}',
+        ] {
+            assert_eq!(fold(&format!("텔레{c}그램")), "텔레그램", "{c:?}");
+        }
+        assert_eq!(fold("te\u{301}legram"), "telegram");
+        assert_eq!(
+            fold(
+                "\u{1110}\u{1166}\u{11af}\u{1105}\u{1166}\u{1100}\u{1173}\u{1105}\u{1162}\u{11b7}"
+            ),
+            "텔레그램"
+        );
     }
 
     #[test]

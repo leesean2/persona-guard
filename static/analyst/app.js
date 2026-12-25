@@ -118,10 +118,16 @@
   let polling = false;
   let sessionEpoch = 0;
 
+  // Reported text can hold characters that render as nothing or reverse what follows (a
+  // right-to-left override shows "exe.jpg" for "gpj.exe"). They are written out as [U+202E].
+  // Joiners stay: emoji and some scripts need them.
+  const HIDDEN = /[\u00ad\u061c\u115f\u1160\u180e\u200b\u200e\u200f\u202a-\u202e\u2060-\u206f\u2800\u3164\ufeff\uffa0]/g;
+  const reveal = (s) => String(s).replace(HIDDEN, (c) => "[U+" + c.charCodeAt(0).toString(16).toUpperCase().padStart(4, "0") + "]");
+
   function el(tag, props, ...kids) {
     const n = document.createElement(tag);
     if (props) for (const [k, v] of Object.entries(props)) {
-      if (k === "class") n.className = v; else if (k === "text") n.textContent = v;
+      if (k === "class") n.className = v; else if (k === "text") n.textContent = v == null ? "" : reveal(v);
       else if (k.startsWith("on")) n.addEventListener(k.slice(2), v); else n.setAttribute(k, v);
     }
     for (const k of kids) if (k != null) n.append(k);
