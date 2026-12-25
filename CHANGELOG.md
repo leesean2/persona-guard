@@ -5,6 +5,11 @@ All notable changes. Versions follow [Semantic Versioning](https://semver.org/);
 
 ## Unreleased
 
+## 0.4.1 - 2026-12-25
+
+### Upgrading from 0.4.0 / 0.4.0에서 올릴 때
+- No database migrations, new settings or compose changes: move the image to `ghcr.io/leesean2/persona-guard:0.4.1` and the extension to 0.5.1. Coming from 0.3.1 or earlier, follow the 0.4.0 steps below as well. 마이그레이션, 새 설정, compose 변경이 없습니다. 이미지를 0.4.1로, 확장을 0.5.1로 올리면 됩니다. 0.3.1 이하에서 올릴 때는 아래 0.4.0 안내도 따르세요.
+
 ### Security / 보안
 - **Links written as `hxxps://evil[.]example` were not checked.** Careful reporters and threat lists write links this way so that nobody clicks them, and exactly those skipped the indicator, look-alike and registration checks. They are now read in reports, messages, the quick check and when indicators are added, on the server and in the extension (which dropped such lines from the personal list without a word). 클릭을 막으려고 `hxxps://evil[.]example`처럼 바꿔 쓴 링크가 도메인 점검에서 빠지던 문제를 고쳤습니다. 신고·메시지·빠른 확인·지표 등록에서 모두 읽습니다.
 - A later report about the same account could replace the profile address shown with earlier cases. The first one given now stays. 같은 계정에 대한 나중 신고가 이전 사건에 표시되는 프로필 주소를 바꿀 수 있던 문제를 고쳤습니다.
