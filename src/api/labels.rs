@@ -99,7 +99,7 @@ pub async fn stats(
                 "sampled_attacks": sampled_attacks,
                 // null until the sample has a decided label; small samples are only indicative
                 "sampled_attack_rate": (sampled_decided > 0)
-                    .then(|| sampled_attacks as f64 / sampled_decided as f64),
+                    .then_some(sampled_attacks as f64 / sampled_decided as f64),
             }),
         );
     }
@@ -147,7 +147,7 @@ pub async fn stats(
 
 /// `a / b`, or null when there is nothing to divide by (no data yet is not "0 %").
 fn rate(a: i64, b: i64) -> Option<f64> {
-    (b > 0).then(|| a as f64 / b as f64)
+    (b > 0).then_some(a as f64 / b as f64)
 }
 
 /// How verdict rounds went: reopening, re-review outcomes, agreement between analysts.

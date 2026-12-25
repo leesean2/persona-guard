@@ -24,6 +24,7 @@ pub mod redact;
 pub mod replay;
 pub mod retention;
 pub mod scoring;
+pub mod serve;
 pub mod testseed;
 pub mod text;
 

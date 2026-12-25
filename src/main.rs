@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use persona_guard::{api, config::Config, db, retention, AppState};
+use persona_guard::{api, config::Config, db, retention, serve, AppState};
 use sqlx::postgres::PgPoolOptions;
 use tracing_subscriber::EnvFilter;
 
@@ -120,11 +120,16 @@ async fn main() -> anyhow::Result<()> {
 
     let listener = tokio::net::TcpListener::bind(&cfg.bind_addr).await?;
     tracing::info!(addr = %cfg.bind_addr, "listening");
-    let server = axum::serve(listener, api::router(state)).with_graceful_shutdown(async move {
-        shutdown_signal().await;
-        // Workers stop claiming new jobs; the one in progress is finished.
-        let _ = stop_tx.send(true);
-    });
+    let server = serve::serve(
+        listener,
+        api::router(state),
+        serve::HEADER_TIMEOUT,
+        async move {
+            shutdown_signal().await;
+            // Workers stop claiming new jobs; the one in progress is finished.
+            let _ = stop_tx.send(true);
+        },
+    );
 
     // Requests get a deadline too: one stuck client must not hold the process up forever.
     let mut stop_seen = stop_rx.clone();
@@ -133,7 +138,7 @@ async fn main() -> anyhow::Result<()> {
         tokio::time::sleep(DRAIN_TIMEOUT).await;
     };
     tokio::select! {
-        result = server => result?,
+        _ = server => {}
         _ = deadline => tracing::warn!("requests still open after {DRAIN_TIMEOUT:?}, exiting anyway"),
     }
 

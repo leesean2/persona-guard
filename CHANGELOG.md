@@ -5,6 +5,14 @@ All notable changes. Versions follow [Semantic Versioning](https://semver.org/);
 
 ## Unreleased
 
+### Security / 보안
+- The server now closes a connection that has not sent a complete request header within 75 seconds, which includes idle keep-alive connections. Before, a client could stay connected without sending anything for as long as it liked. Requests that take long to answer are not affected. 요청 헤더를 75초 안에 다 보내지 않는 연결(유휴 연결 포함)을 서버가 끊습니다.
+
+### Fixed / 수정
+- Analyst console: the case counts no longer wrap below the English filter labels, and the start screen has a proper heading. 분석가 화면의 영어 필터에서 건수가 아래 줄로 밀리던 문제를 고쳤습니다.
+- Secondary text on the web screens and in the extension has enough contrast (WCAG AA) in light and dark mode. 보조 글자의 명암비를 높였습니다.
+- README: the minimum Rust version is 1.94, the quick start shows how to get English screens and how a case closes, and the quick check is described as shipped. README의 최소 Rust 버전, 영어 화면 설정, 빠른 확인 설명을 바로잡았습니다.
+
 ## 0.3.1 - 2026-12-22
 
 ### Upgrading from 0.3.0 / 0.3.0에서 올릴 때

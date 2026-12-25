@@ -69,7 +69,7 @@ Targeted attackers increasingly approach employees on LinkedIn and chat apps as 
 - Built for closed networks: RDAP goes through an internal relay, alerts through an internal webhook, and an on-prem simulation (`scripts/onprem-test.sh`) exercises the whole flow with Mattermost.
 
 ## Design principles
-1. **Person-initiated only.** Nothing is looked up on its own: no crawling, no bulk or arbitrary lookup API. Everything starts from a member's report. A planned pre-check will look at the one profile a member explicitly asks about, store nothing and never block; until it ships, only reports are processed.
+1. **Person-initiated only.** Nothing is looked up on its own: no crawling, no bulk or arbitrary lookup API. Everything starts from a member's report or quick check. The quick check looks only at what the person enters about one contact, stores nothing and never blocks.
 2. **Explainable, not magical.** Every signal has a stable code, a weight and a human-readable reason; the score tells analysts what to check first, not what to conclude.
 3. **Humans decide.** Final verdicts come from an analyst quorum, never from the score.
 4. **Minimal data, minimal reach.** Short retention, no passive collection, the browser extension does not read pages unless the member turns that on and presses a button, outbound connections are listed below and off unless needed.
@@ -78,11 +78,12 @@ Targeted attackers increasingly approach employees on LinkedIn and chat apps as 
 ---
 
 ## Quick start
-Requirements: Docker (or Rust 1.80+ and PostgreSQL 14+).
+Requirements: Docker (or Rust 1.94+ and PostgreSQL 14+).
 
 ```bash
 export POSTGRES_PASSWORD=$(openssl rand -hex 16)
 export JWT_SECRET=$(openssl rand -hex 32)       # development only; use OIDC SSO in production
+export APP_LANG=en                              # screens and alerts in English (default: Korean)
 docker compose up --build                        # app on http://127.0.0.1:8080
 curl http://127.0.0.1:8080/ready                 # -> ready
 ```
@@ -100,6 +101,7 @@ PY
 mint MEMBER    # paste into http://127.0.0.1:8080/report   (file a report)
 mint ANALYST   # paste into http://127.0.0.1:8080/analyst  (review, vote)
 ```
+Each `mint` creates a new user. A case closes when two analysts vote the same way, so mint two `ANALYST` tokens to see one through.
 Without Docker: `export DATABASE_URL=postgres://… JWT_SECRET=…` then `cargo run --release` (migrations and the 25 default rules are applied at start-up).
 
 ## Configuration
@@ -185,7 +187,7 @@ tests/            smoke, corpus, PostgreSQL integration   docs/             anal
 ./scripts/dev.sh check        # fmt + clippy + tests + PostgreSQL integration, in Docker (same as CI)
 cargo test                    # unit, HTTP smoke, corpus tests (no database or network)
 DATABASE_URL=postgres://user:pass@localhost:5432/postgres cargo test --features db-tests
-bash scripts/build-engine-wasm.sh && node --test extension/test/lib.test.js extension/test/sso.test.js extension/test/engine.test.js extension/test/rdap.test.js extension/test/html-ids.test.js   # extension (Node 20+)
+bash scripts/build-engine-wasm.sh && node --test extension/test/*.test.js   # extension (Node 20+)
 ./scripts/onprem-test.sh      # closed-network simulation with Mattermost, RDAP and alert relays
 ```
 

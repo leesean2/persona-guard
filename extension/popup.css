@@ -1,11 +1,11 @@
 :root {
-  --bg: #fafafa; --card: #ffffff; --raised: #f4f4f5; --fg: #171717; --fg2: #525252; --mut: #737373;
+  --bg: #fafafa; --card: #ffffff; --raised: #f4f4f5; --fg: #171717; --fg2: #525252; --mut: #6b6b6b;
   --line: color-mix(in srgb, #171717 12%, transparent); --acc: #2f5bd8; --btn: #171717; --on-btn: #fff;
   --ok: #16a34a; --err: #dc2626;
   --mono: ui-monospace, "SF Mono", Consolas, monospace;
 }
 @media (prefers-color-scheme: dark) {
-  :root { --bg: #141415; --card: #19191b; --raised: #232325; --fg: #ededed; --fg2: #a1a1a6; --mut: #85858b;
+  :root { --bg: #141415; --card: #19191b; --raised: #232325; --fg: #ededed; --fg2: #a1a1a6; --mut: #919197;
     --line: color-mix(in srgb, #ededed 12%, transparent); --acc: #7c9cff; --btn: #ededed; --on-btn: #141415;
     --ok: #4cc38a; --err: #e5484d; }
 }
