@@ -13,7 +13,7 @@ use crate::{
     auth::Auth,
     db,
     detection::{host_of, is_ip_host},
-    domain::{check_text_bounds, check_time, normalize_handle, Role},
+    domain::{check_text_bounds, check_time, normalize_handle, refang, Role},
     error::{ApiJson, AppError},
     AppState,
 };
@@ -42,7 +42,8 @@ pub fn normalize_ioc(kind: &str, value: &str) -> Result<String, AppError> {
     let v = value.trim();
     match kind {
         "DOMAIN" => {
-            let host = host_of(v.trim_start_matches("*."))
+            // Threat lists write `evil[.]example`.
+            let host = host_of(refang(v).trim_start_matches("*."))
                 .ok_or_else(|| AppError::bad_request("invalid domain"))?;
             if host.len() > 253 || is_ip_host(&host) || !host.contains('.') {
                 return Err(AppError::bad_request("invalid domain"));
@@ -245,6 +246,10 @@ mod tests {
             "evil.example.com"
         );
         assert_eq!(normalize_ioc("DOMAIN", "*.evil.test").unwrap(), "evil.test");
+        assert_eq!(
+            normalize_ioc("DOMAIN", "hxxps://evil[.]example[.]com/x").unwrap(),
+            "evil.example.com"
+        );
         assert!(normalize_ioc("DOMAIN", "localhost").is_err());
         assert!(normalize_ioc("DOMAIN", "127.0.0.1").is_err());
         assert!(normalize_ioc("DOMAIN", "[::1]").is_err());

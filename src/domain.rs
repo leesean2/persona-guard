@@ -404,7 +404,7 @@ impl CreateReport {
         self.urls = self
             .urls
             .iter()
-            .map(|u| u.trim().to_string())
+            .map(|u| refang(u.trim()))
             .filter(|u| !u.is_empty())
             .collect();
         if self.snapshot.sender_email_domain.is_none() && self.platform == Platform::Email {
@@ -441,7 +441,6 @@ impl CreateReport {
     }
 }
 
-/// Canonical form used for the `(platform, handle)` unique key.
 /// Characters that render as nothing (or as a blank), or reorder the text around them. They carry
 /// no meaning in a handle, a link or a keyword, and serve to make two different strings look alike.
 pub fn is_invisible(c: char) -> bool {
@@ -462,7 +461,7 @@ pub fn is_invisible(c: char) -> bool {
         | '\u{E0000}'..='\u{E0FFF}') // tag characters, more variation selectors
 }
 
-/// Canonical handle: what the account key and the indicator list compare. Invisible characters are
+/// Canonical handle: what the `(platform, handle)` key and the indicator list compare. Invisible characters are
 /// dropped, so a copy of a listed handle with one inside is still the listed handle.
 pub fn normalize_handle(handle: &str) -> String {
     let visible: String = handle.chars().filter(|c| !is_invisible(*c)).collect();
@@ -471,6 +470,38 @@ pub fn normalize_handle(handle: &str) -> String {
         .trim_start_matches('@')
         .trim_end_matches('/')
         .to_lowercase()
+}
+
+/// Undoes "defanging": careful reporters and threat lists write `hxxps://evil[.]example` so that
+/// nobody clicks it. Without this, exactly those links would skip every domain check.
+pub(crate) fn refang(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    'next: while let Some(c) = rest.chars().next() {
+        for (mark, plain) in [
+            ("hxxps", "https"),
+            ("hxxp", "http"),
+            ("[://]", "://"),
+            ("[:]", ":"),
+            ("[.]", "."),
+            ("(.)", "."),
+            ("{.}", "."),
+            ("[dot]", "."),
+            ("(dot)", "."),
+        ] {
+            let found = rest
+                .get(..mark.len())
+                .is_some_and(|h| h.eq_ignore_ascii_case(mark));
+            if found {
+                out.push_str(plain);
+                rest = &rest[mark.len()..];
+                continue 'next;
+            }
+        }
+        out.push(c);
+        rest = &rest[c.len_utf8()..];
+    }
+    out
 }
 
 /// Length of the `http://` / `https://` that `s` starts with, in any letter case.
@@ -574,9 +605,11 @@ pub(crate) fn next_url(text: &str) -> Option<(&str, &str)> {
     }
 }
 
-/// Every http(s) link in free text, with the scheme in lower case (see [`next_url`]).
+/// Every http(s) link in free text, with the scheme in lower case (see [`next_url`]). Defanged
+/// links count too (see [`refang`]).
 pub fn extract_urls(text: &str) -> Vec<String> {
     let visible: String = text.chars().filter(|c| !is_invisible(*c)).collect();
+    let visible = refang(&visible);
     let mut rest = visible.as_str();
     let mut urls = Vec::new();
     while let Some((url, after)) = next_url(rest) {
@@ -763,6 +796,22 @@ mod tests {
             extract_urls(&s.repeat(100_000));
         }
         assert!(start.elapsed().as_secs() < 5, "{:?}", start.elapsed());
+    }
+
+    #[test]
+    fn defanged_links_are_read() {
+        for s in [
+            "hxxps://evil[.]test/a",
+            "HXXPS[://]evil(.)test/a 조심하세요",
+            "https[:]//evil[dot]test/a",
+        ] {
+            assert_eq!(extract_urls(s), ["https://evil.test/a"], "{s:?}");
+        }
+        assert_eq!(refang("가[나] (주) 3.5 [1] hxx"), "가[나] (주) 3.5 [1] hxx");
+        let mut r = report("LINKEDIN", "someone", serde_json::json!({}));
+        r.urls = vec![" hxxp://evil[.]test ".into()];
+        r.normalize().unwrap();
+        assert_eq!(r.urls, ["http://evil.test"]);
     }
 
     #[test]

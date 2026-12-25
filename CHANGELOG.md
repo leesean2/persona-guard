@@ -5,6 +5,12 @@ All notable changes. Versions follow [Semantic Versioning](https://semver.org/);
 
 ## Unreleased
 
+### Security / 보안
+- **Links written as `hxxps://evil[.]example` were not checked.** Careful reporters and threat lists write links this way so that nobody clicks them, and exactly those skipped the indicator, look-alike and registration checks. They are now read in reports, messages, the quick check and when indicators are added, on the server and in the extension (which dropped such lines from the personal list without a word). 클릭을 막으려고 `hxxps://evil[.]example`처럼 바꿔 쓴 링크가 도메인 점검에서 빠지던 문제를 고쳤습니다. 신고·메시지·빠른 확인·지표 등록에서 모두 읽습니다.
+- A later report about the same account could replace the profile address shown with earlier cases. The first one given now stays. 같은 계정에 대한 나중 신고가 이전 사건에 표시되는 프로필 주소를 바꿀 수 있던 문제를 고쳤습니다.
+- Quick check: pressing "check" in the first seconds after the browser started could reload the panel and lose the pasted text. 브라우저를 켠 직후 빠른 확인을 누르면 붙여 넣은 글이 사라질 수 있던 문제를 고쳤습니다.
+- The weekly image scan also checks the Rust crates of the released version. 주간 이미지 점검이 배포 버전의 Rust 의존성도 확인합니다.
+
 ## 0.4.0 - 2026-12-25
 
 ### Upgrading from 0.3.1 / 0.3.1에서 올릴 때

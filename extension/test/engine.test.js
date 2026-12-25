@@ -52,7 +52,7 @@ test("the offline check needs something to score and files nothing about the con
 
 test("a link is found when it is glued to Korean text or hides invisible characters", async () => {
   const e = await engine;
-  const iocs = L.parseIocs("bad-recruit.example");
+  const iocs = L.parseIocs("hxxps://bad-recruit[.]example");
   for (const messages of ["링크:https://bad-recruit.example/a", "여기서 받으세요(https://bad-recruit.example/a)입니다",
     "https://bad-recruit.example에서 받으세요", "\u200bhttps://bad-\u200brecruit.example/a"]) {
     const a = e.evaluate(L.buildCheck({ messages }), "ko", NOW, { iocs });
